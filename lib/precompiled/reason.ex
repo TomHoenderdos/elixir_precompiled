@@ -72,7 +72,10 @@ defmodule Precompiled.Reason do
     erl_compiler_options: "{0} can change every compile",
     platform_define_differs: "rebar3 platform_define {0} decides differently on this machine",
     endian_differs: "built on a {0}-endian machine, this one is {1}-endian",
-    os_type_differs: "built on {0}, this machine is {1}"
+    os_type_differs: "built on {0}, this machine is {1}",
+    closure_drift_unserved: "built against {0} {1}; {2} here must be precompiled too",
+    closure_drift_clash: "{0} {1} defines {2}, which the build looked up",
+    closure_drift_app: "{0}'s OTP app differs"
   ]
 
   @codes Keyword.keys(@templates)

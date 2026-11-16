@@ -366,22 +366,37 @@ defmodule Precompiled.Check do
 
     try do
       sup
-      |> Task.Supervisor.async_stream_nolink(
-        candidates,
-        &one(&1, config, batch, env, config_fun),
-        max_concurrency: 8,
-        timeout: :infinity,
-        ordered: true
-      )
+      |> stream(candidates, &select_one(&1, config, batch, env, config_fun))
       |> Enum.zip(candidates)
       |> Enum.map(fn
-        {{:ok, line}, _dep} -> line
-        {{:exit, reason}, dep} -> worker_died(dep, reason, env)
+        {{:ok, selected}, _dep} -> selected
+        {{:exit, reason}, dep} -> {dep, %{died: reason}}
+      end)
+      |> settle_drift()
+      |> then(fn selected ->
+        sup
+        |> stream(selected, fn
+          {dep, %{died: reason}} -> worker_died(dep, reason, env)
+          pair -> place_one(pair, config, batch, env, config_fun)
+        end)
+        |> Enum.zip(selected)
+        |> Enum.map(fn
+          {{:ok, line}, _pair} -> line
+          {{:exit, reason}, {dep, _}} -> worker_died(dep, reason, env)
+        end)
       end)
       |> Enum.reject(&is_nil/1)
     after
       Supervisor.stop(sup)
     end
+  end
+
+  defp stream(sup, items, fun) do
+    Task.Supervisor.async_stream_nolink(sup, items, fun,
+      max_concurrency: 8,
+      timeout: :infinity,
+      ordered: true
+    )
   end
 
   # Nothing of a dead worker's install may stay behind: no staging dir and
@@ -503,12 +518,16 @@ defmodule Precompiled.Check do
     root
   end
 
-  defp one(candidate, config, batch, env, config_fun) do
-    %{name: name, version: version} = candidate
+  # One candidate's selection (Match.select_reason/2), nothing placed yet:
+  # `{candidate, %{sha:, path:, outcome:}}` with outcome `{:selected, entry,
+  # match_ctx}`, `{:retry, manifest, match_ctx, miss}` (a miss with its
+  # manifest in hand, which closure drift may still turn into a hit,
+  # settle_drift/1) or `{:result, result}`; `{candidate, %{crash: why}}`
+  # when it raised.
+  defp select_one(candidate, config, batch, env, config_fun) do
+    %{name: name} = candidate
     sname = Atom.to_string(name)
-    base = %{name: sname, version: version, bytes: 0}
     replacing? = Map.has_key?(candidate, :installed_hash)
-    installed_sha = Map.get(candidate, :installed_sha)
 
     try do
       {sha, path} = manifest_ref(batch, sname)
@@ -518,26 +537,120 @@ defmodule Precompiled.Check do
       # Mix's own build.
       if not replacing?, do: _ = File.rm(Fetch.provenance_path(env.build_lib, name))
 
-      result =
+      outcome =
         with sha when is_binary(sha) <-
                sha || {:miss, Reason.new(:not_in_batch, [], "not in batch")},
-             {:ok, manifest} <- config |> Fetch.manifest(sname, sha, path) |> Reason.of_manifest(),
+             {:ok, manifest} <-
+               config |> Fetch.manifest(sname, sha, path) |> Reason.of_manifest(),
              reads = scan_reads(config, env, sname, candidate.lock_entry),
              :ok <- scan_in_time(reads),
-             match_ctx = ctx(candidate, env, config, config_fun, reads),
-             {:ok, entry, _system_key} <- Match.select_reason(manifest, match_ctx) do
-          provenance = %{
-            sha: sha,
-            path: path,
-            sequence: batch.sequence,
-            files_sha256: Match.files_hash(entry),
-            source: Map.get(config, :source)
-          }
+             match_ctx = ctx(candidate, env, config, config_fun, reads) do
+          case Match.select_reason(manifest, match_ctx) do
+            {:ok, entry, _system_key} -> {:selected, entry, match_ctx}
+            miss -> {:retry, manifest, match_ctx, miss}
+          end
+        else
+          other -> {:result, other}
+        end
 
-          candidate
-          |> place(entry, provenance, config, env, config_fun)
-          |> Reason.of_install()
-          |> installed_build(Match.describe(entry, match_ctx))
+      {candidate, %{sha: sha, path: path, outcome: outcome}}
+    rescue
+      e -> {candidate, %{crash: Exception.message(e)}}
+    catch
+      kind, reason when kind in [:exit, :throw] -> {candidate, %{crash: inspect(reason)}}
+    end
+  end
+
+  # Closure drift (Precompiled.Drift): a build whose compile never reached
+  # a member may take it at another version only when that member is a hit
+  # of this run. Every miss with a manifest is matched again against the
+  # run's hits until no more turn into hits; the drift's own reason then
+  # replaces a miss's strict one. Pure but for Match, in the caller.
+  defp settle_drift(selected) do
+    decisions =
+      for {candidate, %{outcome: outcome}} <- selected do
+        name = Atom.to_string(candidate.name)
+
+        case outcome do
+          {:selected, entry, _ctx} ->
+            {name, candidate.version, {:hit, entry}}
+
+          {:retry, manifest, ctx, _miss} ->
+            {name, candidate.version, {:retry, reselect(manifest, ctx)}}
+
+          _ ->
+            {name, candidate.version, :other}
+        end
+      end
+
+    settled = Precompiled.Drift.settle(decisions)
+
+    Enum.map(selected, fn
+      {candidate, %{outcome: {:retry, manifest, ctx, _miss}} = s} = pair ->
+        case Map.get(settled, Atom.to_string(candidate.name)) do
+          {:hit, entry} -> {candidate, %{s | outcome: {:selected, entry, ctx}}}
+          {:miss, _} = miss -> {candidate, %{s | outcome: {:retry, manifest, ctx, miss}}}
+          _ -> pair
+        end
+
+      pair ->
+        pair
+    end)
+  end
+
+  defp reselect(manifest, ctx) do
+    fn hits ->
+      case Match.select_reason(manifest, Map.put(ctx, :drift, hits)) do
+        {:ok, entry, _system_key} -> {:hit, entry}
+        miss -> miss
+      end
+    end
+  end
+
+  # One selected candidate placed (or not) and turned into its line, as
+  # one candidate's whole run was before closure drift needed every
+  # selection first.
+  defp place_one({candidate, %{crash: why}}, _config, _batch, env, _config_fun) do
+    if Map.has_key?(candidate, :installed_hash),
+      do: _ = remove(env.build_lib, Atom.to_string(candidate.name))
+
+    crashed(%{name: Atom.to_string(candidate.name), version: candidate.version, bytes: 0}, why)
+  end
+
+  defp place_one(
+         {candidate, %{sha: sha, path: path, outcome: outcome}},
+         config,
+         batch,
+         env,
+         config_fun
+       ) do
+    sname = Atom.to_string(candidate.name)
+    base = %{name: sname, version: candidate.version, bytes: 0}
+    replacing? = Map.has_key?(candidate, :installed_hash)
+    installed_sha = Map.get(candidate, :installed_sha)
+
+    try do
+      result =
+        case outcome do
+          {:selected, entry, match_ctx} ->
+            provenance = %{
+              sha: sha,
+              path: path,
+              sequence: batch.sequence,
+              files_sha256: Match.files_hash(entry),
+              source: Map.get(config, :source)
+            }
+
+            candidate
+            |> place(entry, provenance, config, env, config_fun)
+            |> Reason.of_install()
+            |> installed_build(Match.describe(entry, match_ctx))
+
+          {:retry, _manifest, _ctx, miss} ->
+            miss
+
+          {:result, result} ->
+            result
         end
 
       result =

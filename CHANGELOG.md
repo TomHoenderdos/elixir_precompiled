@@ -2,10 +2,24 @@
 
 ## Unreleased
 
+* Closure drift: a build whose `edges` (the portal's compile-time call
+  edges) say its package's compile never reached a closure member may take
+  that member at another version here when all of these hold: the
+  package's own requirement on it accepts this version, the member at this
+  version is itself a HIT of this run (a precompiled, judged build), none
+  of its modules is one of the package's own, one the build looked up, or a
+  toolchain module, and as a direct dependency its OTP app is the one the
+  build recorded. A member the compile reached still matches exactly.
+  Candidates are matched first, then misses are matched again against the
+  run's hits until none changes, then installed, so the order deps come in
+  never matters. New reason codes: `closure_drift_unserved` ("built against
+  jason 1.4.4; 1.4.5 here must be precompiled too"), `closure_drift_clash`,
+  `closure_drift_app`. The device layer stays strict.
+
 * Reads `builds_with_edges`: builds the portal published because the trace
   of the package's compile proved it never reached a closure dependency
-  whose own compile observed the host (compile-time call edges, portal
-  judge revision 17). They are matched exactly like `builds`, so that
+  whose own compile baked its build path (compile-time call edges, portal
+  judge revision 21). They are matched exactly like `builds`, so that
   dependency compiles here from source at the version the build was made
   against, and the package's beams never depended on it. A
   `builds_with_edges` that is not a list is dropped. Clients before this

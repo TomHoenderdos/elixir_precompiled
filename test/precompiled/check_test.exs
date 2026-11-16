@@ -270,6 +270,67 @@ defmodule Precompiled.CheckTest do
     assert_received {:report, {:ok, %{hits: 1}}}
   end
 
+  # Closure drift: ash's build never reached jason (its call edges), so
+  # jason may be at another version here, but only as a hit of this run,
+  # whichever order the candidates come in.
+  describe "closure drift" do
+    defp drifted_ash(f) do
+      entry = good_entry(f, "ash", "1.31.0")
+
+      app = "{application, ash, [{vsn, \"3.5.2\"}, {modules, ['Elixir.Ash']}]}.\n"
+
+      ebin = [
+        %{
+          "path" => "ebin/Elixir.Ash.beam",
+          "sha256" => F.file(f, "beam ash"),
+          "size" => 8,
+          "mode" => 33188
+        },
+        %{
+          "path" => "ebin/ash.app",
+          "sha256" => F.file(f, app),
+          "size" => byte_size(app),
+          "mode" => 33188
+        }
+      ]
+
+      entry
+      |> Map.put("ebin", ebin)
+      |> put_in(["build", "deps"], %{"jason" => %{"version" => "1.4.4", "checksum" => "JOLD"}})
+      |> put_in(["build", "edges"], %{"v" => 1, "reached" => [], "names" => [], "apps" => %{}})
+    end
+
+    test "a drifted unreached member that is a hit lets the build in", %{
+      f: f,
+      config: config,
+      env: env
+    } do
+      F.publish(f, %{
+        "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [drifted_ash(f)]}}},
+        "jason" => %{
+          "versions" => %{"1.4.5" => %{"builds" => [good_entry(f, "jason", "1.31.0")]}}
+        }
+      })
+
+      for candidates <- [env.candidates, Enum.reverse(env.candidates)] do
+        out = run_capturing(config, %{env | candidates: candidates})
+        assert_received {:report, {:ok, %{hits: 2, misses: 0}}}, out
+      end
+    end
+
+    test "a drifted member compiled from source keeps the build out", %{
+      f: f,
+      config: config,
+      env: env
+    } do
+      F.publish(f, %{"ash" => %{"versions" => %{"3.5.2" => %{"builds" => [drifted_ash(f)]}}}})
+
+      out = run_capturing(config, env)
+      assert_received {:report, {:ok, %{hits: 0}}}
+      assert out =~ "built against jason 1.4.4; 1.4.5 here must be precompiled too"
+    end
+  end
+
   test "a dep's build overrides and manager reach the rules (rule 9)", %{
     f: f,
     config: config,

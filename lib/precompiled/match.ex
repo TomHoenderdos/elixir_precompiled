@@ -437,7 +437,7 @@ defmodule Precompiled.Match do
             {:miss, Reason.new(:checksum_differs, [], "package checksum differs from mix.lock")}
       end,
       fn -> present_reason(b, "deps") end,
-      fn -> deps_ok(b["deps"], ctx.lock) end,
+      fn -> deps_ok(build, ctx) end,
       fn -> closure_ok(ctx.lock_entry, b["deps"], ctx.lock, Map.get(ctx, :env_closure)) end,
       fn -> present_reason(b, "compile_env") end,
       fn -> compile_env_reason(b["compile_env"], ctx.config) end,
@@ -840,7 +840,51 @@ defmodule Precompiled.Match do
     end
   end
 
-  defp deps_ok(deps, lock) do
+  # Every member of the build's closure at the version and checksum it was
+  # built against, except one the build's call edges say its compile never
+  # reached, which may have drifted (Precompiled.Drift).
+  defp deps_ok(build, ctx) do
+    b = build["build"] || %{}
+    edges = Precompiled.Drift.edges(b["edges"])
+
+    case {lock_deps_ok(b["deps"], ctx.lock), edges} do
+      {{:miss, %Reason{code: :closure_mismatch}}, %{}} -> drift_ok(b["deps"], build, edges, ctx)
+      {result, _edges} -> result
+    end
+  end
+
+  defp drift_ok(deps, build, edges, ctx) do
+    Enum.reduce_while(deps, :ok, fn {name, %{"version" => v}} = dep, :ok ->
+      case {lock_deps_ok([dep], ctx.lock), lock_version(ctx.lock, name)} do
+        {:ok, _} ->
+          {:cont, :ok}
+
+        {{:miss, %Reason{code: :closure_mismatch} = strict}, here} when is_binary(here) ->
+          case Precompiled.Drift.member(name, v, here, build, edges, ctx, strict) do
+            :ok -> {:cont, :ok}
+            miss -> {:halt, miss}
+          end
+
+        {miss, _} ->
+          {:halt, miss}
+      end
+    end)
+  end
+
+  defp lock_version(lock, name) do
+    case lock[existing_atom(name)] do
+      {:hex, _, v, _, _, _, _, _} -> v
+      _ -> nil
+    end
+  end
+
+  defp existing_atom(name) do
+    String.to_existing_atom(name)
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp lock_deps_ok(deps, lock) do
     Enum.reduce_while(deps, :ok, fn {name, %{"version" => v, "checksum" => c}}, :ok ->
       atom_name =
         try do

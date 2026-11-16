@@ -16,11 +16,12 @@ defmodule Precompiled.ReasonTest do
              needed_lib_missing symbol_version_missing system_unknown system_bound_compile
              env_differs env_set_at_build env_all config_unrecorded config_order_differs
              rebar3_global_config erl_compiler_options platform_define_differs
-             endian_differs os_type_differs)a
+             endian_differs os_type_differs closure_drift_unserved closure_drift_clash
+             closure_drift_app)a
 
   test "the codes are exactly the table shared with the portal" do
     assert Reason.codes() == @shared
-    assert length(Reason.codes()) == 47
+    assert length(Reason.codes()) == 50
   end
 
   test "the codes for matching across releases render their templates" do
