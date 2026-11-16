@@ -1346,6 +1346,26 @@ defmodule Precompiled.MatchTest do
                Match.select(inputs_doc([item]), ctx(compile_order: later, user_config: unset))
     end
 
+    # builds_with_edges (portal judge revision 17, spec #108): builds that
+    # passed because the trace proved the package never reached a tainted
+    # closure dependency. Matched exactly like builds: the dependency then
+    # compiles from source at the same version here.
+    test "builds_with_edges are read and matched exactly" do
+      edges = fn builds ->
+        %{
+          "format" => 2,
+          "versions" => %{"3.5.2" => %{"builds" => [], "builds_with_edges" => builds}}
+        }
+      end
+
+      assert {:ok, picked, "pure_elixir"} = Match.select_reason(edges.([pe(@build)]), ctx())
+      assert picked["build"] == @build
+
+      drifted = put_in(@build, ["deps", "spark", "version"], "2.7.9")
+      assert {:miss, _} = Match.select(edges.([pe(drifted)]), ctx())
+      assert {:miss, _} = Match.select(edges.("nope"), ctx())
+    end
+
     test "builds and builds_with_inputs are both read" do
       doc = put_in(inputs_doc([]), ["versions", "3.5.2", "builds"], [pe(@build)])
       assert {:ok, _, _} = Match.select(doc, ctx())

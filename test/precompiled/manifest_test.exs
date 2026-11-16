@@ -108,6 +108,23 @@ defmodule Precompiled.ManifestTest do
     end
   end
 
+  # builds_with_edges (0.7.1) is matched like builds. One that is not a list
+  # is dropped: the version's other builds still serve.
+  test "format 2 accepts builds_with_edges, and drops a non-list one" do
+    ok = %{
+      "format" => 2,
+      "versions" => %{"1.0.0" => %{"builds" => [], "builds_with_edges" => [%{"target" => "x"}]}}
+    }
+
+    assert {:ok, ^ok} = Manifest.normalize(ok)
+
+    for bad <- [%{}, "nope", nil, 1] do
+      doc = put_in(ok, ["versions", "1.0.0", "builds_with_edges"], bad)
+      assert {:ok, m} = Manifest.normalize(doc)
+      assert m["versions"]["1.0.0"] == %{"builds" => []}
+    end
+  end
+
   test "a manifest without builds_closure passes through unchanged" do
     doc = %{
       "format" => 2,

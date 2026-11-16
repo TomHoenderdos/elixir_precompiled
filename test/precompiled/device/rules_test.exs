@@ -721,6 +721,17 @@ defmodule Precompiled.Device.RulesTest do
       assert {:miss, "no builds published"} = Rules.select(odd, "recon", nil, ctx())
     end
 
+    # Firmware stays strict (spec #108, section 6.5): a build that passed
+    # only because its call edges scoped a closure taint is not a device's.
+    test "builds_with_edges is never read" do
+      manifest = %{
+        "format" => 2,
+        "versions" => %{"1.0.0" => %{"builds" => [], "builds_with_edges" => [build()]}}
+      }
+
+      assert {:miss, "no builds published"} = Rules.select(manifest, "recon", nil, ctx())
+    end
+
     # A device has no env closure, so a world build is never a candidate.
     test "builds_closure is never read" do
       world = build(run_id: "world")

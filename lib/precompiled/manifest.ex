@@ -18,9 +18,10 @@ defmodule Precompiled.Manifest do
   #
   # A format-2 version may also hold builds_with_inputs (0.6.0): builds
   # whose compile_inputs Match checks, and builds_closure (0.7.0): world
-  # builds, which Match reads only where it knows the env's closure. A
-  # builds_closure that is not a list is dropped, so the version's other
-  # builds still serve.
+  # builds, which Match reads only where it knows the env's closure, and
+  # builds_with_edges (0.7.1): builds the portal's call edges let through,
+  # matched like builds. A builds_closure or builds_with_edges that is not a
+  # list is dropped, so the version's other builds still serve.
 
   @spec normalize(map()) :: {:ok, map()} | {:fail, String.t()}
   def normalize(%{"format" => 2, "versions" => versions} = doc) when is_map(versions) do
@@ -56,8 +57,17 @@ defmodule Precompiled.Manifest do
 
   defp version_ok?(_v), do: false
 
-  defp drop_bad_closure({version, %{"builds_closure" => list} = v}) when not is_list(list),
-    do: {version, Map.delete(v, "builds_closure")}
+  # builds_closure and builds_with_edges that are not lists are dropped, so
+  # the version's other builds still serve.
+  defp drop_bad_closure({version, v}) when is_map(v) do
+    {version,
+     Enum.reduce(["builds_closure", "builds_with_edges"], v, fn key, acc ->
+       case acc do
+         %{^key => list} when not is_list(list) -> Map.delete(acc, key)
+         _ -> acc
+       end
+     end)}
+  end
 
   defp drop_bad_closure(pair), do: pair
 

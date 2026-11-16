@@ -526,6 +526,7 @@ defmodule Precompiled.Device.Rules do
   # Both lists: builds_with_inputs holds builds whose compile_inputs are
   # checked here (CompileInputs.device/2). builds_closure is never read: its
   # world builds are safe only against an env closure, which a device lacks.
+  # Nor is builds_with_edges: firmware stays strict (call edges, spec #108).
   defp builds_of(manifest, v) do
     case manifest["versions"][v] do
       %{"builds" => builds} = version when is_list(builds) ->

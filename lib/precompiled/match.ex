@@ -129,10 +129,21 @@ defmodule Precompiled.Match do
   # it nil (no tree read) the lock decides at depth 1, which would take a
   # world build where Mix compiles a dep further down without one of them.
   # The device layer never reads them (Precompiled.Device.Rules).
+  # builds_with_edges holds builds that passed only because the portal's
+  # trace proved the package's compile never reached a closure dependency
+  # that observed the host (compile-time call edges): matched exactly like
+  # builds, so that dependency compiles here from source at the version the
+  # build was made against, which the package's beams never depended on.
+  # Clients before 0.7.1 never see them; the device layer does not read them.
   defp builds(manifest, version, env_closure) do
     v = get_in(manifest, ["versions", version]) || %{}
-    List.wrap(v["builds"]) ++ List.wrap(v["builds_with_inputs"]) ++ world(v, env_closure)
+
+    List.wrap(v["builds"]) ++
+      List.wrap(v["builds_with_inputs"]) ++ edges(v) ++ world(v, env_closure)
   end
+
+  defp edges(%{"builds_with_edges" => list}) when is_list(list), do: list
+  defp edges(_v), do: []
 
   defp world(%{"builds_closure" => list}, env_closure)
        when is_list(list) and is_list(env_closure),

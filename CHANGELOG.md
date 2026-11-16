@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+* Reads `builds_with_edges`: builds the portal published because the trace
+  of the package's compile proved it never reached a closure dependency
+  whose own compile observed the host (compile-time call edges, portal
+  judge revision 17). They are matched exactly like `builds`, so that
+  dependency compiles here from source at the version the build was made
+  against, and the package's beams never depended on it. A
+  `builds_with_edges` that is not a list is dropped. Clients before this
+  release never read the key; the device layer (`Precompiled.install/2`)
+  does not either.
+
 * A build whose compile read the OS type (`:os.type/0`: kino's `Kino.JS`
   asset hook, and every package whose compile runs it) carries an
   `os_type` compile input. It holds when the build's family and name are
