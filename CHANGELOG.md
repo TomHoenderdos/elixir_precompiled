@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (0.9.0)
+
+* Gleam builds: the portal builds Gleam packages the way Mix's own `:gleam` manager
+  (Elixir 1.22) compiles a Gleam dependency, `gleam compile-package` with one pinned gleam
+  release. Such a build records `manager: gleam` and the release as a `gleam` compile input,
+  and matches only when `gleam --version` on `PATH` prints that release (reason codes
+  `gleam_version`, `gleam_missing`). The Elixir rule does not apply to it.
+
+* Gleam builds go in together: only when every Gleam dependency of the env takes one and
+  the project has no Gleam code of its own, since a Gleam dependency compiled from source
+  needs its Gleam dependencies' compiler caches, which builds do not carry (reason codes
+  `gleam_dependent`, `gleam_project`).
+
 ## v0.8.0 - 2026-11-20
 
 * Foreign priv builds: a dependency whose compile packs Kino.JS assets into kino's priv

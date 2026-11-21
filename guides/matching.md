@@ -284,6 +284,38 @@ compares the whole tree. Releases before 0.7.0 do not read it at all.
   `deps` options and no manager to compare, and takes the build Mix makes by
   default.
 
+## Gleam builds
+
+A Gleam package on Hex (gleam_stdlib, gleam_json, lustre) has no `mix.exs`,
+`rebar.config` or `Makefile`. Up to Elixir 1.21, Mix cannot compile one
+without help, so there is no compile of your own for a build to equal:
+
+- **Mix with its own `:gleam` manager** (Elixir 1.22, which runs
+  `gleam compile-package` per dependency): the portal builds Gleam packages
+  the same way, with one pinned gleam release. Such a build records
+  `manager: gleam` and the release as a `gleam` compile input. It matches
+  only when `gleam --version` on your `PATH`, the gleam your Mix runs,
+  prints that same release. Otherwise it misses with
+  `built with gleam 1.19.2, PATH has gleam 1.20.0`, or with
+  `built with gleam 1.19.2, no gleam on PATH`. Rule 2 (Elixir) does not
+  apply to a gleam build, because no Elixir code takes part in it. Rule 3
+  (OTP) and the others do.
+- **Gleam builds go in together.** A build carries `ebin` and `priv`, not
+  gleam's compiler caches (`_gleam_artefacts`). A Gleam dependency compiled
+  from source needs those caches from each of its Gleam dependencies. So
+  gleam builds are installed only when two things hold: every Gleam
+  dependency of the env takes one, and your project has no Gleam code of
+  its own (`gleam.toml` or `src/**/*.gleam`). Otherwise each one misses:
+  `Gleam builds go in together; gleam_json compiles Gleam from source`, or
+  `the project compiles Gleam code, ...`. A gleam build installed earlier
+  goes then, so that Mix compiles them all.
+- **`mix_gleam` projects** build Gleam dependencies as Mix projects, and
+  **`manager: :rebar3`** builds the publisher's generated Erlang. Both make
+  other beams than `gleam compile-package`. Their dependencies resolve to
+  another manager, so rule 9 misses them: `built with gleam, project builds
+  with mix`. Clients before 0.9 do not know the `gleam` compile input. They
+  miss every gleam build (`malformed entry`).
+
 ## When several builds match
 
 First the release: among the system builds that pass, only those made

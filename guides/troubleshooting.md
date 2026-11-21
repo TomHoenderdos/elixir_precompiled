@@ -276,6 +276,10 @@ kino; the code in brackets is the `reason_code` a report carries.
 | `MISS  writes kino's priv/assets/Kino_VegaLite, which other also claims` (`foreign_priv_conflict`) | Another dependency, another writer of this run, kino itself, or your project has a module for the same asset directory. | Nothing to fix; both compile from source. |
 | `MISS  writes into kino's priv under rule kino_js_v2, which this client does not know` (`foreign_priv_rule_unknown`) | The build was made under a newer rule than this client knows. | Upgrade `precompiled`. |
 | `writes into kino's priv at compile time; not installed on a device` (`foreign_priv_device`) | On a device: the version's only builds place archives into kino's priv, which a device's store cannot take. | Ship the dependency in the firmware. |
+| `built with gleam V, PATH has gleam W` (`gleam_version`) | The gleam build was compiled by another gleam release than the one your Mix runs. | Install gleam V, or let Mix compile it with yours. |
+| `built with gleam V, no gleam on PATH` (`gleam_missing`) | A gleam build matches only the gleam your Mix runs, and there is none. | Install gleam V. Without gleam, Mix cannot compile a Gleam dependency either. |
+| `Gleam builds go in together; NAME compiles Gleam from source` (`gleam_dependent`) | Another Gleam dependency of this env takes no gleam build, and compiling it needs this one's compiler caches. | Nothing: they all compile from source. Once NAME has a build, they all install. |
+| `the project compiles Gleam code, ...` (`gleam_project`) | Your project has Gleam code of its own, which needs its Gleam dependencies' compiler caches. | Nothing: the Gleam dependencies compile from source. |
 
 ### Builds from another release of your system
 
