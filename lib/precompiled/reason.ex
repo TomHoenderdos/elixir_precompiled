@@ -86,7 +86,9 @@ defmodule Precompiled.Reason do
     foreign_priv_device: "writes into {0}'s priv at compile time; not installed on a device",
     gleam_version: "built with gleam {0}, PATH has gleam {1}",
     gleam_missing: "built with gleam {0}, no gleam on PATH",
-    gleam_dependent: "Gleam builds go in together; {0} compiles Gleam from source"
+    gleam_dependent: "Gleam builds go in together; {0} compiles Gleam from source",
+    gleam_project:
+      "the project compiles Gleam code, which needs its Gleam dependencies' compiler caches"
   ]
 
   @codes Keyword.keys(@templates)

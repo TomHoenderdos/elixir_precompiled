@@ -44,6 +44,8 @@ defmodule Precompiled.Check do
   #   `CompileEnv.lookup/2`);
   # - `:toolchain`: `{elixir, otp}` in place of the running ones. Test only:
   #   it lets a test change the toolchain under an unchanged batch.
+  # - `:gleam_version`: a `() -> {:ok, release} | :error` standing in for
+  #   `gleam --version` on PATH (Precompiled.Gleam.version/0)
   # - `:native_host`: the machine host-native builds are matched against
   #   (`HostNative.host/0`) in place of this one. Test only.
   @spec check(map(), Env.t(), keyword()) :: :nothing_to_do | {:ok, report()}
@@ -67,6 +69,10 @@ defmodule Precompiled.Check do
           |> with_deadline()
           |> with_toolchain(opts)
           |> with_native_host(env, opts)
+          |> Map.put(
+            :gleam_version,
+            Keyword.get(opts, :gleam_version, &Precompiled.Gleam.version/0)
+          )
           |> Map.put(:dead_origins, dead)
 
         run_check(config, env, opts, %{
@@ -231,7 +237,12 @@ defmodule Precompiled.Check do
 
         {lines, outcomes} = install_lines(todo, config, batch, env, config_fun)
 
-        lines = revoked ++ lines ++ foreign_lines(outcomes, removed, config, env, config_fun)
+        lines =
+          revoked ++
+            lines ++
+            gleam_lines(outcomes, config, env, config_fun) ++
+            foreign_lines(outcomes, removed, config, env, config_fun)
+
         # Once a day, the cache back under its bound. Only after a run with
         # a verified batch: a refused one changes nothing on disk (R14). A
         # project with nothing to check never gets here, so it never gc's
@@ -482,6 +493,56 @@ defmodule Precompiled.Check do
     after
       Supervisor.stop(sup)
     end
+  end
+
+  # Gleam builds go in together (Precompiled.Gleam): once Phase A is over,
+  # every deferred one is placed when each Gleam dependency of the env
+  # deferred one and the project has no Gleam code of its own; otherwise
+  # each misses and one installed earlier goes, so Mix compiles them all.
+  defp gleam_lines(outcomes, config, env, config_fun) do
+    deferred =
+      for({_name, {:defer_gleam, d}} <- outcomes, do: d)
+      |> Enum.sort_by(&Atom.to_string(&1.candidate.name))
+
+    if deferred == [] do
+      []
+    else
+      taking = MapSet.new(deferred, & &1.candidate.name)
+      blocker = Precompiled.Gleam.blocker(gleam_deps(env), taking, Path.dirname(env.deps_path))
+      Enum.map(deferred, &gleam_one(&1, blocker, config, env, config_fun))
+    end
+  end
+
+  # The env's dependencies Mix builds with its gleam manager, by name.
+  defp gleam_deps(env) do
+    case Map.get(env, :build_methods, %{}) do
+      %{} = methods ->
+        methods
+        |> Enum.filter(fn {_name, method} -> Map.get(method, :manager) == "gleam" end)
+        |> Enum.map(&elem(&1, 0))
+        |> Enum.sort()
+
+      _unknown ->
+        []
+    end
+  end
+
+  defp gleam_one(%{candidate: c} = d, blocker, config, env, config_fun) do
+    sname = Atom.to_string(c.name)
+    base = %{name: sname, version: c.version, bytes: 0}
+
+    result =
+      case blocker do
+        nil -> c |> place(d.entry, d.provenance, config, env, config_fun) |> Reason.of_install()
+        :project -> {:miss, Reason.new(:gleam_project, [])}
+        name -> {:miss, Reason.new(:gleam_dependent, [name])}
+      end
+
+    base |> line_for(result |> drop_writer(env, sname) |> installed_build(d.label))
+  rescue
+    e -> crashed(c, env, Exception.message(e))
+  catch
+    kind, reason when kind in [:exit, :throw] -> crashed(c, env, inspect(reason))
   end
 
   # 0.8.0 Phase B (foreign priv builds): once every Phase A install is
@@ -875,6 +936,9 @@ defmodule Precompiled.Check do
         {:defer, d} ->
           {nil, {:defer, d}}
 
+        {:defer_gleam, d} ->
+          {nil, {:defer_gleam, d}}
+
         result ->
           result =
             result
@@ -893,14 +957,23 @@ defmodule Precompiled.Check do
   end
 
   # 0.8.0: a build that places archives into kino waits for Phase B.
+  # A gleam build waits for every other Gleam dependency's (gleam_lines/4).
   defp place_or_defer(candidate, entry, provenance, label, {config, env, config_fun}) do
-    if ForeignPriv.entries(entry) != [],
-      do: {:defer, %{candidate: candidate, entry: entry, provenance: provenance, label: label}},
-      else:
+    deferred = %{candidate: candidate, entry: entry, provenance: provenance, label: label}
+
+    cond do
+      Precompiled.Gleam.build?(entry["build"]) ->
+        {:defer_gleam, deferred}
+
+      ForeignPriv.entries(entry) != [] ->
+        {:defer, deferred}
+
+      true ->
         candidate
         |> place(entry, provenance, config, env, config_fun)
         |> Reason.of_install()
         |> installed_build(label)
+    end
   end
 
   # 0.8.0: a writer kept without a recheck is decided after Phase A
@@ -1068,7 +1141,8 @@ defmodule Precompiled.Check do
       overrides: Map.get(method, :overrides, []),
       build_method_unknown: Map.get(method, :unknown),
       systems: Map.get(config, :systems_table),
-      host_native: host_native(config, env)
+      host_native: host_native(config, env),
+      gleam_version: Map.get(config, :gleam_version, &Precompiled.Gleam.version/0)
     }
   end
 

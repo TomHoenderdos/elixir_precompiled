@@ -59,12 +59,12 @@ defmodule Precompiled.GleamTest do
     test "the project itself when it has Gleam code", %{tmp_dir: dir} do
       File.mkdir_p!(Path.join(dir, "src/app"))
       File.write!(Path.join(dir, "src/app/x.gleam"), "pub fn f() { 1 }\n")
-      assert Gleam.blocker([:gleam_stdlib], MapSet.new([:gleam_stdlib]), dir) == "this project"
+      assert Gleam.blocker([:gleam_stdlib], MapSet.new([:gleam_stdlib]), dir) == :project
 
       other = Path.join(dir, "other")
       File.mkdir_p!(other)
       File.write!(Path.join(other, "gleam.toml"), ~s(name = "x"\n))
-      assert Gleam.blocker([:gleam_stdlib], MapSet.new([:gleam_stdlib]), other) == "this project"
+      assert Gleam.blocker([:gleam_stdlib], MapSet.new([:gleam_stdlib]), other) == :project
     end
   end
 end

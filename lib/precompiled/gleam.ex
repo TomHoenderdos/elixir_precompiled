@@ -73,14 +73,14 @@ defmodule Precompiled.Gleam do
   end
 
   @doc false
-  # What keeps the gleam builds out (nil when nothing does): "this project"
+  # What keeps the gleam builds out (nil when nothing does): `:project`
   # when it has Gleam code of its own under `root`, else the first Gleam
   # dependency of the env (`gleam_deps`, in Mix's order) that takes no gleam
   # build (`taking`), as a name.
-  @spec blocker([atom()], MapSet.t(atom()), Path.t()) :: String.t() | nil
+  @spec blocker([atom()], MapSet.t(atom()), Path.t()) :: :project | String.t() | nil
   def blocker(gleam_deps, taking, root) do
     cond do
-      own_gleam?(root) -> "this project"
+      own_gleam?(root) -> :project
       dep = Enum.find(gleam_deps, &(not MapSet.member?(taking, &1))) -> Atom.to_string(dep)
       true -> nil
     end
