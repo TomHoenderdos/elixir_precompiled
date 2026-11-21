@@ -933,11 +933,8 @@ defmodule Precompiled.Check do
         end
 
       case result do
-        {:defer, d} ->
-          {nil, {:defer, d}}
-
-        {:defer_gleam, d} ->
-          {nil, {:defer_gleam, d}}
+        {kind, d} when kind in [:defer, :defer_gleam] ->
+          {nil, {kind, d}}
 
         result ->
           result =

@@ -46,7 +46,7 @@ defmodule Precompiled.Gleam do
   # The release `gleam --version` prints for the gleam on PATH, once per VM
   # and PATH; `:error` when there is none or it prints something else.
   @spec version() :: {:ok, String.t()} | :error
-  def version do
+  def version() do
     key = {__MODULE__, :version, System.get_env("PATH")}
 
     case :persistent_term.get(key, nil) do
@@ -60,7 +60,7 @@ defmodule Precompiled.Gleam do
     end
   end
 
-  defp run_version do
+  defp run_version() do
     with gleam when is_binary(gleam) <- System.find_executable("gleam"),
          task = Task.async(fn -> System.cmd(gleam, ["--version"], stderr_to_stdout: true) end),
          {:ok, {output, 0}} <- Task.yield(task, @timeout_ms) || Task.shutdown(task, :brutal_kill) do
