@@ -21,7 +21,9 @@ defmodule Precompiled.CompileInputs do
   # holds where the Nerves toolchain or system lives (CROSSCOMPILE): its
   # value cut at those two paths (split/2), compared with this project's
   # value cut at its own; only the name reaches a reason. A mix_target item
-  # is the target a firmware build's compile read through Mix.target/0.
+  # is the target a firmware build's compile read through Mix.target/0. A
+  # gleam item is the gleam release a gleam build was compiled by, checked
+  # against `gleam --version` on PATH (Precompiled.Gleam).
 
   alias Precompiled.{CompileOrder, Reason, Rebar3Arch}
 
@@ -203,6 +205,20 @@ defmodule Precompiled.CompileInputs do
        when is_binary(built) and built != "" and map_size(item) == 2 do
     running = Map.get(order, :mix_target, "host")
     if built == running, do: :ok, else: {:miss, Reason.new(:rule8_target, [built, running])}
+  end
+
+  # The gleam release a gleam build was compiled by must be the one this
+  # machine's Mix runs: `gleam` on PATH (Precompiled.Gleam).
+  defp host_item(%{"kind" => "gleam", "version" => built} = item, _getenv, order)
+       when is_binary(built) and map_size(item) == 2 do
+    here = order |> Map.get(:gleam_version, &Precompiled.Gleam.version/0) |> then(& &1.())
+
+    case {Precompiled.Gleam.parse_version("gleam " <> built), here} do
+      {{:ok, ^built}, {:ok, ^built}} -> :ok
+      {{:ok, ^built}, {:ok, running}} -> {:miss, Reason.new(:gleam_version, [built, running])}
+      {{:ok, ^built}, _} -> {:miss, Reason.new(:gleam_missing, [built])}
+      _ -> malformed()
+    end
   end
 
   defp host_item(item, _getenv, _order), do: whole(item)

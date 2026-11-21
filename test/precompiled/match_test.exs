@@ -85,6 +85,63 @@ defmodule Precompiled.MatchTest do
   defp manifest(system \\ "nerves_system_rpi4", e \\ entry()),
     do: doc([Map.put(e, "target", system)])
 
+  # A gleam build's beams come from the gleam binary and OTP's compiler, so
+  # the Elixir it was made on does not matter; OTP still does.
+  describe "a gleam build" do
+    defp gleam_entry(over) do
+      build =
+        entry()["build"]
+        |> Map.merge(%{
+          "manager" => "gleam",
+          "compile_inputs" => [%{"kind" => "gleam", "version" => "1.19.2"}]
+        })
+        |> Map.merge(over)
+
+      entry(%{"build" => build})
+    end
+
+    defp gleam_ctx(over),
+      do: ctx([manager: "gleam", gleam_version: fn -> {:ok, "1.19.2"} end] ++ over)
+
+    test "is taken on another Elixir minor" do
+      assert {:ok, _, _} =
+               Match.select(
+                 manifest("nerves_system_rpi4", gleam_entry(%{})),
+                 gleam_ctx(elixir: "1.22.0")
+               )
+    end
+
+    test "still needs the OTP major and the gleam release" do
+      assert {:miss, "built on OTP 29, running 28"} =
+               Match.select(
+                 manifest("nerves_system_rpi4", gleam_entry(%{})),
+                 gleam_ctx(elixir: "1.22.0", otp: "28")
+               )
+
+      assert {:miss, "built with gleam 1.19.2, PATH has gleam 1.20.0"} =
+               Match.select(
+                 manifest("nerves_system_rpi4", gleam_entry(%{})),
+                 gleam_ctx(elixir: "1.22.0", gleam_version: fn -> {:ok, "1.20.0"} end)
+               )
+    end
+
+    test "a build of another manager keeps the Elixir rule" do
+      e = gleam_entry(%{"manager" => "mix"})
+
+      assert {:miss, "built with gleam, project builds with mix"} !=
+               Match.select(
+                 manifest("nerves_system_rpi4", e),
+                 ctx(elixir: "1.22.0", manager: "mix")
+               )
+
+      assert {:miss, "built with Elixir 1.20.3, running 1.22.0"} =
+               Match.select(
+                 manifest("nerves_system_rpi4", entry()),
+                 ctx(elixir: "1.22.0")
+               )
+    end
+  end
+
   describe "the toolchain and env rules" do
     for {label, build_over, ctx_over, expect} <- [
           {"exact toolchain hits", [], [], :ok},

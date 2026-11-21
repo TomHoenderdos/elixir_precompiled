@@ -341,6 +341,38 @@ defmodule Precompiled.CompileInputsTest do
     end
   end
 
+  describe "gleam" do
+    defp gleam(version), do: %{"kind" => "gleam", "version" => version}
+
+    defp with_gleam(v),
+      do: %{compile_order: nil, user_config: fn _, _ -> :error end, gleam_version: fn -> v end}
+
+    test "the gleam on PATH must be the release the build was compiled by" do
+      assert :ok = CompileInputs.host([gleam("1.19.2")], &none/1, with_gleam({:ok, "1.19.2"}))
+
+      assert {:miss, %{code: :gleam_version, args: ["1.19.2", "1.20.0"], text: text}} =
+               CompileInputs.host([gleam("1.19.2")], &none/1, with_gleam({:ok, "1.20.0"}))
+
+      assert text == "built with gleam 1.19.2, PATH has gleam 1.20.0"
+    end
+
+    test "no usable gleam on PATH is a miss that says so" do
+      assert {:miss, %{code: :gleam_missing, args: ["1.19.2"], text: text}} =
+               CompileInputs.host([gleam("1.19.2")], &none/1, with_gleam(:error))
+
+      assert text == "built with gleam 1.19.2, no gleam on PATH"
+    end
+
+    test "an item of another shape is malformed" do
+      for item <- [gleam(1), Map.put(gleam("1.19.2"), "x", 1), %{"kind" => "gleam"}],
+          do:
+            assert(
+              {:miss, %{code: :malformed_entry}} =
+                CompileInputs.host([item], &none/1, with_gleam({:ok, "1.19.2"}))
+            )
+    end
+  end
+
   describe "endian" do
     defp endian(value), do: %{"kind" => "endian", "value" => value}
 

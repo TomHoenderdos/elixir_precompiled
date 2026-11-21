@@ -631,7 +631,9 @@ defmodule Precompiled.Match do
       fn -> deterministic_ok(b, ctx) end,
       fn -> compile_inputs_ok(build["target"], b, ctx) end,
       fn -> toolchain_reason(b) end,
-      fn -> elixir_reason(b["elixir"], ctx.elixir) end,
+      fn ->
+        if Precompiled.Gleam.build?(b), do: :ok, else: elixir_reason(b["elixir"], ctx.elixir)
+      end,
       fn -> otp_reason(b["otp"], ctx.otp) end,
       fn -> dep_env_reason(b["dep_env"], ctx.dep_env) end,
       fn -> present_reason(b, "package_checksum") end,
@@ -655,7 +657,7 @@ defmodule Precompiled.Match do
               compile_order: Map.get(ctx, :compile_order),
               user_config: Map.get(ctx, :user_config, &Precompiled.CompileInputs.user_config/2)
             },
-            Map.take(ctx, [:rebar3_arch, :endian, :os_type, :mix_target])
+            Map.take(ctx, [:rebar3_arch, :endian, :os_type, :mix_target, :gleam_version])
           )
         )
       end

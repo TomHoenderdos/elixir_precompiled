@@ -83,7 +83,10 @@ defmodule Precompiled.Reason do
     foreign_priv_conflict: "writes {0}'s priv/assets/{1}, which {2} also claims",
     foreign_priv_rule_unknown:
       "writes into {0}'s priv under rule {1}, which this client does not know",
-    foreign_priv_device: "writes into {0}'s priv at compile time; not installed on a device"
+    foreign_priv_device: "writes into {0}'s priv at compile time; not installed on a device",
+    gleam_version: "built with gleam {0}, PATH has gleam {1}",
+    gleam_missing: "built with gleam {0}, no gleam on PATH",
+    gleam_dependent: "Gleam builds go in together; {0} compiles Gleam from source"
   ]
 
   @codes Keyword.keys(@templates)
