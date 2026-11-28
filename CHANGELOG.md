@@ -1,11 +1,18 @@
 # Changelog
 
-## Unreleased
+## v0.10.1 - unreleased
 
 * A download that failed for a moment (a 500, 502, 503 or 504, or a refused, closed or timed-out
   connection) is asked again up to twice, after about 0.5 s and then about 2 s, from its first
   byte, so a short overload of the source no longer compiles a dependency it serves from source.
   Any other answer, a body over its size or a file that fails its checksum is not asked again.
+* Nerves firmware: the portal now records a firmware build's `probe` compile inputs, which it
+  refused before (nerves_motd's `Code.ensure_loaded?(Igniter)`, and the dependents of such a
+  package). `mix firmware` compiles your dependencies on your host, so this client decides each
+  item as 0.10.0 does for a host build, against the dependencies Mix loads for your project's
+  `MIX_ENV` and `MIX_TARGET`, not every entry of `mix.lock`: a dependency declared
+  `only: [:dev, :test]` is in your lock but never in a prod firmware compile. A device still
+  misses every probe item. No rule changes; 0.10.0 decides the same. Tests pin both.
 
 ## v0.10.0 - 2026-11-27
 

@@ -252,8 +252,15 @@ compares the whole tree. Releases before 0.7.0 do not read it at all.
     absent; it is installed here`, `probe_otp_app`).
 
   Under `Precompiled.Host.install/2` your project is the install's: its
-  lock and the dependencies Mix loads there. A device cannot check the
-  project its firmware was compiled in, and never takes such a build. The
+  lock and the dependencies Mix loads there. 0.10.1: a Nerves firmware's
+  dependencies carry such items too (nerves_motd's
+  `Code.ensure_loaded?(Igniter)`), because `mix firmware` compiles them on
+  your host, in your project, for its `MIX_ENV` and `MIX_TARGET`: the
+  dependencies Mix loads there are what counts, not every entry of
+  `mix.lock`, which also holds your dev and test ones (igniter is declared
+  `only: [:dev, :test]`, so a prod firmware compile never loads it). A
+  device cannot check the project its firmware was compiled in, and never
+  takes such a build. The
   lists are kept across runs under the cache, keyed by your lock and
   everything a match reads.
 - A build made before builds recorded their inputs has none: for it, a
