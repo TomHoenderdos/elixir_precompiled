@@ -357,4 +357,174 @@ defmodule Precompiled.HTTPTest do
     assert {:error, "CA certificate file " <> _} =
              HTTP.get(url("/text"), cacerts_path: Path.join(dir, "missing.pem"))
   end
+
+  describe "a transient failure is asked again" do
+    alias Precompiled.Fixture, as: F
+
+    # Each test injects answers on a path of its own, so none leak.
+    defp fresh(prefix \\ "/ok"), do: "#{prefix}/#{System.unique_integer([:positive])}"
+    defp now(), do: System.monotonic_time(:millisecond)
+
+    test "a 502 and then a 200 is the 200's body, after two requests" do
+      path = fresh()
+      F.fail_next(path, [502])
+      assert {:ok, "ok"} = HTTP.get(url(path), retry_waits_ms: [0, 0])
+      assert F.requests_to(path) == 2
+    end
+
+    test "500, 502, 503 and 504 are asked again" do
+      for status <- [500, 502, 503, 504] do
+        path = fresh()
+        F.fail_next(path, [status])
+        assert {:ok, "ok"} = HTTP.get(url(path), retry_waits_ms: [0])
+        assert F.requests_to(path) == 2, "status #{status}"
+      end
+    end
+
+    test "three 500s are the 500, after exactly three requests" do
+      path = fresh()
+      F.fail_next(path, [500, 500, 500, 500])
+
+      assert {:error, "Status 500 Internal Server Error"} =
+               HTTP.get(url(path), retry_waits_ms: [0, 0])
+
+      assert F.requests_to(path) == 3
+    end
+
+    test "a 404, any other 4xx and a 501 are answers, asked once" do
+      for status <- [404, 403, 410, 429, 501] do
+        path = fresh()
+        F.fail_next(path, [status])
+        assert {:error, "Status " <> _} = HTTP.get(url(path), retry_waits_ms: [0, 0])
+        assert F.requests_to(path) == 1, "status #{status}"
+      end
+    end
+
+    test "with no waits configured nothing is asked again" do
+      path = fresh()
+      F.fail_next(path, [502])
+      assert {:error, "Status 502 Bad Gateway"} = HTTP.get(url(path), retry_waits_ms: [])
+      assert F.requests_to(path) == 1
+    end
+
+    test "a body over the cap and a refused redirect are asked once" do
+      F.clear_requests()
+
+      assert {:error, {:too_large, 10}} =
+               HTTP.get(url("/binary"), max_bytes: 10, retry_waits_ms: [0, 0])
+
+      assert F.requests_to("/binary") == 1
+
+      assert {:error, :cross_origin_redirect} =
+               HTTP.get(url("/precompiled/redirect/root.json"),
+                 same_origin: true,
+                 retry_waits_ms: [0, 0]
+               )
+
+      assert F.requests_to("/precompiled/redirect/root.json") == 1
+    end
+
+    test "a connection dropped mid-body is asked again, and only the new body comes back" do
+      path = fresh("/cut")
+      assert {:ok, "the whole body"} = HTTP.get(url(path), retry_waits_ms: [0, 0])
+      assert F.requests_to(path) == 2
+    end
+
+    test "a stalled response is asked again" do
+      F.clear_requests()
+
+      assert {:error, "no data for 0.2 s"} =
+               HTTP.get(url("/stall"), inactivity_ms: 200, retry_waits_ms: [0])
+
+      assert F.requests_to("/stall") == 2
+    end
+
+    test "a refused connection is asked again after the waits" do
+      t0 = now()
+      assert {:error, {:failed_connect, _}} = HTTP.get("http://127.0.0.1:1/x", retry_waits_ms: [])
+      assert now() - t0 < 100
+
+      t0 = now()
+
+      assert {:error, {:failed_connect, _}} =
+               HTTP.get("http://127.0.0.1:1/x", retry_waits_ms: [100, 100])
+
+      assert now() - t0 >= 200
+    end
+
+    test "by default it waits about 0.5 s and then about 2 s" do
+      path = fresh()
+      F.fail_next(path, [502, 502])
+      t0 = now()
+      assert {:ok, "ok"} = HTTP.get(url(path))
+      waited = now() - t0
+      assert waited >= 2_500 and waited < 3_125 + 500, "waited #{waited} ms"
+      assert F.requests_to(path) == 3
+    end
+
+    test "no retry starts when its wait would pass the deadline" do
+      path = fresh()
+      F.fail_next(path, [502, 502])
+      t0 = now()
+
+      assert {:error, "Status 502 Bad Gateway"} =
+               HTTP.get(url(path), deadline_ms: 300, retry_waits_ms: [1_000])
+
+      assert now() - t0 < 1_000
+      assert F.requests_to(path) == 1
+    end
+
+    test "a 503's Retry-After of at most 5 s is waited out" do
+      path = fresh()
+      F.fail_next(path, [{503, [{"retry-after", "1"}]}])
+      t0 = now()
+      assert {:ok, "ok"} = HTTP.get(url(path), retry_waits_ms: [0])
+      assert now() - t0 >= 1_000
+    end
+
+    # 120 s: httpc before inets 9.6 waits out any Retry-After under 100 s
+    # by itself, and no option turns that off.
+    test "a Retry-After over 5 s or given as a date is ignored" do
+      path = fresh()
+
+      F.fail_next(path, [
+        {503, [{"retry-after", "120"}]},
+        {503, [{"retry-after", "Wed, 21 Oct 2015 07:28:00 GMT"}]}
+      ])
+
+      t0 = now()
+      assert {:ok, "ok"} = HTTP.get(url(path), retry_waits_ms: [0, 0])
+      assert now() - t0 < 1_000
+      assert F.requests_to(path) == 3
+    end
+
+    @tag skip: HTTP.autoretry_off() == [] && "httpc before inets 9.6 cannot be told"
+    test "httpc does not wait out a Retry-After over 5 s by itself" do
+      path = fresh()
+      F.fail_next(path, [{503, [{"retry-after", "10"}]}])
+      t0 = now()
+      assert {:ok, "ok"} = HTTP.get(url(path), retry_waits_ms: [0])
+      assert now() - t0 < 1_000
+      assert F.requests_to(path) == 2
+    end
+
+    test "the wait: up to 25 % jitter, the Retry-After when longer, and never 5 s in all" do
+      for _ <- 1..200 do
+        assert {:ok, w} = HTTP.next_wait(500, nil, 0, 60_000)
+        assert w in 500..625
+        assert {:ok, w} = HTTP.next_wait(2_000, nil, 625, 60_000)
+        assert w in 2_000..2_500
+      end
+
+      assert {:ok, 0} = HTTP.next_wait(0, nil, 0, 60_000)
+      assert {:ok, 3_000} = HTTP.next_wait(500, 3_000, 0, 60_000)
+      assert {:ok, w} = HTTP.next_wait(2_000, 1_000, 0, 60_000)
+      assert w >= 2_000
+      # A wait that would bring this request's waits to 5 s is not made.
+      assert :stop = HTTP.next_wait(500, 5_000, 0, 60_000)
+      assert :stop = HTTP.next_wait(2_000, nil, 3_000, 60_000)
+      # Nor one that would run past the deadline.
+      assert :stop = HTTP.next_wait(500, nil, 0, 400)
+    end
+  end
 end

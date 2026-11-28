@@ -8,6 +8,7 @@ defmodule Precompiled.TestServer do
   use Plug.Router
 
   plug(:record)
+  plug(:inject_failure)
   plug(:match)
   plug(:dispatch)
 
@@ -37,6 +38,36 @@ defmodule Precompiled.TestServer do
     })
 
     conn
+  end
+
+  # Fixture.fail_next/2: the answers a path gives before it serves as usual.
+  defp inject_failure(conn, _opts) do
+    case Precompiled.Fixture.take_failure(conn.request_path) do
+      nil ->
+        conn
+
+      {status, headers} ->
+        conn |> merge_resp_headers(headers) |> send_resp(status, "injected") |> halt()
+    end
+  end
+
+  # The first request to a path sends part of a body and drops the
+  # connection; every later one gets the whole body.
+  get "/cut/:_key" do
+    if Precompiled.Fixture.requests_to(conn.request_path) == 1 do
+      conn = send_chunked(conn, 200)
+      {:ok, _} = chunk(conn, "partial-")
+      Process.sleep(50)
+      Process.exit(self(), :kill)
+    end
+
+    send_resp(conn, 200, "the whole body")
+  end
+
+  # A 200 under any key, so each test can inject failures on a path of
+  # its own.
+  get "/ok/:_key" do
+    send_resp(conn, 200, "ok")
   end
 
   # Echoes the Proxy-Authorization header: "" when none was sent.

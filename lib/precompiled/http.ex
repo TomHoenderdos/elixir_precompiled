@@ -26,6 +26,16 @@ defmodule Precompiled.HTTP do
   # one of allowed_origins (content origins the signed batch or the project
   # names); an allowed origin counts only over https, or http on loopback.
   #
+  # A GET that failed transiently is asked again, from its first URL and
+  # its first byte, once per entry of :retry_waits_ms (default about 0.5 s,
+  # then about 2 s, each up to 25 % later): a 500, 502, 503 or 504, a
+  # refused, closed or timed-out connection, a stalled response. A 503's
+  # Retry-After of at most 5 s waits longer when it asks to. No retry is
+  # made whose wait would bring the request's waits to 5 s or run past
+  # its deadline. Any other answer (a 4xx, a body over the cap, a refused
+  # redirect, a TLS failure) is final, and so is any body: the caller's
+  # checksum decides it, never a retry.
+  #
   # Offline (the :offline option, or PRECOMPILED_OFFLINE set) no
   # request is ever made: every call answers {:error, "offline"} before it
   # connects, whoever the caller is.
@@ -53,6 +63,15 @@ defmodule Precompiled.HTTP do
   @connect_timeout 30_000
   @inactivity_ms 60_000
   @deadline_ms 300_000
+  @retry_waits_ms [500, 2_000]
+  # Every wait of one request together stays under this.
+  @max_waits_ms 5_000
+  @max_retry_after_s 5
+  @retry_statuses [500, 502, 503, 504]
+  # httpc's request errors that mean the connection was refused, closed or
+  # timed out; inside {:failed_connect, _} too, as an inet error (a TLS
+  # error there is a verification answer, never retried).
+  @retry_errors [:econnrefused, :closed, :socket_closed_remotely, :timeout, :etimedout]
 
   @loopback ["127.0.0.1", "::1", "localhost"]
 
@@ -66,7 +85,8 @@ defmodule Precompiled.HTTP do
           headers: [{String.t(), String.t()}],
           allowed_origins: [String.t()],
           offline: boolean(),
-          cacerts_path: Path.t()
+          cacerts_path: Path.t(),
+          retry_waits_ms: [non_neg_integer()]
         ]
   @type error ::
           String.t()
@@ -85,7 +105,8 @@ defmodule Precompiled.HTTP do
     :headers,
     :allowed_origins,
     :offline,
-    :cacerts_path
+    :cacerts_path,
+    :retry_waits_ms
   ]
 
   @spec get(String.t(), opts()) :: {:ok, binary()} | {:error, error()}
@@ -114,9 +135,86 @@ defmodule Precompiled.HTTP do
          :ok <- before(deadline, now),
          :ok <- start_httpc(),
          {:ok, cacerts} <- cacerts_for(opts) do
-      url
-      |> start_request(opts, cacerts, 0, {deadline, deadline - now}, origins(url, opts))
-      |> await_response()
+      origins = origins(url, opts)
+
+      attempt = fn ->
+        url
+        |> start_request(opts, cacerts, 0, {deadline, deadline - now}, origins)
+        |> await_response()
+      end
+
+      with_retries(attempt, Keyword.get(opts, :retry_waits_ms, @retry_waits_ms), deadline, 0)
+    end
+  end
+
+  # Each try starts a new request with a new state: nothing of a failed
+  # one's body is kept.
+  defp with_retries(attempt, waits, deadline, waited) do
+    case {attempt.(), waits} do
+      {{:transient, error, _retry_after}, []} ->
+        error
+
+      {{:transient, error, retry_after}, [wait | rest]} ->
+        left = deadline - System.monotonic_time(:millisecond)
+
+        case next_wait(wait, retry_after, waited, left) do
+          {:ok, ms} ->
+            Process.sleep(ms)
+            with_retries(attempt, rest, deadline, waited + ms)
+
+          :stop ->
+            error
+        end
+
+      {result, _} ->
+        result
+    end
+  end
+
+  @doc false
+  # The wait before the next try, or :stop: `wait` plus up to 25 %
+  # jitter, or a 503's Retry-After when that is longer. :stop when it
+  # would bring this request's waits (`waited` so far) to @max_waits_ms,
+  # or end at or past the deadline (`left_ms` from now).
+  @spec next_wait(non_neg_integer(), non_neg_integer() | nil, non_neg_integer(), integer()) ::
+          {:ok, non_neg_integer()} | :stop
+  def next_wait(wait, retry_after_ms, waited, left_ms) do
+    ms = max(wait + :rand.uniform(div(wait, 4) + 1) - 1, retry_after_ms || 0)
+    if waited + ms < @max_waits_ms and ms < left_ms, do: {:ok, ms}, else: :stop
+  end
+
+  defp transient_error(reason) do
+    if retry_error?(reason), do: {:transient, {:error, reason}, nil}, else: {:error, reason}
+  end
+
+  defp retry_error?({:failed_connect, info}) when is_list(info),
+    do:
+      Enum.any?(
+        info,
+        &match?({family, _, why} when family in [:inet, :inet6] and why in @retry_errors, &1)
+      )
+
+  defp retry_error?(reason), do: reason in @retry_errors
+
+  defp status_error(status, reason, headers) do
+    error = {:error, format_error(status, reason)}
+
+    cond do
+      status == 503 -> {:transient, error, retry_after_ms(headers)}
+      status in @retry_statuses -> {:transient, error, nil}
+      true -> error
+    end
+  end
+
+  # Whole seconds only, and at most @max_retry_after_s; an HTTP date or
+  # a longer wait is ignored.
+  defp retry_after_ms(headers) do
+    with {_, value} <- List.keyfind(headers, ~c"retry-after", 0),
+         {s, ""} when s in 0..@max_retry_after_s <-
+           value |> to_string() |> String.trim() |> Integer.parse() do
+      s * 1000
+    else
+      _ -> nil
     end
   end
 
@@ -251,7 +349,7 @@ defmodule Precompiled.HTTP do
         connect_timeout: Keyword.get(opts, :connect_timeout_ms, @connect_timeout),
         autoredirect: false,
         ssl: ssl_opts(cacerts)
-      ] ++ proxy_request_options(url)
+      ] ++ autoretry_off() ++ proxy_request_options(url)
 
     case :httpc.request(
            :get,
@@ -415,11 +513,22 @@ defmodule Precompiled.HTTP do
   # buffers whole is capped while it arrives: inets 9.8 (OTP 29) does,
   # older ones log the option as invalid and ignore it.
   @spec capped_buffer?() :: boolean()
-  def capped_buffer?() do
+  def capped_buffer?(), do: inets_at_least?([9, 8])
+
+  @doc false
+  # httpc asks a 503 that names a Retry-After again by itself, once, after
+  # however long it names (in inets before 9.6, OTP 28.4, under 100 s and
+  # with no way to turn it off). Off where autoretry can say so, so the
+  # waits of with_retries/4 are the only ones; elsewhere the deadline
+  # bounds it.
+  @spec autoretry_off() :: [autoretry: 0]
+  def autoretry_off(), do: if(inets_at_least?([9, 6]), do: [autoretry: 0], else: [])
+
+  defp inets_at_least?(parts) do
     _ = Application.load(:inets)
 
     case Application.spec(:inets, :vsn) do
-      vsn when is_list(vsn) -> version_parts(vsn) >= [9, 8]
+      vsn when is_list(vsn) -> version_parts(vsn) >= parts
       _ -> false
     end
   end
@@ -442,8 +551,8 @@ defmodule Precompiled.HTTP do
     left = max(deadline - System.monotonic_time(:millisecond), 0)
 
     receive do
-      {:http, {^request_ref, {:error, _} = err}} ->
-        err
+      {:http, {^request_ref, {:error, reason}}} ->
+        transient_error(reason)
 
       {:http, {^request_ref, :stream_start, headers}} ->
         etag = with {_, v} <- List.keyfind(headers, ~c"etag", 0), do: List.to_string(v)
@@ -484,15 +593,16 @@ defmodule Precompiled.HTTP do
       when div(status_code, 100) == 3 ->
         redirect(headers, status_code, reason, state)
 
-      {:http, {^request_ref, {{_, status_code, reason}, _headers, _body}}} ->
-        {:error, format_error(status_code, reason)}
+      {:http, {^request_ref, {{_, status_code, reason}, headers, _body}}} ->
+        status_error(status_code, reason, headers)
     after
       min(state.inactivity_ms, left) ->
         cancel_and_drain(request_ref)
 
         if left < state.inactivity_ms,
           do: {:error, "no response within #{format_seconds(deadline_ms)} s"},
-          else: {:error, "no data for #{format_seconds(state.inactivity_ms)} s"}
+          else:
+            {:transient, {:error, "no data for #{format_seconds(state.inactivity_ms)} s"}, nil}
     end
   end
 

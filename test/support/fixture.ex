@@ -245,6 +245,30 @@ defmodule Precompiled.Fixture do
   @spec clear_requests() :: :ok
   def clear_requests(), do: Agent.update(__MODULE__, &Map.put(&1, :requests, []))
 
+  @spec requests_to(String.t()) :: non_neg_integer()
+  def requests_to(path), do: Enum.count(requests(), &(&1.path == path))
+
+  # The answers `path` gives, one per request, before it serves as usual:
+  # a status, or {status, headers}. [502] is a server that fails once.
+  @spec fail_next(String.t(), [pos_integer() | {pos_integer(), [{String.t(), String.t()}]}]) ::
+          :ok
+  def fail_next(path, answers) do
+    Agent.update(__MODULE__, fn state ->
+      Map.update(state, :failures, %{path => answers}, &Map.put(&1, path, answers))
+    end)
+  end
+
+  @spec take_failure(String.t()) :: {pos_integer(), [{String.t(), String.t()}]} | nil
+  def take_failure(path) do
+    Agent.get_and_update(__MODULE__, fn state ->
+      case get_in(state, [:failures, path]) do
+        [{status, headers} | rest] -> {{status, headers}, put_in(state, [:failures, path], rest)}
+        [status | rest] -> {{status, []}, put_in(state, [:failures, path], rest)}
+        _ -> {nil, state}
+      end
+    end)
+  end
+
   # Miss reports POSTed to the fixture server, oldest first, and the answer
   # it gives them.
   @default_report_response {201, ~s({"id":"5b2c6f0e-8d1a-4c39-9a57-2f0f3f0f9b11"})}
