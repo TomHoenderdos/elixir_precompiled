@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+* A download that failed for a moment (a 500, 502, 503 or 504, or a refused, closed or timed-out
+  connection) is asked again up to twice, after about 0.5 s and then about 2 s, from its first
+  byte, so a short overload of the source no longer compiles a dependency it serves from source.
+  Any other answer, a body over its size or a file that fails its checksum is not asked again.
+
 ## v0.10.0 - 2026-11-27
 
 * Probe inputs: a dependency whose compile asks whether a module or an application is there
