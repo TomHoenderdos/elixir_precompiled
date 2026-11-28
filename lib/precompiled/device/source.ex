@@ -107,7 +107,8 @@ defmodule Precompiled.Device.Source do
          content: [],
          by_sha: false,
          content_override: content,
-         cacerts_path: opts[:cacerts_path]
+         cacerts_path: opts[:cacerts_path],
+         fetch_retry_waits_ms: opts[:fetch_retry_waits_ms]
        })}
     end
   end

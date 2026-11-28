@@ -67,7 +67,8 @@ defmodule Precompiled.Fetch do
           :deadline_ms,
           :allowed_origins,
           :offline,
-          :cacerts_path
+          :cacerts_path,
+          :retry_waits_ms
         ])
 
     guarded(opts, url, fn -> Precompiled.HTTP.get(url, http_opts) end)
@@ -295,7 +296,17 @@ defmodule Precompiled.Fetch do
       connect_timeout_ms: Map.get(config, :connect_timeout_ms, 5_000),
       offline: Map.get(config, :offline, false),
       dead_origins: dead_origins(config)
-    ] ++ cacerts_opt(config)
+    ] ++ cacerts_opt(config) ++ retry_opt(config)
+  end
+
+  # :fetch_retry_waits_ms, for tests: the waits before each retry of a
+  # request that failed transiently ([] never retries); else
+  # Precompiled.HTTP's own.
+  defp retry_opt(config) do
+    case Map.get(config, :fetch_retry_waits_ms) do
+      waits when is_list(waits) -> [retry_waits_ms: waits]
+      _ -> []
+    end
   end
 
   defp cacerts_opt(config) do

@@ -437,6 +437,33 @@ defmodule PrecompiledTest do
       assert Fixture.requests() == []
     end
 
+    test "fetch_retry_waits_ms must be a list of waits", %{opts: opts} do
+      for bad <- [:none, [-1], [0.5], 500] do
+        assert Precompiled.install(:demo_a, opts ++ [fetch_retry_waits_ms: bad]) ==
+                 {:error, {:bad_option, :fetch_retry_waits_ms}}
+      end
+
+      assert Fixture.requests() == []
+    end
+
+    test "a file the source answers 502 for once still installs", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      build = publish_app(f, dir, :demo_retry, "1.0.0")
+      Fixture.publish(f, %{"demo_retry" => manifest(%{"1.0.0" => [build]})})
+      # A beam, which only the install fetches (the plan fetches the .app too).
+      beam = Enum.find(build["ebin"], &String.ends_with?(&1["path"], ".beam"))
+      path = "/precompiled/files/" <> beam["sha256"]
+      Fixture.fail_next(path, [502])
+
+      assert {:ok, [%Precompiled.Installed{app: :demo_retry}]} =
+               Precompiled.install(:demo_retry, opts ++ [fetch_retry_waits_ms: [0, 0]])
+
+      assert Fixture.requests_to(path) == 2
+    end
+
     test "a signed priv entry with no mode is a fetch error", %{
       fixture: f,
       opts: opts,

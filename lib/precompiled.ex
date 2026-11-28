@@ -56,6 +56,7 @@ defmodule Precompiled do
   | `:report` | none | With `dry_run: true`, write the device facts and the plan as JSON to this path (for `mix precompiled.bundle --device-report`). |
   | `:quiet` | `false` | Print nothing. |
   | `:lock_retries` | 60 | For tests: how often to retry a store another call holds. |
+  | `:fetch_retry_waits_ms` | `[500, 2000]` | For tests: the waits, in ms, before each retry of a download that failed transiently (a 500, 502, 503 or 504, a refused, closed or timed-out connection); `[]` never retries. |
 
   Another trust anchor than the shipped `priv/precompiled/root.json` is
   set in the firmware's config only (`config :precompiled,
@@ -186,7 +187,8 @@ defmodule Precompiled do
                     :max_closure,
                     :max_bytes,
                     :dry_run,
-                    :report
+                    :report,
+                    :fetch_retry_waits_ms
                   ]
   # Test seams: they replace the device facts and the clock check, so a
   # call may pass them only while `:test_seams` is set in this library's
@@ -587,7 +589,7 @@ defmodule Precompiled do
   end
 
   @required [:dir, :start, :closure, :dry_run, :quiet, :max_closure, :max_bytes, :lock_retries]
-  @optional [:report, :clock_synchronized?, :allow, :env, :lib_roots]
+  @optional [:report, :clock_synchronized?, :allow, :env, :lib_roots, :fetch_retry_waits_ms]
 
   defp valid_opts(opts) do
     bad =
@@ -606,6 +608,9 @@ defmodule Precompiled do
   defp ok?(:allow, v), do: is_nil(v) or (is_list(v) and Enum.all?(v, &is_atom/1))
   defp ok?(:env, v), do: is_struct(v, Env)
   defp ok?(:lib_roots, v), do: is_list(v) and Enum.all?(v, &is_binary/1)
+
+  defp ok?(:fetch_retry_waits_ms, v),
+    do: is_list(v) and Enum.all?(v, &(is_integer(&1) and &1 >= 0))
 
   ## The checks before the lock
 

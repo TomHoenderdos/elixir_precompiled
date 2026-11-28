@@ -26,7 +26,7 @@ defmodule Precompiled.CheckTest do
     end)
 
     f = F.new(dir)
-    configure(source: F.base_url(), root: f.root_path)
+    configure(source: F.base_url(), root: f.root_path, fetch_retry_waits_ms: [0, 0])
     System.put_env("PRECOMPILED_HOME", Path.join(dir, "home"))
     lib = Path.join(dir, "_build/rpi4_dev/lib")
 
@@ -126,6 +126,44 @@ defmodule Precompiled.CheckTest do
 
     assert [%{"name" => "ash", "status" => "hit"}, %{"name" => "jason", "status" => "miss"}] =
              report_file["lines"]
+  end
+
+  # The source out of database connections for a moment: a 502 or 500 for
+  # a file it serves fine a second later.
+  describe "a file the source fails to serve for a moment" do
+    defp publish_ash(f) do
+      entry = good_entry(f, "ash", "1.31.0")
+      F.publish(f, %{"ash" => %{"versions" => %{"3.5.2" => %{"builds" => [entry]}}}})
+      "/precompiled/files/" <> hd(entry["ebin"])["sha256"]
+    end
+
+    test "a 502 and then the file is a hit", %{f: f, config: config, env: env, lib: lib} do
+      path = publish_ash(f)
+      F.fail_next(path, [502])
+
+      out = run_capturing(Map.put(config, :fetch_retry_waits_ms, [0, 0]), env)
+      assert out =~ ~r/precompiled: ash 3\.5\.2\s+HIT/, out
+      assert_received {:report, {:ok, %{hits: 1, fails: 0}}}
+      assert F.requests_to(path) == 2
+      assert File.exists?(Path.join(lib, "ash/ebin/Elixir.X.beam"))
+    end
+
+    test "three 500s are a fetch_failed, after exactly three requests", %{
+      f: f,
+      config: config,
+      env: env,
+      lib: lib
+    } do
+      path = publish_ash(f)
+      F.fail_next(path, [500, 500, 500, 500])
+
+      out = run_capturing(Map.put(config, :fetch_retry_waits_ms, [0, 0]), env)
+      assert out =~ ~r/ash 3\.5\.2\s+FAIL\s+file not available: .*Status 500/, out
+      assert_received {:report, {:ok, %{lines: lines}}}
+      assert %{status: :fail, reason: {:fetch_failed, []}} = Enum.find(lines, &(&1.name == "ash"))
+      assert F.requests_to(path) == 3
+      refute File.exists?(Path.join(lib, "ash"))
+    end
   end
 
   describe "the systems table" do
@@ -2105,7 +2143,8 @@ defmodule Precompiled.CheckTest do
       assert_received {:report, {:ok, %{lines: []}}}
       assert out =~ "source unreachable (Status 503"
       assert out =~ "using the cached batch (sequence 1)"
-      assert [%{path: "/precompiled/batch.json"}] = F.requests()
+      # A 503 is asked again twice before the cached batch stands in.
+      assert Enum.map(F.requests(), & &1.path) == List.duplicate("/precompiled/batch.json", 3)
     end
 
     test "a passed deadline uses the cached batch without a request", %{

@@ -37,7 +37,9 @@ defmodule Precompiled.HTTPTest do
   end
 
   test "gives up after a server accepts and then stalls" do
-    assert {:error, "no data for 0.2 s"} = HTTP.get(url("/stall"), inactivity_ms: 200)
+    assert {:error, "no data for 0.2 s"} =
+             HTTP.get(url("/stall"), inactivity_ms: 200, retry_waits_ms: [0, 0])
+
     refute_receive {:http, _}, 200
   end
 
@@ -69,7 +71,7 @@ defmodule Precompiled.HTTPTest do
   end
 
   test "a failed connection is an error, not a crash" do
-    assert {:error, _} = HTTP.get("http://127.0.0.1:1/x")
+    assert {:error, _} = HTTP.get("http://127.0.0.1:1/x", retry_waits_ms: [0, 0])
   end
 
   test "the CA store is readable on this host, and its absence is an error line" do

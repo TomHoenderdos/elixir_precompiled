@@ -36,7 +36,8 @@ defmodule Precompiled.DeviceReportTest do
       root: fixture.root_path,
       dir: Path.join(dir, "store"),
       env: device,
-      quiet: true
+      quiet: true,
+      fetch_retry_waits_ms: [0, 0]
     ]
 
     report_opts = [source: Fixture.base_url(), dir: opts[:dir]]

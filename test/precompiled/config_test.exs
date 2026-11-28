@@ -89,6 +89,24 @@ defmodule Precompiled.ConfigTest do
     assert Config.load().cache_max_bytes == 4096 * 1_048_576
   end
 
+  test "fetch_retry_waits_ms: the waits before each retry, else the client's own" do
+    configure(source: "https://x")
+    assert Config.load().fetch_retry_waits_ms == nil
+
+    configure(source: "https://x", fetch_retry_waits_ms: [0, 0])
+    assert Config.load().fetch_retry_waits_ms == [0, 0]
+
+    configure(source: "https://x", fetch_retry_waits_ms: [])
+    assert Config.load().fetch_retry_waits_ms == []
+
+    for bad <- [500, [-1], [0.5], :none] do
+      configure(source: "https://x", fetch_retry_waits_ms: bad)
+      {config, out} = with_shell(&Config.load/0)
+      assert config.fetch_retry_waits_ms == nil
+      assert out =~ "fetch_retry_waits_ms"
+    end
+  end
+
   test "content origins are https, or http on loopback" do
     assert Config.content_origin?("https://cdn.example.test")
     assert Config.content_origin?("http://127.0.0.1:4000")

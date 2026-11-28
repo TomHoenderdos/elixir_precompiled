@@ -26,7 +26,10 @@ defmodule Precompiled.Config do
   (default 3600) is how often the served root is fetched; `content: [url]`
   names CDN or mirror origins the files may come from (https only);
   `cache_max_mb:` (default 4096) bounds the download cache, least recently
-  used entries going first (checked at most once a day).
+  used entries going first (checked at most once a day);
+  `fetch_retry_waits_ms:` (default `[500, 2000]`) are the waits before each
+  retry of a request that failed transiently (a 500, 502, 503 or 504, a
+  refused, closed or timed-out connection), `[]` never retrying.
   `PRECOMPILED_OFFLINE=1` makes no request: the last verified batch
   and the cache only, and only while that batch is still fresh.
 
@@ -52,7 +55,8 @@ defmodule Precompiled.Config do
           root_check_seconds: non_neg_integer(),
           cache_max_bytes: non_neg_integer(),
           content_override: [String.t()] | nil,
-          host_native: boolean()
+          host_native: boolean(),
+          fetch_retry_waits_ms: [non_neg_integer()] | nil
         }
 
   @loopback ["127.0.0.1", "::1", "localhost"]
@@ -90,7 +94,8 @@ defmodule Precompiled.Config do
         root_check_seconds: non_neg(opts[:root_check_seconds], 3600),
         cache_max_bytes: non_neg(opts[:cache_max_mb], 4096) * 1_048_576,
         content_override: content(opts[:content]),
-        host_native: host_native(opts[:host_native])
+        host_native: host_native(opts[:host_native]),
+        fetch_retry_waits_ms: retry_waits(opts[:fetch_retry_waits_ms])
       }
     else
       _ -> nil
@@ -134,6 +139,21 @@ defmodule Precompiled.Config do
     )
 
     false
+  end
+
+  # nil keeps the client's own waits (Precompiled.HTTP).
+  defp retry_waits(nil), do: nil
+
+  defp retry_waits(waits) do
+    if is_list(waits) and Enum.all?(waits, &(is_integer(&1) and &1 >= 0)) do
+      waits
+    else
+      Precompiled.Output.warning(
+        "precompiled: ignoring fetch_retry_waits_ms, not a list of waits in ms: #{inspect(waits)}"
+      )
+
+      nil
+    end
   end
 
   # Test-only clock skew for the freshness checks. Project config only, never

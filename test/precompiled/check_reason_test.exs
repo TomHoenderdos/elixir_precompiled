@@ -26,7 +26,11 @@ defmodule Precompiled.CheckReasonTest do
     end)
 
     f = F.new(dir)
-    Application.put_all_env(precompiled: [source: F.base_url(), root: f.root_path])
+
+    Application.put_all_env(
+      precompiled: [source: F.base_url(), root: f.root_path, fetch_retry_waits_ms: [0, 0]]
+    )
+
     System.put_env("PRECOMPILED_HOME", Path.join(dir, "home"))
     lib = Path.join(dir, "_build/rpi4_dev/lib")
 

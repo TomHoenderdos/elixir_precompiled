@@ -22,7 +22,8 @@ defmodule Precompiled.FetchTest do
       source: F.base_url(),
       except: [],
       root_path: f.root_path,
-      home: Path.join(dir, "home")
+      home: Path.join(dir, "home"),
+      fetch_retry_waits_ms: [0, 0]
     }
 
     %{
@@ -179,6 +180,91 @@ defmodule Precompiled.FetchTest do
              Fetch.install(config, :ash, e, @lock_entry, lib, deps_path: deps)
 
     refute File.exists?(Path.join(lib, "ash"))
+  end
+
+  describe "a file the source fails to serve for a moment" do
+    defp files_path(sha), do: "/precompiled/files/#{sha}"
+
+    test "a 502 and then the file installs it, after two requests", %{
+      f: f,
+      config: config,
+      build_lib: lib,
+      deps: deps
+    } do
+      s = F.file(f, "beam bytes")
+      e = entry(with_app(f, [file_entry(s, byte_size("beam bytes"))]))
+      F.fail_next(files_path(s), [502])
+      config = Map.put(config, :fetch_retry_waits_ms, [0, 0])
+
+      assert {:ok, %{files: 2, cached: 0}} =
+               Fetch.install(config, :ash, e, @lock_entry, lib, deps_path: deps)
+
+      assert File.read!(Path.join(lib, "ash/ebin/Elixir.Ash.beam")) == "beam bytes"
+      assert F.requests_to(files_path(s)) == 2
+    end
+
+    test "three 500s fail it as fetch_failed, after exactly three requests", %{
+      f: f,
+      config: config,
+      build_lib: lib,
+      deps: deps
+    } do
+      s = F.file(f, "beam bytes")
+      e = entry(with_app(f, [file_entry(s, byte_size("beam bytes"))]))
+      F.fail_next(files_path(s), [500, 500, 500, 500])
+      config = Map.put(config, :fetch_retry_waits_ms, [0, 0])
+
+      assert {:fail, why} = Fetch.install(config, :ash, e, @lock_entry, lib, deps_path: deps)
+      assert why == "file not available: #{s} (Status 500 Internal Server Error)"
+      assert {:fail, %{code: :fetch_failed}} = Precompiled.Reason.of_install({:fail, why})
+      assert F.requests_to(files_path(s)) == 3
+      refute File.exists?(Path.join(lib, "ash"))
+    end
+
+    test "fetch_retry_waits_ms: [] asks once", %{
+      f: f,
+      config: config,
+      build_lib: lib,
+      deps: deps
+    } do
+      s = F.file(f, "beam bytes")
+      e = entry(with_app(f, [file_entry(s, byte_size("beam bytes"))]))
+      F.fail_next(files_path(s), [502])
+      config = Map.put(config, :fetch_retry_waits_ms, [])
+
+      assert {:fail, "file not available: " <> _} =
+               Fetch.install(config, :ash, e, @lock_entry, lib, deps_path: deps)
+
+      assert F.requests_to(files_path(s)) == 1
+    end
+
+    test "a 404 is asked once", %{f: f, config: config, build_lib: lib, deps: deps} do
+      missing = String.duplicate("0", 64)
+      e = entry(with_app(f, [file_entry(missing, 4)]))
+
+      assert {:fail, "file not available: " <> _} =
+               Fetch.install(config, :ash, e, @lock_entry, lib, deps_path: deps)
+
+      assert F.requests_to(files_path(missing)) == 1
+    end
+
+    # With the default waits: bytes that do not hash to their name are an
+    # answer, never a reason to ask again.
+    test "bytes that fail their checksum are asked once", %{
+      f: f,
+      config: config,
+      build_lib: lib,
+      deps: deps
+    } do
+      s = F.sha("right bytes")
+      F.put_in_map(:files, s, "wrong bytes")
+      e = entry(with_app(f, [file_entry(s, byte_size("right bytes"))]))
+
+      assert {:fail, "sha256 mismatch (ebin/Elixir.Ash.beam)"} =
+               Fetch.install(config, :ash, e, @lock_entry, lib, deps_path: deps)
+
+      assert F.requests_to(files_path(s)) == 1
+    end
   end
 
   test "a cache hit marks its entry as used, so gc evicts by last use", %{

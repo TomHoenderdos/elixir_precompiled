@@ -10,6 +10,8 @@ defmodule Precompiled.HostTest do
     for {k, _} <- Application.get_all_env(:precompiled),
         do: Application.delete_env(:precompiled, k)
 
+    Application.put_env(:precompiled, :fetch_retry_waits_ms, [0, 0])
+
     on_exit(fn ->
       for {k, _} <- Application.get_all_env(:precompiled),
           do: Application.delete_env(:precompiled, k)

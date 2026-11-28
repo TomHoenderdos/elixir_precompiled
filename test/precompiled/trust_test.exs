@@ -20,7 +20,8 @@ defmodule Precompiled.TrustTest do
       source: F.base_url(),
       except: [],
       root_path: f.root_path,
-      home: Path.join(dir, "home")
+      home: Path.join(dir, "home"),
+      fetch_retry_waits_ms: [0, 0]
     }
 
     %{f: f, config: config, fetch: &fetch/1}
