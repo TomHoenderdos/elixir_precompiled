@@ -1583,5 +1583,57 @@ defmodule Precompiled.MatchTest do
       assert {:miss, %Reason{code: :rule8_target, args: ["rpi4", "rpi5"]}} =
                Match.select_reason(fw_doc(fw_items()), fw_ctx(mix_target: "rpi5"))
     end
+
+    # 0.10.1: a firmware build's probe items (nerves_motd's
+    # `Code.ensure_loaded?(Igniter)`) are decided on the host, where
+    # `mix firmware` compiles the deps, against the deps Mix loads for this
+    # project's MIX_ENV and MIX_TARGET (Precompiled.Check.probe_view/3).
+    # mix.lock holds every env's deps, so a dev-only one is in it, but a
+    # prod firmware compile never loads it. (`FxIgniter`: this suite's own VM
+    # has igniter on its code path.)
+    test "a declared probe item hits unless the dep is loaded in this env and target" do
+      igniter = %{
+        "kind" => "probe",
+        "of" => "module",
+        "name" => "Elixir.FxIgniter",
+        "answer" => "absent",
+        "definers" => ["fx_igniter"],
+        "declared" => ["fx_igniter"]
+      }
+
+      lock =
+        Map.put(
+          @lock,
+          :fx_igniter,
+          {:hex, :fx_igniter, "0.6.30", "i", [:mix], [], "hexpm", "IGNITEROUTER"}
+        )
+
+      view = fn present, read? ->
+        Precompiled.Check.probe_view(
+          %{lock: lock, present_deps: present, non_hex_deps: [], inert_deps: %{}},
+          fn _app -> :unknown end,
+          %{read?: read?, defines?: fn _module, _app -> false end}
+        )
+      end
+
+      all = fn _app -> true end
+      prod = %{ash: [:spark], spark: [], nerves: [:tablet], tablet: [], nerves_system_rpi4: []}
+      doc = fw_doc(fw_items() ++ [igniter])
+
+      assert {:ok, _, "nerves_system_rpi4"} = Match.select(doc, fw_ctx(probe: view.(prod, all)))
+
+      assert {:miss, %Reason{code: :probe_definer, args: ["FxIgniter", "fx_igniter"]}} =
+               Match.select_reason(
+                 doc,
+                 fw_ctx(probe: view.(Map.put(prod, :fx_igniter, []), all))
+               )
+
+      # A dep the index has not read at its locked release: cannot tell.
+      assert {:miss, %Reason{code: :probe_unknown, args: ["FxIgniter"]}} =
+               Match.select_reason(
+                 doc,
+                 fw_ctx(probe: view.(prod, &(&1 != "tablet")))
+               )
+    end
   end
 end

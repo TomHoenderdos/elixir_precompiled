@@ -702,6 +702,27 @@ defmodule Precompiled.Device.RulesTest do
       assert {:ok, _} = Rules.check(build(), "recon", ctx())
     end
 
+    # 0.10.1: a firmware build's probe items are decided by the host client
+    # only; a device has no project to check them against.
+    test "a probe item misses, declared or not" do
+      for extra <- [%{}, %{"declared" => ["igniter"]}] do
+        item =
+          Map.merge(
+            %{
+              "kind" => "probe",
+              "of" => "module",
+              "name" => "Elixir.Igniter",
+              "answer" => "absent",
+              "definers" => ["igniter"]
+            },
+            extra
+          )
+
+        assert {:miss, text, 9} = Rules.check(with_inputs([item]), "recon", ctx())
+        assert text =~ "Igniter"
+      end
+    end
+
     test "a malformed compile_inputs misses" do
       assert {:miss, "malformed entry", 9} = Rules.check(with_inputs("nope"), "recon", ctx())
 
