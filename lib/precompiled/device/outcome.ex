@@ -277,7 +277,8 @@ defmodule Precompiled.Device.Outcome do
       Report.assemble(doc, contact,
         public?: &(MapSet.member?(listed, &1) and Regex.match?(@package, &1)),
         place: place(ctx),
-        lock: fn names -> Enum.filter(lock, &(&1["name"] in names)) end
+        lock: fn names -> Enum.filter(lock, &(&1["name"] in names)) end,
+        render: &Reason.render_device/2
       )
 
     if body["lines"] == [], do: Map.put(body, "lock", []), else: body

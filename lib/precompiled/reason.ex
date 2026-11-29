@@ -98,6 +98,14 @@ defmodule Precompiled.Reason do
     probe_unknown: "built where {0} is absent; cannot tell whether this project supplies it"
   ]
 
+  # A device has no project, only the firmware it runs: where a template
+  # names the project, a device line reads its own, with the same
+  # arguments (render_device/2). The portal keeps the text it is sent.
+  @device_templates [
+    rule8_target:
+      "reads Mix.target() at compile time; built for target {0}, the firmware's target is {1}"
+  ]
+
   @codes Keyword.keys(@templates)
   @by_name Map.new(@codes, &{Atom.to_string(&1), &1})
   @arg ~r/\A[A-Za-z0-9_.+:\-]{0,64}\z/
@@ -122,8 +130,20 @@ defmodule Precompiled.Reason do
 
   @spec render(atom(), [String.t()]) :: String.t()
   def render(code, args) do
-    template = Keyword.get(@templates, code, Keyword.fetch!(@templates, :internal))
+    @templates |> Keyword.get(code, Keyword.fetch!(@templates, :internal)) |> fill(args)
+  end
 
+  @doc false
+  # render/2 for a line a device sends (Device.Outcome).
+  @spec render_device(atom(), [String.t()]) :: String.t()
+  def render_device(code, args) do
+    case Keyword.fetch(@device_templates, code) do
+      {:ok, template} -> fill(template, args)
+      :error -> render(code, args)
+    end
+  end
+
+  defp fill(template, args) do
     Regex.replace(~r/\{(\d+|\*)\}/, template, fn
       _, "*" -> Enum.join(args, ", ")
       _, n -> Enum.at(args, String.to_integer(n), "?")

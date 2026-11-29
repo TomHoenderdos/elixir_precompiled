@@ -301,8 +301,9 @@ defmodule Precompiled.Report do
   # The body of a report: `report` is a report.json (or a device's last
   # install, in the same shape); `:public?` says which lines may be sent,
   # `:place` is the {target, system, system_version} to send, `:lock`
-  # gives the lock entries of the sent lines' names, and `:package`, when
-  # given, the Hex package a line's name (its app) is sent as.
+  # gives the lock entries of the sent lines' names, `:package`, when
+  # given, the Hex package a line's name (its app) is sent as, and
+  # `:render` the text of a line's code and arguments (Reason.render/2).
   @spec assemble(map(), String.t() | nil, keyword()) :: map()
   def assemble(report, contact, opts) do
     ctx = report["context"]
@@ -310,13 +311,15 @@ defmodule Precompiled.Report do
     {target, system, system_version} = Keyword.fetch!(opts, :place)
 
     package = Keyword.get(opts, :package, & &1)
+    render = Keyword.get(opts, :render, &Reason.render/2)
 
     kept =
       report["lines"]
       |> Enum.filter(&(well_formed?(&1) and public?.(&1["name"])))
       |> Enum.take(@max_lines)
 
-    lines = Enum.map(kept, &line(%{&1 | "name" => package.(&1["name"])}, system == @custom))
+    lines =
+      Enum.map(kept, &line(%{&1 | "name" => package.(&1["name"])}, system == @custom, render))
 
     %{
       "format" => 1,
@@ -375,7 +378,7 @@ defmodule Precompiled.Report do
     end
   end
 
-  defp line(l, custom?) do
+  defp line(l, custom?, render) do
     code = Reason.code(l["reason_code"])
     args = l["reason_args"] |> Reason.clean_args() |> Enum.take(Map.fetch!(@arity, code))
 
@@ -388,7 +391,7 @@ defmodule Precompiled.Report do
       "status" => l["status"],
       "reason_code" => Atom.to_string(code),
       "reason_args" => args,
-      "reason" => Reason.render(code, args)
+      "reason" => render.(code, args)
     }
   end
 

@@ -331,6 +331,36 @@ defmodule Precompiled.Device.OutcomeTest do
       assert {:error, :no_install} = Outcome.read(dir)
     end
 
+    # 0.10.4: a device has no project; its line says what it knows of the
+    # firmware it runs, with the host's code and arguments.
+    test "a Mix.target() miss reads as the firmware's target, not the project's" do
+      for running <- ["my_rpi3", "unknown"] do
+        reason = Reason.new(:rule8_target, ["rpi3", running], "printed here only")
+
+        doc =
+          doc_of(Outcome.missed("circuits_gpio", reason, "2.3.1"), %{
+            env: env(system: {"nerves_system_rpi3", "2.2.4"}),
+            systems: %{"nerves_system_rpi3" => %{}}
+          })
+
+        body = Outcome.payload(doc, nil)
+
+        assert [
+                 %{
+                   "reason_code" => "rule8_target",
+                   "reason_args" => ["rpi3", ^running],
+                   "reason" => text
+                 }
+               ] = body["lines"]
+
+        assert text ==
+                 "reads Mix.target() at compile time; built for target rpi3, " <>
+                   "the firmware's target is #{running}"
+
+        assert {:ok, _} = PortalPayload.validate(body)
+      end
+    end
+
     test "the printed detail is never sent: only the code's own text" do
       reason = Reason.new(:install_failed, [], "eacces at /data/precompiled/demo_a-1.0.0")
       body = Outcome.payload(doc_of(Outcome.missed("demo_a", reason, "1.0.0")), nil)

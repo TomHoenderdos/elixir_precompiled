@@ -10,8 +10,9 @@
   was built for, which the device reads from the firmware's own `nerves_runtime`
   (`Nerves.Runtime.mix_target/0`, 0.13.0 and later, loaded from the release's `lib` dir). Another
   release, any other variable Nerves sets, or a firmware target that is unknown or another still
-  misses; another target now names both, as in `built for target rpi3, this firmware was built for
-  target my_rpi3`. The device client runs from the firmware, so rebuild the firmware with this
+  misses; another target now names both, as in `built for target rpi3, the firmware's target is
+  my_rpi3`, and a device report says what the device knows of its firmware's target rather than
+  `project targets ...`. The device client runs from the firmware, so rebuild the firmware with this
   release first. The host decides as before, and older clients keep missing on a device.
 
 ## v0.10.3 - 2026-11-29

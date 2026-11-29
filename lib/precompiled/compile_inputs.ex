@@ -525,10 +525,7 @@ defmodule Precompiled.CompileInputs do
         :ok
 
       running when is_binary(running) and running != "" ->
-        text =
-          "reads Mix.target() at compile time; built for target #{built}, " <>
-            "this firmware was built for target #{running}"
-
+        text = Reason.render_device(:rule8_target, [built, running])
         {:miss, Reason.new(:rule8_target, [built, running], text)}
 
       _unknown ->

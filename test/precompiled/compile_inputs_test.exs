@@ -872,7 +872,7 @@ defmodule Precompiled.CompileInputsTest do
 
         assert text ==
                  "reads Mix.target() at compile time; built for target rpi3, " <>
-                   "this firmware was built for target #{running}"
+                   "the firmware's target is #{running}"
       end
     end
 

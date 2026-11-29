@@ -337,7 +337,7 @@ defmodule Precompiled.Device.PlanTest do
     test "a firmware whose target is not known, or another, gets no build" do
       for {target, why} <- [
             {nil, "a device cannot check its firmware's"},
-            {"my_rpi3", "this firmware was built for target my_rpi3"}
+            {"my_rpi3", "the firmware's target is my_rpi3"}
           ] do
         assert {:error, {:no_build, "circuits_gpio", text}} =
                  Plan.build([{:circuits_gpio, nil}], rpi3(target), manifest: judged())

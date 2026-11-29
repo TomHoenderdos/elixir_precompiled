@@ -832,7 +832,7 @@ defmodule Precompiled.Device.RulesTest do
       for running <- ["my_rpi3", "rpi4", "host"] do
         assert {:miss,
                 "reads Mix.target() at compile time; built for target rpi3, " <>
-                  "this firmware was built for target " <> ^running, 9} =
+                  "the firmware's target is " <> ^running, 9} =
                  Rules.check(b, "circuits_gpio", rpi3(mix_target: running))
       end
     end

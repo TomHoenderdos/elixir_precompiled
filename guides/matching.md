@@ -616,9 +616,10 @@ Two inputs of a Nerves system build are the exception (0.10.4):
   (`Nerves.Runtime.mix_target/0`, nerves_runtime 0.13.0 and later), only
   when that module was loaded from the release's own `lib` dir. A build
   made for that target is accepted. One for another target misses with
-  `reads Mix.target() at compile time; built for target rpi3, this
-  firmware was built for target my_rpi3`. Without such a `nerves_runtime`
-  it misses with `... a device cannot check its firmware's`.
+  `reads Mix.target() at compile time; built for target rpi3, the
+  firmware's target is my_rpi3`. Without such a `nerves_runtime` it misses
+  with `... a device cannot check its firmware's`, and a device report
+  says `the firmware's target is unknown`.
 
 These stand for the firmware the device runs, built the way Nerves builds
 it. A next firmware built for another target name, or a build of yours

@@ -233,6 +233,26 @@ defmodule Precompiled.ReasonTest do
     end
   end
 
+  # A device has no project, only the firmware it runs: its report says so
+  # with the same arguments (0.10.4).
+  test "a device renders rule8_target for its firmware, every other code as the host" do
+    assert Reason.render_device(:rule8_target, ["rpi3", "my_rpi3"]) ==
+             "reads Mix.target() at compile time; built for target rpi3, " <>
+               "the firmware's target is my_rpi3"
+
+    assert Reason.render_device(:rule8_target, ["rpi3", "unknown"]) ==
+             "reads Mix.target() at compile time; built for target rpi3, " <>
+               "the firmware's target is unknown"
+
+    assert Reason.render(:rule8_target, ["rpi3", "my_rpi3"]) ==
+             "reads Mix.target() at compile time; built for target rpi3, project targets my_rpi3"
+
+    for code <- Reason.codes() -- [:rule8_target] do
+      args = ["a", "b", "c", "d", "e"]
+      assert Reason.render_device(code, args) == Reason.render(code, args), inspect(code)
+    end
+  end
+
   test "the release is 0.10.3" do
     assert Mix.Project.config()[:version] == "0.10.3"
     assert File.read!("CHANGELOG.md") =~ "## v0.6.0"
