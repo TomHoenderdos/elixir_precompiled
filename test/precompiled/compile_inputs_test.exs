@@ -731,6 +731,103 @@ defmodule Precompiled.CompileInputsTest do
       assert {:miss, %{code: :env_set_at_build, args: ["CROSSCOMPILE"]}} =
                CompileInputs.device([@cross])
     end
+
+    defp undecidable(_item), do: false
+
+    # 0.10.4: Nerves sets CROSSCOMPILE to <NERVES_TOOLCHAIN>/bin/<tuple>, the
+    # tuple named by the toolchain the system release pins. The device's
+    # firmware compile, at the build's exact system release, sees that
+    # value too.
+    test "a device takes the canonical CROSSCOMPILE at the build's exact system release" do
+      for tuple <- [
+            "aarch64-nerves-linux-gnu",
+            "armv7-nerves-linux-gnueabihf",
+            "armv6-nerves-linux-gnueabihf"
+          ] do
+        item = %{@cross | "value" => [%{"root" => "NERVES_TOOLCHAIN"}, "/bin/" <> tuple]}
+        assert :ok = CompileInputs.device([item], &undecidable/1, %{exact_release: true})
+      end
+    end
+
+    test "on a device, CROSSCOMPILE at another or an unknown release still misses" do
+      for firmware <- [
+            %{exact_release: false},
+            %{},
+            %{exact_release: nil},
+            %{exact_release: "true"},
+            %{mix_target: "rpi3"}
+          ] do
+        assert {:miss, %{code: :env_set_at_build, args: ["CROSSCOMPILE"]}} =
+                 CompileInputs.device([@cross], &undecidable/1, firmware),
+               inspect(firmware)
+      end
+    end
+
+    # Only CROSSCOMPILE's value follows from the system release alone: PATH
+    # holds the builder's own PATH, CFLAGS each Nerves package's flags.
+    test "on a device, any other set_by nerves variable misses at the exact release" do
+      for {name, value} <- [
+            {"CFLAGS", ["-I", %{"root" => "NERVES_SYSTEM"}, "/usr"]},
+            {"PATH", [%{"root" => "NERVES_TOOLCHAIN"}, "/bin:/usr/bin:/bin"]},
+            {"CC", [%{"root" => "NERVES_TOOLCHAIN"}, @tuple <> "-gcc"]},
+            {"REBAR_TARGET_ARCH", [%{"root" => "NERVES_TOOLCHAIN"}, @tuple]},
+            {"crosscompile", [%{"root" => "NERVES_TOOLCHAIN"}, @tuple]},
+            {"CROSSCOMPILER", [%{"root" => "NERVES_TOOLCHAIN"}, @tuple]}
+          ] do
+        item = %{@cross | "name" => name, "value" => value}
+
+        assert {:miss, %{code: :env_set_at_build, args: [^name]}} =
+                 CompileInputs.device([item], &undecidable/1, %{exact_release: true}),
+               name
+      end
+    end
+
+    test "on a device, CROSSCOMPILE in any other shape misses at the exact release" do
+      tc = %{"root" => "NERVES_TOOLCHAIN"}
+
+      for value <- [
+            [%{"root" => "NERVES_SYSTEM"}, @tuple],
+            [tc, "/bin/x", tc],
+            ["/opt", tc, "/bin/x"],
+            [tc],
+            [tc, "/bin/"],
+            [tc, "/bin/a/b"],
+            [tc, "/bin/x:/usr/bin"],
+            [tc, "/bin/x y"],
+            [tc, "/bin/x\n"],
+            [tc, "/bin/.."],
+            [tc, "/bin/-x"],
+            [tc, "/bin/" <> String.duplicate("a", 65)],
+            [tc, "/usr/bin/x"],
+            [tc, "bin/x"],
+            [tc, "/bin/ü"]
+          ] do
+        item = %{@cross | "value" => value}
+
+        assert {:miss, %{code: :env_set_at_build, args: ["CROSSCOMPILE"]}} =
+                 CompileInputs.device([item], &undecidable/1, %{exact_release: true}),
+               inspect(value)
+      end
+
+      # The longest tuple taken: 64 bytes.
+      item = %{@cross | "value" => [tc, "/bin/" <> String.duplicate("a", 64)]}
+      assert :ok = CompileInputs.device([item], &undecidable/1, %{exact_release: true})
+    end
+
+    test "on a device, a malformed set_by nerves item stays malformed at the exact release" do
+      for bad <- [
+            %{@cross | "value" => []},
+            %{@cross | "value" => "/opt/tc" <> @tuple},
+            %{@cross | "value" => [%{"root" => "NERVES_TOOLCHAIN", "x" => 1}, @tuple]},
+            %{@cross | "value" => [%{"root" => "NERVES_TOOLCHAIN"}, "/bin", "/gcc"]},
+            %{@cross | "name" => 1},
+            Map.put(@cross, "extra", 1)
+          ] do
+        assert {:miss, %{code: :malformed_entry}} =
+                 CompileInputs.device([bad], &undecidable/1, %{exact_release: true}),
+               inspect(bad)
+      end
+    end
   end
 
   describe "mix_target" do

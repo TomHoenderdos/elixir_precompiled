@@ -43,6 +43,9 @@ defmodule Precompiled.CompileInputs do
   @nerves_roots ["NERVES_TOOLCHAIN", "NERVES_SYSTEM"]
   @max_segments 64
   @max_segment_bytes 4096
+  # A toolchain tuple as CROSSCOMPILE ends in it: aarch64-nerves-linux-gnu.
+  @tuple ~r/\A[A-Za-z0-9_][A-Za-z0-9_.+-]*\z/
+  @max_tuple_bytes 64
 
   # rebar3_arch, when given, stands for this machine's arch string; endian
   # for its byte order; os_type for its :os.type/0.
@@ -61,6 +64,14 @@ defmodule Precompiled.CompileInputs do
           optional(:probe) => (map() -> :ok | {:miss, Reason.t()})
         }
 
+  # What a device knows of its firmware's compile (Device.Rules): whether
+  # the build is for the device's own system at exactly its release, and the
+  # target the firmware was built for. Nothing known is a miss.
+  @type firmware :: %{
+          optional(:exact_release) => boolean(),
+          optional(:mix_target) => String.t() | nil
+        }
+
   @spec host(term(), (String.t() -> String.t() | nil)) :: :ok | {:miss, Reason.t()}
   def host(items, getenv), do: host(items, getenv, @no_order)
 
@@ -77,14 +88,14 @@ defmodule Precompiled.CompileInputs do
   # Nor has it the firmware's compile order: a config_order item the caller
   # cannot decide (decidable?) is a miss, and a decidable one is checked as
   # a compile_env item (as_compile_env/2) instead.
-  @spec device(term(), (map() -> boolean())) :: :ok | {:miss, Reason.t()}
-  def device(items, decidable? \\ fn _ -> false end)
-  def device(nil, _decidable?), do: :ok
+  @spec device(term(), (map() -> boolean()), firmware()) :: :ok | {:miss, Reason.t()}
+  def device(items, decidable? \\ fn _ -> false end, firmware \\ %{})
+  def device(nil, _decidable?, _firmware), do: :ok
 
-  def device(items, decidable?) when is_list(items),
-    do: first_miss(items, &device_item(&1, decidable?))
+  def device(items, decidable?, firmware) when is_list(items),
+    do: first_miss(items, &device_item(&1, decidable?, firmware))
 
-  def device(_items, _decidable?), do: malformed()
+  def device(_items, _decidable?, _firmware), do: malformed()
 
   @doc false
   # The decidable config_order items as the compile_env items a device
@@ -303,6 +314,17 @@ defmodule Precompiled.CompileInputs do
 
   defp segment?(_segment), do: false
 
+  # CROSSCOMPILE exactly as nerves_system_br's nerves_env.exs sets it from
+  # an official toolchain: the toolchain's path, then "/bin/" and the name
+  # of its gcc without "-gcc". A tuple is one plain file name.
+  defp crosscompile?([%{"root" => "NERVES_TOOLCHAIN"} = root, "/bin/" <> tuple])
+       when map_size(root) == 1,
+       do: byte_size(tuple) in 1..@max_tuple_bytes and Regex.match?(@tuple, tuple)
+
+  defp crosscompile?(_segments), do: false
+
+  defp exact_release?(firmware), do: Map.get(firmware, :exact_release) === true
+
   # What the reader would read here: the user's config when set; otherwise
   # the .app default when the compile order loads the app first, and unset
   # when it does not. Anything the order cannot say is :unknown.
@@ -406,18 +428,19 @@ defmodule Precompiled.CompileInputs do
 
   defp device_item(
          %{"kind" => "env", "name" => name, "value" => value, "set_by" => "host"},
-         _decidable?
+         _decidable?,
+         _firmware
        )
        when is_binary(name) and is_binary(value) do
     if recorded?(value, :error), do: :ok, else: set_at_build(name)
   end
 
-  defp device_item(%{"kind" => "env", "set_by" => "build"} = item, _decidable?),
+  defp device_item(%{"kind" => "env", "set_by" => "build"} = item, _decidable?, _firmware),
     do: build_set(item, &set_at_build/1)
 
   # Checkable ones are checked as compile_env items (as_compile_env/2);
   # any other shape is malformed.
-  defp device_item(%{"kind" => "config_order"} = item, decidable?) do
+  defp device_item(%{"kind" => "config_order"} = item, decidable?, _firmware) do
     cond do
       not order_item?(item) -> malformed()
       checkable?(item, decidable?) -> :ok
@@ -429,7 +452,11 @@ defmodule Precompiled.CompileInputs do
   # string the device cannot know (a Mac defines what the builder did not),
   # and its own is not the one rebar3 saw there. As with an env item
   # recorded set, there is nothing here to compare with: a miss.
-  defp device_item(%{"kind" => "platform_define", "regex" => regex, "matched" => matched}, _)
+  defp device_item(
+         %{"kind" => "platform_define", "regex" => regex, "matched" => matched},
+         _decidable?,
+         _firmware
+       )
        when is_binary(regex) and is_boolean(matched) do
     text =
       "built with rebar3 platform_define #{inspect(regex)} decided on its build machine; " <>
@@ -440,7 +467,7 @@ defmodule Precompiled.CompileInputs do
 
   # The device cannot know the byte order of the machine its firmware was
   # compiled on: as with platform_define, a miss.
-  defp device_item(%{"kind" => "endian", "value" => built} = item, _decidable?)
+  defp device_item(%{"kind" => "endian", "value" => built} = item, _decidable?, _firmware)
        when built in ["little", "big"] and map_size(item) == 2 do
     text =
       "built on a #{built}-endian machine; a device cannot check its firmware's build machine"
@@ -450,7 +477,7 @@ defmodule Precompiled.CompileInputs do
 
   # The device cannot know the OS of the machine its firmware was compiled
   # on: as with endian, a miss.
-  defp device_item(%{"kind" => "os_type"} = item, _decidable?) do
+  defp device_item(%{"kind" => "os_type"} = item, _decidable?, _firmware) do
     case os_type_item(item) do
       {:ok, built} ->
         shown = Enum.join(built, ":")
@@ -463,16 +490,26 @@ defmodule Precompiled.CompileInputs do
   end
 
   # Nothing of the firmware's build environment is here: as with an env item
-  # recorded set, a miss.
+  # recorded set, a miss. One exception (0.10.4): Nerves sets CROSSCOMPILE
+  # to <NERVES_TOOLCHAIN>/bin/<tuple>, the tuple named by the toolchain that
+  # the system release pins, so the firmware's own compile at the build's
+  # exact system release sees the same value once cut. Any other name
+  # (PATH holds the builder's own PATH, CFLAGS each Nerves package's
+  # flags), any other shape, or another release is still a miss.
   defp device_item(
          %{"kind" => "env", "name" => name, "set_by" => "nerves", "value" => segments} = item,
-         _decidable?
+         _decidable?,
+         firmware
        )
        when is_binary(name) and map_size(item) == 4 do
-    if segments?(segments), do: set_at_build(name), else: malformed()
+    cond do
+      not segments?(segments) -> malformed()
+      name == "CROSSCOMPILE" and crosscompile?(segments) and exact_release?(firmware) -> :ok
+      true -> set_at_build(name)
+    end
   end
 
-  defp device_item(%{"kind" => "mix_target", "value" => built} = item, _decidable?)
+  defp device_item(%{"kind" => "mix_target", "value" => built} = item, _decidable?, _firmware)
        when is_binary(built) and built != "" and map_size(item) == 2 do
     text =
       "reads Mix.target() at compile time; built for target #{built}, " <>
@@ -483,7 +520,7 @@ defmodule Precompiled.CompileInputs do
 
   # The firmware's config at its compile is not the device's to check: a
   # miss, as for a set env item.
-  defp device_item(%{"kind" => "config_all", "app" => app} = item, _decidable?)
+  defp device_item(%{"kind" => "config_all", "app" => app} = item, _decidable?, _firmware)
        when is_binary(app) and map_size(item) == 3 do
     with {:ok, _recorded} <- config_entries(item["entries"]) do
       text =
@@ -497,13 +534,13 @@ defmodule Precompiled.CompileInputs do
   # A device has the firmware's deps, not the project they were compiled
   # in: whether that project could supply what the build probed is not
   # known here.
-  defp device_item(%{"kind" => "probe"} = item, _decidable?) do
+  defp device_item(%{"kind" => "probe"} = item, _decidable?, _firmware) do
     name = probe_name(item)
     text = "built where #{name} is absent; a device cannot check its firmware's project"
     {:miss, Reason.new(:probe_unknown, [name], text)}
   end
 
-  defp device_item(item, _decidable?), do: whole(item)
+  defp device_item(item, _decidable?, _firmware), do: whole(item)
 
   # An os_type item's recorded elements, [family, name] or [family]; any
   # other shape is malformed.
