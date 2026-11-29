@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.10.3 - 2026-11-29
 
 * A dependency with no build for your Nerves system now names your system and its release (or
   says that the device's system is unknown) and lists the systems it was built for, as in
