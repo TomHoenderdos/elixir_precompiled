@@ -795,6 +795,116 @@ defmodule Precompiled.Device.RulesTest do
       assert {:miss, "no builds published"} = Rules.select(odd, "recon", nil, ctx())
     end
 
+    # 0.10.4: a firmware-judged build's CROSSCOMPILE and mix_target items,
+    # on the served circuits_gpio and circuits_i2c rpi3 builds.
+
+    # Logger's defaults, as the build's compile_env recorded them.
+    defp served_config("logger", ["always_evaluate_messages"]), do: {:ok, false}
+    defp served_config("logger", ["compile_time_application"]), do: {:ok, nil}
+    defp served_config("logger", ["compile_time_purge_matching"]), do: {:ok, []}
+    defp served_config(_app, _path), do: :error
+
+    # An rpi3 on 2.2.4 whose firmware was built for target rpi3.
+    defp rpi3(env \\ [], over \\ []) do
+      env = Keyword.merge([system: {"nerves_system_rpi3", "2.2.4"}, mix_target: "rpi3"], env)
+
+      ctx(
+        Keyword.merge(
+          [env: env(env), config: &served_config/2, loaded: [{:logger, ~c"logger", ~c"1.20.3"}]],
+          over
+        )
+      )
+    end
+
+    test "the served circuits_gpio rpi3 build takes on rpi3 2.2.4 with firmware target rpi3" do
+      assert {:ok, %{needs: [], deferred_env: deferred}} =
+               Rules.check(served(:circuits_gpio_rpi3), "circuits_gpio", rpi3())
+
+      assert [%{"app" => "circuits_gpio", "path" => ["default_backend"]}] = deferred
+    end
+
+    test "the served circuits_i2c rpi3 build, with its build-set item, takes too" do
+      assert {:ok, _} = Rules.check(served(:circuits_i2c_rpi3), "circuits_i2c", rpi3())
+    end
+
+    test "the firmware's target unknown or another: the served build misses on mix_target" do
+      b = served(:circuits_gpio_rpi3)
+
+      assert {:miss,
+              "reads Mix.target() at compile time; built for target rpi3, " <>
+                "a device cannot check its firmware's", 9} =
+               Rules.check(b, "circuits_gpio", rpi3(mix_target: nil))
+
+      for running <- ["my_rpi3", "rpi4", "host"] do
+        assert {:miss,
+                "reads Mix.target() at compile time; built for target rpi3, " <>
+                  "this firmware was built for target " <> ^running, 9} =
+                 Rules.check(b, "circuits_gpio", rpi3(mix_target: running))
+      end
+    end
+
+    @armv7 "nerves_toolchain_armv7_nerves_linux_gnueabihf"
+    @rpi3_releases %{
+      "nerves_system_rpi3" =>
+        Map.new(["2.2.3", "2.2.4"], fn release ->
+          {release,
+           %{
+             "toolchain" => %{"package" => @armv7, "version" => "15.3.1", "series" => "15.3"},
+             "otp" => "29.1.3",
+             "libs" => %{
+               "ld-linux-armhf.so.3" => ["GLIBC_2.4"],
+               "libc.so.6" => ["GLIBC_2.4"]
+             }
+           }}
+        end)
+    }
+
+    # Rule 1 lets the build through to another release of the system, but
+    # the toolchain behind CROSSCOMPILE is known only at its own release.
+    test "on another release of the system, CROSSCOMPILE misses even when rule 1 passes" do
+      b = served(:circuits_gpio_rpi3)
+      other = rpi3([system: {"nerves_system_rpi3", "2.2.3"}], systems: @rpi3_releases)
+
+      assert {:miss,
+              "built with CROSSCOMPILE set at compile time; " <>
+                "a device cannot check its firmware's build environment", 9} =
+               Rules.check(b, "circuits_gpio", other)
+
+      assert {:ok, _} = Rules.check(b, "circuits_gpio", rpi3([], systems: @rpi3_releases))
+    end
+
+    test "a pure_elixir build's CROSSCOMPILE item misses: no system release is its own" do
+      cross =
+        Enum.find(served(:circuits_gpio_rpi3)["build"]["compile_inputs"], &(&1["kind"] == "env"))
+
+      assert {:miss, "built with CROSSCOMPILE set at compile time" <> _, 9} =
+               Rules.check(with_inputs([cross]), "recon", rpi3())
+
+      own =
+        put_in(
+          build(target: "nerves_system_rpi3", system_version: "2.2.4"),
+          ["build", "compile_inputs"],
+          [cross]
+        )
+
+      assert {:ok, _} = Rules.check(own, "recon", rpi3())
+    end
+
+    test "select/4 picks the served build from builds_with_inputs for an rpi3 firmware" do
+      manifest = %{
+        "format" => 2,
+        "versions" => %{
+          "2.3.1" => %{"builds" => [], "builds_with_inputs" => [served(:circuits_gpio_rpi3)]}
+        }
+      }
+
+      assert {:ok, "2.3.1", %{"target" => "nerves_system_rpi3"}, _} =
+               Rules.select(manifest, "circuits_gpio", nil, rpi3())
+
+      assert {:miss, "reads Mix.target() at compile time; built for target rpi3, " <> _} =
+               Rules.select(manifest, "circuits_gpio", nil, rpi3(mix_target: nil))
+    end
+
     # A device has no env closure, so a world build is never a candidate.
     test "builds_closure is never read" do
       world = build(run_id: "world")

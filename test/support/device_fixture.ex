@@ -401,4 +401,268 @@ defmodule Precompiled.DeviceFixture do
     # zeros to the 64-byte header size.
     <<0x7F, "ELF", class_byte, 1, 1, 0, 0::64, 3::little-16, em::little-16, 0::size(44)-unit(8)>>
   end
+
+  @doc """
+  A build entry the portal served (the public format-2 manifests of
+  2026-11-29, batch 3380), its file shas kept: the firmware-judged
+  `builds_with_inputs` entry of `circuits_gpio` 2.3.1 or `circuits_i2c`
+  2.1.1 for `nerves_system_rpi3` 2.2.4. Both carry a `set_by: "nerves"`
+  `CROSSCOMPILE` item and a `mix_target` item; circuits_i2c's also a
+  `set_by: "build"` item with recorded inputs.
+  """
+  @spec served(:circuits_gpio_rpi3 | :circuits_i2c_rpi3) :: map()
+  def served(:circuits_gpio_rpi3) do
+    %{
+      "build" => %{
+        "compile_env" => [
+          %{"app" => "circuits_gpio", "path" => ["default_backend"], "value" => "g3cFZXJyb3I"},
+          %{
+            "app" => "logger",
+            "path" => ["always_evaluate_messages"],
+            "value" => "g2gCdwJva3cFZmFsc2U"
+          },
+          %{
+            "app" => "logger",
+            "path" => ["compile_time_application"],
+            "value" => "g2gCdwJva3cDbmls"
+          },
+          %{
+            "app" => "logger",
+            "path" => ["compile_time_purge_level"],
+            "value" => "g3cFZXJyb3I"
+          },
+          %{
+            "app" => "logger",
+            "path" => ["compile_time_purge_matching"],
+            "value" => "g2gCdwJva2o"
+          }
+        ],
+        "compile_inputs" => [
+          %{
+            "kind" => "env",
+            "name" => "CROSSCOMPILE",
+            "set_by" => "nerves",
+            "value" => [%{"root" => "NERVES_TOOLCHAIN"}, "/bin/armv7-nerves-linux-gnueabihf"]
+          },
+          %{"kind" => "mix_target", "value" => "rpi3"}
+        ],
+        "declared" => [
+          %{
+            "app" => "elixir_make",
+            "name" => "elixir_make",
+            "optional" => false,
+            "requirement" => "~> 0.6"
+          }
+        ],
+        "dep_env" => "prod",
+        "deps" => %{
+          "elixir_make" => %{
+            "checksum" => "ce1eaa234bc87f0279718e793fd6f8ad35b4e8ee8d412329e3879eee8d40adba",
+            "version" => "0.10.1"
+          }
+        },
+        "elf" => %{
+          "needs" => %{"ld-linux-armhf.so.3" => ["GLIBC_2.4"], "libc.so.6" => ["GLIBC_2.4"]}
+        },
+        "elixir" => "1.20.3",
+        "image_digest" =>
+          "sha256:448e2ef2499670c43fe7620dc969559a1b362855fd293efcd4d3ac2b8ab04b3f",
+        "mix_target" => "rpi3",
+        "native" => true,
+        "otp" => "29",
+        "otp_full" => "29.1.3",
+        "package_checksum" => "22af71092b9c81e6156f77354b3a860a530dc08c48806fb249cb87d82acf7dd6",
+        "portable" => true,
+        "run_id" => "circuits_gpio-2.3.1-1795991062916",
+        "system_version" => "2.2.4",
+        "toolchain" => %{
+          "package" => "nerves_toolchain_armv7_nerves_linux_gnueabihf",
+          "version" => "15.3.1"
+        }
+      },
+      "ebin" => [
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.GPIO.Backend.beam",
+          "sha256" => "29735d17c53a984be3f76663b6c47d97732ecc2ccf97f70b17a245ce782329e4",
+          "size" => 3044
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.GPIO.CDev.beam",
+          "sha256" => "da7f815c95cadf1d6b84f20ccc72d95c9e0ad975d14b670715b7ef5bbb1219c0",
+          "size" => 12680
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.GPIO.Diagnostics.beam",
+          "sha256" => "4c9d7d0b60d19c7f025f5a47018ad963783ba4dc08b7f46d6de75d908e276f8d",
+          "size" => 52244
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.GPIO.Handle.Circuits.GPIO.CDev.beam",
+          "sha256" => "ddaf94434104feb137212188d21695fcf066704760b139655e4cea6f270b1c02",
+          "size" => 8560
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.GPIO.Handle.beam",
+          "sha256" => "dad3f45422773c778b7324f5dd762bdbede8e261831a12ef6dcad189d55b7c87",
+          "size" => 7716
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.GPIO.Nif.beam",
+          "sha256" => "cf3e09b321a64693236810f270550491f79ba3a4c96a7f4e5b1bc2ffbf7e082e",
+          "size" => 5060
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.GPIO.NilBackend.beam",
+          "sha256" => "3f0f87df4f4b5c43f2f02f62b03d86e4f167f931bf07c3e6907a893ea1ae8368",
+          "size" => 3344
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.GPIO.beam",
+          "sha256" => "aaed1ffeb9539c722abc932d20f4a35d0fd34cfe7dc57dd140527ba1d06aceae",
+          "size" => 26324
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/circuits_gpio.app",
+          "sha256" => "66bdd569aab14e484f26c49f378e56aa5f0e3215a809b3e604611d96437986fa",
+          "size" => 491
+        }
+      ],
+      "priv" => [
+        %{
+          "mode" => 33261,
+          "path" => "priv/gpio_nif.so",
+          "sha256" => "e6b590e65df77898ecee97e79eb5d785f7111c8d8c7f9ba621b0c4b1b4e3e4be",
+          "size" => 35080
+        }
+      ],
+      "target" => "nerves_system_rpi3"
+    }
+  end
+
+  def served(:circuits_i2c_rpi3) do
+    %{
+      "build" => %{
+        "compile_env" => [
+          %{"app" => "circuits_i2c", "path" => ["default_backend"], "value" => "g3cFZXJyb3I"}
+        ],
+        "compile_inputs" => [
+          %{
+            "inputs" => "recorded",
+            "kind" => "env",
+            "name" => "CIRCUITS_I2C_I2CDEV",
+            "set_by" => "build",
+            "value" => "g2gCdwJva20AAAAGbm9ybWFs"
+          },
+          %{
+            "kind" => "env",
+            "name" => "CROSSCOMPILE",
+            "set_by" => "nerves",
+            "value" => [%{"root" => "NERVES_TOOLCHAIN"}, "/bin/armv7-nerves-linux-gnueabihf"]
+          },
+          %{"kind" => "mix_target", "value" => "rpi3"}
+        ],
+        "declared" => [
+          %{
+            "app" => "elixir_make",
+            "name" => "elixir_make",
+            "optional" => false,
+            "requirement" => "~> 0.6"
+          }
+        ],
+        "dep_env" => "prod",
+        "deps" => %{
+          "elixir_make" => %{
+            "checksum" => "ce1eaa234bc87f0279718e793fd6f8ad35b4e8ee8d412329e3879eee8d40adba",
+            "version" => "0.10.1"
+          }
+        },
+        "elf" => %{
+          "needs" => %{"ld-linux-armhf.so.3" => ["GLIBC_2.4"], "libc.so.6" => ["GLIBC_2.4"]}
+        },
+        "elixir" => "1.20.3",
+        "image_digest" =>
+          "sha256:448e2ef2499670c43fe7620dc969559a1b362855fd293efcd4d3ac2b8ab04b3f",
+        "mix_target" => "rpi3",
+        "native" => true,
+        "otp" => "29",
+        "otp_full" => "29.1.3",
+        "package_checksum" => "b57f7f0a3344d21a58d025b76ab17bc441ee3bc568b93d98016242f047823537",
+        "portable" => true,
+        "run_id" => "circuits_i2c-2.1.1-1795991066476",
+        "system_version" => "2.2.4",
+        "toolchain" => %{
+          "package" => "nerves_toolchain_armv7_nerves_linux_gnueabihf",
+          "version" => "15.3.1"
+        }
+      },
+      "ebin" => [
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.I2C.Backend.beam",
+          "sha256" => "03a9d990afdde9fa900856e679ac3a48d530f0a44f1b9b70ebbc193113dac8cb",
+          "size" => 2232
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.I2C.Bus.Circuits.I2C.I2CDev.beam",
+          "sha256" => "e7949269730e49b438cb603f7fe432b89ba97393e411998e8e39d8b5ca489a62",
+          "size" => 4904
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.I2C.Bus.beam",
+          "sha256" => "a198752f10174e8891c0b88dd916cab4a75a2191d793adeedd212d9f757b3ef6",
+          "size" => 6888
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.I2C.I2CDev.beam",
+          "sha256" => "c20add800ef287d13cf516c017b8fa390705418e5929488e9c411235970b17e0",
+          "size" => 5692
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.I2C.Nif.beam",
+          "sha256" => "e628015c09f73c43564f2863a760d702587d6d97242ab9250d67b523a2adf211",
+          "size" => 3124
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.I2C.NilBackend.beam",
+          "sha256" => "f6b1ea134c72fa56cad66a22a4ae81cb691d9379d1a6dfb559d79aaa804085b4",
+          "size" => 2436
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.I2C.beam",
+          "sha256" => "a14945486729a5b1214289abca008f18e131761bda769dcfeb3e02949ea1a9ef",
+          "size" => 18816
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/circuits_i2c.app",
+          "sha256" => "23e82b1d46d79d31bbbd8ba9a49eb5a1c6d3481c3165dbda0b2d624c78510508",
+          "size" => 437
+        }
+      ],
+      "priv" => [
+        %{
+          "mode" => 33261,
+          "path" => "priv/i2c_nif.so",
+          "sha256" => "e7bef60cc9f13d3c62e55dc482a9a261e47fe70e33be35cef09c03cd2d14f5e1",
+          "size" => 14508
+        }
+      ],
+      "target" => "nerves_system_rpi3"
+    }
+  end
 end

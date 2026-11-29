@@ -22,7 +22,11 @@ defmodule Precompiled.Device.Rules do
   # build's compile_inputs: an environment variable recorded unset is
   # accepted, one recorded set is a miss naming it (no build environment of
   # the firmware is here to compare), as is reading the whole environment or
-  # unrecorded config. A config_order item is decided only when the app's
+  # unrecorded config. Two items of a firmware build hold (0.10.4): Nerves's
+  # CROSSCOMPILE, in its canonical shape, for a build of the device's own
+  # system at exactly its release, and a Mix.target() read equal to the
+  # target the firmware was built for (Env reads it from the firmware's own
+  # nerves_runtime). A config_order item is decided only when the app's
   # .app gives the key no default, so that no compile order changes what its
   # reader saw, only the config does; it is then a compile_env item with the
   # value its reader saw, and any other config_order item is a miss.
@@ -108,7 +112,7 @@ defmodule Precompiled.Device.Rules do
       fn acc -> compile_env(b, name, ctx, acc) end,
       fn acc ->
         b["compile_inputs"]
-        |> CompileInputs.device(&order_decidable?/1)
+        |> CompileInputs.device(&order_decidable?/1, firmware(build, b, ctx))
         |> with_acc(acc)
       end
     ]
@@ -410,6 +414,20 @@ defmodule Precompiled.Device.Rules do
       end
     end
   end
+
+  # What the device knows of its firmware's compile, for the build's
+  # compile_inputs (CompileInputs.device/3): whether the build is for the
+  # device's own system at exactly its release, and the target the
+  # firmware was built for (Env).
+  defp firmware(build, b, ctx) do
+    %{
+      exact_release: exact_release?(build["target"], b["system_version"], ctx.env.system),
+      mix_target: Map.get(ctx.env, :mix_target)
+    }
+  end
+
+  defp exact_release?(t, v, {t, v}) when is_binary(t) and is_binary(v), do: true
+  defp exact_release?(_t, _v, _system), do: false
 
   # A config_order item a device can decide: with no .app default the
   # compile order cannot change what the reader saw, only the config can,
