@@ -622,8 +622,17 @@ Two inputs of a Nerves system build are the exception (0.10.4):
   says `the firmware's target is unknown`.
 
 These stand for the firmware the device runs, built the way Nerves builds
-it. A next firmware built for another target name, or a build of yours
-that sets `CROSSCOMPILE` again after Nerves did, is not checked.
+it. Not checked:
+
+- a next firmware built for another target name;
+- a build of yours that sets `CROSSCOMPILE` again after Nerves did, or that
+  uses another toolchain than the one your system release names (your own
+  `NERVES_TOOLCHAIN`, or a toolchain dependency with `override: true`);
+- a firmware built with one fixed `MIX_BUILD_PATH` (or `build_path`) for
+  two target names: Mix does not compile a dependency again when only
+  `MIX_TARGET` changes, so its `nerves_runtime` can still hold the first
+  name. The default build path, `_build/<target>_<env>`, has one per
+  target.
 
 A device has no compile order either. A build whose dependency read an
 unset config key of an app outside its tree matches only when that app's

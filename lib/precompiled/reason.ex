@@ -8,8 +8,9 @@ defmodule Precompiled.Reason do
   # prints here and may name paths, URLs or exception messages; `code` and
   # `args` are stable, carry only package names, versions and Elixir, OTP,
   # target and system names, and are what `mix precompiled.report` sends,
-  # with `render/2` of them as the text. The table is shared with the portal
-  # (`Portal.Reports.Payload.known_codes/0`): change both together.
+  # with `render/2` of them as the text (`render_device/2` from a device).
+  # The table is shared with the portal (`Portal.Reports.Payload.known_codes/0`):
+  # change both together.
   #
   # `closest`, on a miss Match explains with a build, names that build
   # (`Match.describe/2`). The line prints it after `text`; report.json keeps
