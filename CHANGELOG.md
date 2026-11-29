@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.10.2 - 2026-11-29
 
 * Probe inputs: the `precompiled` dependency itself no longer makes every module probe item a
   miss. As a path or git dependency it counted as one without a module list, and from Hex it has
