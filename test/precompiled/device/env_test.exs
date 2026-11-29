@@ -212,6 +212,48 @@ defmodule Precompiled.Device.EnvTest do
       end
     end
 
+    # A module loaded under another file name (:code.load_binary/3 takes
+    # any) is not the release's own beam of it.
+    test "a module loaded from a file named for another module is not known", %{tmp_dir: dir} do
+      lib = Path.join(dir, "lib")
+      mod = runtime_at(release_ebin(lib), RuntimeNamed, @target, false)
+      bin = File.read!(Path.join(release_ebin(lib), "#{mod}.beam"))
+      other = String.to_charlist(Path.join(release_ebin(lib), "Elixir.Nerves.Runtime.beam"))
+      {:module, ^mod} = :code.load_binary(mod, other, bin)
+
+      assert :code.which(mod) == other
+      assert Env.firmware_mix_target(mod, lib) == nil
+    end
+
+    # The module that answers must be the one checked: here the release's
+    # beam is the one :code.which/1 names before loading, and the load
+    # (another process could load it first) takes one from elsewhere.
+    test "a module loaded from elsewhere after the check is not known", %{tmp_dir: dir} do
+      lib = Path.join(dir, "lib")
+      ebin = release_ebin(lib)
+      mod = runtime_at(ebin, RuntimeSwapped, @target, false)
+      true = :code.add_pathz(String.to_charlist(ebin))
+      on_exit(fn -> :code.del_path(String.to_charlist(ebin)) end)
+
+      store = Path.join([dir, "store", "nerves_runtime-0.13.13", "ebin"])
+      File.mkdir_p!(store)
+      File.cp!(Path.join(ebin, "#{mod}.beam"), Path.join(store, "#{mod}.beam"))
+      from_store = String.to_charlist(Path.join(store, "#{mod}"))
+
+      load = fn ^mod ->
+        {:module, ^mod} = :code.load_abs(from_store)
+        true
+      end
+
+      assert Env.firmware_mix_target(mod, lib, load) == nil
+      assert :code.which(mod) == from_store ++ ~c".beam"
+
+      # The same load from the checked beam answers.
+      :code.purge(mod)
+      :code.delete(mod)
+      assert Env.firmware_mix_target(mod, lib, &Code.ensure_loaded?/1) == "rpi3"
+    end
+
     test "a module that does not exist is not known", %{tmp_dir: dir} do
       assert Env.firmware_mix_target(Nerves.Runtime, Path.join(dir, "lib")) == nil
       assert Env.firmware_mix_target(:zz_precompiled_no_such_module, dir) == nil

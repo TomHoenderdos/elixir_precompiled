@@ -82,10 +82,11 @@ defmodule Precompiled.Device.Env do
   # again after, so the module that answers is the one checked. No such
   # module, no mix_target/0, an answer that is not a target name, a raise or
   # an exit: nil, not known. Called through apply/3 as nerves_kv/0 is.
-  @spec firmware_mix_target(module(), Path.t()) :: String.t() | nil
-  def firmware_mix_target(mod, lib_dir) do
+  # `load` stands for Code.ensure_loaded?/1 in tests.
+  @spec firmware_mix_target(module(), Path.t(), (module() -> boolean())) :: String.t() | nil
+  def firmware_mix_target(mod, lib_dir, load \\ &Code.ensure_loaded?/1) do
     with true <- release_beam?(mod, lib_dir),
-         true <- Code.ensure_loaded?(mod),
+         true <- load.(mod),
          true <- release_beam?(mod, lib_dir),
          true <- function_exported?(mod, :mix_target, 0),
          target when is_atom(target) and target not in [nil, true, false, :""] <-
