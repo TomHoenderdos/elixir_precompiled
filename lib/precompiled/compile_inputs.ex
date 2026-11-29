@@ -509,13 +509,29 @@ defmodule Precompiled.CompileInputs do
     end
   end
 
-  defp device_item(%{"kind" => "mix_target", "value" => built} = item, _decidable?, _firmware)
+  # The target the firmware was built for (0.10.4: Device.Env reads it from
+  # the firmware's own nerves_runtime) is the one the package's compile in
+  # that firmware reads: it must be the build's. Not known, a miss.
+  defp device_item(%{"kind" => "mix_target", "value" => built} = item, _decidable?, firmware)
        when is_binary(built) and built != "" and map_size(item) == 2 do
-    text =
-      "reads Mix.target() at compile time; built for target #{built}, " <>
-        "a device cannot check its firmware's"
+    case Map.get(firmware, :mix_target) do
+      ^built ->
+        :ok
 
-    {:miss, Reason.new(:rule8_target, [built, "unknown"], text)}
+      running when is_binary(running) and running != "" ->
+        text =
+          "reads Mix.target() at compile time; built for target #{built}, " <>
+            "this firmware was built for target #{running}"
+
+        {:miss, Reason.new(:rule8_target, [built, running], text)}
+
+      _unknown ->
+        text =
+          "reads Mix.target() at compile time; built for target #{built}, " <>
+            "a device cannot check its firmware's"
+
+        {:miss, Reason.new(:rule8_target, [built, "unknown"], text)}
+    end
   end
 
   # The firmware's config at its compile is not the device's to check: a

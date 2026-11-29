@@ -850,6 +850,48 @@ defmodule Precompiled.CompileInputsTest do
                CompileInputs.device([target("rpi4")])
     end
 
+    defp no_order(_item), do: false
+
+    # 0.10.4: the target the firmware was built for (Device.Env reads it
+    # from the firmware's own nerves_runtime) is the one the package's
+    # compile in that firmware reads.
+    test "a device takes the item when its firmware was built for that target" do
+      assert :ok = CompileInputs.device([target("rpi3")], &no_order/1, %{mix_target: "rpi3"})
+
+      assert :ok =
+               CompileInputs.device([target("rpi3")], &no_order/1, %{
+                 mix_target: "rpi3",
+                 exact_release: false
+               })
+    end
+
+    test "a device whose firmware was built for another target misses, naming both" do
+      for running <- ["my_rpi3", "rpi4", "host", "RPI3"] do
+        assert {:miss, %{code: :rule8_target, args: ["rpi3", ^running], text: text}} =
+                 CompileInputs.device([target("rpi3")], &no_order/1, %{mix_target: running})
+
+        assert text ==
+                 "reads Mix.target() at compile time; built for target rpi3, " <>
+                   "this firmware was built for target #{running}"
+      end
+    end
+
+    test "a device that does not know its firmware's target misses as before" do
+      for firmware <- [
+            %{},
+            %{mix_target: nil},
+            %{mix_target: ""},
+            %{mix_target: :rpi3},
+            %{exact_release: true}
+          ] do
+        assert {:miss, %{code: :rule8_target, args: ["rpi3", "unknown"], text: text}} =
+                 CompileInputs.device([target("rpi3")], &no_order/1, firmware),
+               inspect(firmware)
+
+        assert text =~ "a device cannot check its firmware's"
+      end
+    end
+
     test "an item of any other shape is malformed" do
       for bad <- [target(""), target(:rpi4), target(nil), Map.put(target("rpi4"), "x", 1)] do
         assert {:miss, %{code: :malformed_entry}} =
@@ -857,6 +899,22 @@ defmodule Precompiled.CompileInputsTest do
                inspect(bad)
 
         assert {:miss, %{code: :malformed_entry}} = CompileInputs.device([bad]), inspect(bad)
+
+        assert {:miss, %{code: :malformed_entry}} =
+                 CompileInputs.device([bad], &no_order/1, %{mix_target: "rpi4"}),
+               inspect(bad)
+      end
+    end
+
+    # Unknown kinds stay malformed whatever the device knows: an older
+    # client's reading of a future kind.
+    test "an item of an unknown kind is malformed on a device that knows its firmware" do
+      firmware = %{mix_target: "rpi3", exact_release: true}
+
+      for bad <- [%{"kind" => "nope"}, %{"kind" => "mix_targets", "value" => "rpi3"}, %{}] do
+        assert {:miss, %{code: :malformed_entry}} =
+                 CompileInputs.device([bad], &no_order/1, firmware),
+               inspect(bad)
       end
     end
   end
