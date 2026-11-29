@@ -35,7 +35,7 @@ defmodule Precompiled.Env.MixProject do
       build_methods: build_methods_from(deps),
       present_deps: present_deps_from(deps),
       non_hex_deps: non_hex_from(deps),
-      inert_deps: inert_from(deps),
+      inert_deps: listed_from(deps),
       umbrella_apps: umbrella_from(deps),
       dep_envs: dep_envs_from(deps),
       compiled_ok: compiled_ok_from(deps),
@@ -123,16 +123,55 @@ defmodule Precompiled.Env.MixProject do
   # entry is from a repo other than hexpm (re-review R1). Not an
   # umbrella's own apps (`from_umbrella`), which Mix compiles after every
   # Hex dep.
-  # An inert dep (inert_from/1) is no such dep: it has a module list.
-  @spec non_hex_from([Mix.Dep.t()]) :: [atom()]
-  def non_hex_from(deps) do
-    inert = inert_from(deps)
+  # A dep whose module list is the beams on disk (listed_from/2) is no such
+  # dep.
+  @spec non_hex_from([Mix.Dep.t()], Path.t() | nil) :: [atom()]
+  def non_hex_from(deps, running \\ running_ebin()) do
+    listed = listed_from(deps, running)
 
     for %Mix.Dep{app: app, opts: opts} = dep <- deps,
         opts[:from_umbrella] != true,
-        not Map.has_key?(inert, app),
+        not Map.has_key?(listed, app),
         not hexpm_entry?(dep_source(dep)),
         do: app
+  end
+
+  @doc false
+  # The deps whose module list is the beams on disk in their ebin dirs, which
+  # Check reads (Env.inert_deps): the inert ones (inert_from/1) and the one
+  # this client runs from (own_from/2).
+  @spec listed_from([Mix.Dep.t()], Path.t() | nil) :: %{optional(atom()) => [Path.t()]}
+  def listed_from(deps, running \\ running_ebin()),
+    do: Map.merge(inert_from(deps), own_from(deps, running))
+
+  # S15: the dep this client runs from: `precompiled`, whose build's ebin is
+  # the dir this module was loaded from (`running`). Mix compiled it before
+  # this task ran (the documented alias compiles it first), so it is
+  # compiled now: what it can supply is the beams in that ebin, and what its
+  # compile defined in memory, which this VM has loaded (ProbeInputs looks
+  # there for every item). Its source does not matter: a path dep (the
+  # hit-rate harness, a user trying a checkout) has no module index entry,
+  # and a Hex one no served build with a list (its mix.exs reads
+  # System.version). A copy this client does not run from (another build
+  # dir, a client running from an archive) is read as its source says.
+  defp own_from(deps, running) when is_binary(running) do
+    running = Path.expand(running)
+
+    for %Mix.Dep{app: :precompiled, opts: opts} <- deps,
+        is_binary(opts[:build]),
+        ebin = Path.join(opts[:build], "ebin"),
+        Path.expand(ebin) == running,
+        into: %{},
+        do: {:precompiled, [ebin]}
+  end
+
+  defp own_from(_deps, _running), do: %{}
+
+  defp running_ebin() do
+    case :code.which(__MODULE__) do
+      path when is_list(path) -> path |> List.to_string() |> Path.dirname()
+      _ -> nil
+    end
   end
 
   @doc false

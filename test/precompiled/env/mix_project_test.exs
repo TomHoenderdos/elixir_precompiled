@@ -256,6 +256,59 @@ defmodule Precompiled.Env.MixProjectTest do
     assert :with_app in MixProject.non_hex_from(deps)
   end
 
+  # S15: the dep this client runs from, which Mix compiled before the check
+  # ran (the documented alias compiles it first). Its module list is the
+  # beams in its ebin, so it is no dep without one, whatever its source: a
+  # path dep (the hit-rate harness, a user trying a checkout), and a Hex one
+  # with no served build, as precompiled has none (its mix.exs reads
+  # System.version). Another copy of it (another build dir, a client that
+  # runs from an archive) stays what its source makes it.
+  @tag :tmp_dir
+  test "listed_from names the dep this client runs from with its ebin", %{tmp_dir: tmp} do
+    build = Path.join(tmp, "_build/dev/lib/precompiled")
+    ebin = Path.join(build, "ebin")
+
+    own = %Mix.Dep{
+      app: :precompiled,
+      scm: Mix.SCM.Path,
+      manager: :mix,
+      opts: [path: "/src/precompiled", dest: "/src/precompiled", build: build]
+    }
+
+    icons =
+      %Mix.Dep{
+        app: :icons,
+        scm: Mix.SCM.Git,
+        manager: nil,
+        opts: [
+          git: "https://example.test/x.git",
+          app: false,
+          compile: false,
+          dest: Path.join(tmp, "deps/icons"),
+          build: Path.join(tmp, "_build/dev/lib/icons")
+        ]
+      }
+
+    listed = MixProject.listed_from([own, icons], ebin)
+    assert listed.precompiled == [ebin]
+    assert Map.has_key?(listed, :icons)
+    assert MixProject.non_hex_from([own, icons], ebin) == []
+
+    # The ebin this client runs from is another one, or none.
+    for running <- [Path.join(tmp, "elsewhere/ebin"), nil] do
+      refute Map.has_key?(MixProject.listed_from([own], running), :precompiled)
+      assert MixProject.non_hex_from([own], running) == [:precompiled]
+    end
+
+    # Another app in that build dir is not this client.
+    other = %{own | app: :other}
+    assert MixProject.listed_from([other], Path.join(tmp, "_build/dev/lib/other/ebin")) == %{}
+
+    # Under its own build dir, by any spelling of the path.
+    assert MixProject.listed_from([own], Path.join(build, "../precompiled/ebin")).precompiled ==
+             [ebin]
+  end
+
   # S10 re-review R1, the reviewer's measured case: a dependency from a
   # private Hex organisation (or a self-hosted repo) is in no module index,
   # which reads hex.pm only, so for the probe rules it is no Hex dependency:

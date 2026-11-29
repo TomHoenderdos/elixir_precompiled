@@ -145,9 +145,11 @@ defmodule Precompiled.Env do
             # Makefile), `compile: false`, and `app: false` or no `.app` in
             # their ebin dirs (Phoenix's `heroicons`). Each with its ebin dirs
             # (its build's and its source's), whose beams on disk are its
-            # whole module list. They are not in non_hex_deps. nil when
-            # Mix's deps were not read, and under Mix.install/2, where such
-            # a dep stays in non_hex_deps.
+            # whole module list. They are not in non_hex_deps. Also (S15) the
+            # dep this client runs from, compiled before the check, with its
+            # build's ebin (Env.MixProject.listed_from/2). nil when Mix's
+            # deps were not read, and under Mix.install/2, where such a dep
+            # stays in non_hex_deps.
             inert_deps: nil,
             # 0.10.0 (re-review F1 of round 5): at an umbrella's root, the
             # umbrella's own apps (`from_umbrella`), which Mix compiles after

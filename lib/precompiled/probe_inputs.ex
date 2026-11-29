@@ -37,10 +37,12 @@ defmodule Precompiled.ProbeInputs do
   #     same view (Check.module_provider/4; a cycle or a chain deeper than
   #     eight is unknown). An inert dep (no manager, `compile: false`,
   #     `app: false` or no .app: Env.inert_deps) lists the beams in its
-  #     ebin dirs. Any other dep Mix does not load from Hex as locked (a
-  #     path or git dep, or one switched to it, 0.9.1's source rule), a
-  #     release with no matching build, or a build
-  #     without the list is one this client cannot tell: a miss;
+  #     ebin dirs, and so does the dep this client runs from (S15:
+  #     compiled before the check; its in-memory modules are this VM's).
+  #     Any other dep Mix does not load from Hex as locked (a path or git
+  #     dep, or one switched to it, 0.9.1's source rule), a release with no
+  #     matching build, or a build without the list is one this client
+  #     cannot tell: a miss;
   #   * `of: "module"` with `declared` (round 3): the declared-optional-
   #     dependency rule (declared_check/3): no dep is a definer, the code
   #     path and this VM lack it, every dep is a Hex one, no inert dep's
