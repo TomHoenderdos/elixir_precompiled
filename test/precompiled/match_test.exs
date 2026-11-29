@@ -248,8 +248,33 @@ defmodule Precompiled.MatchTest do
         "build" => Map.put(@build, "system_version", "1.0.0")
       }
 
-      assert {:miss, "not built for nerves_system_rpi4 1.31.0"} =
+      assert {:miss,
+              "not built for nerves_system_rpi4 1.31.0 (builds exist for: nerves_system_bbb)"} =
                Match.select(doc([other]), ctx())
+    end
+
+    test "a Nerves project with no build for its system names it and the systems built" do
+      builds =
+        for s <- ~w(nerves_system_rpi4 nerves_system_bbb nerves_system_rpi0 nerves_system_bbb),
+            do: Map.put(entry(), "target", s)
+
+      ctx = ctx(system: {"nerves_system_rpi3", "2.2.4"})
+
+      assert {:miss, %Reason{code: :not_built_target} = r} =
+               Match.select_reason(doc(builds), ctx)
+
+      assert r.args == ["nerves_system_rpi3", "2.2.4"]
+
+      assert r.text ==
+               "not built for nerves_system_rpi3 2.2.4 " <>
+                 "(builds exist for: nerves_system_bbb, nerves_system_rpi0, nerves_system_rpi4)"
+
+      many = for s <- ~w(g f e d c b a), do: Map.put(entry(), "target", "nerves_system_" <> s)
+
+      assert {:miss,
+              "not built for nerves_system_rpi3 2.2.4 (builds exist for: nerves_system_a, " <>
+                "nerves_system_b, nerves_system_c, nerves_system_d, nerves_system_e and 2 more)"} =
+               Match.select(doc(many), ctx)
     end
 
     test "a host project with no matching build has no trailing space in the reason" do
@@ -316,7 +341,8 @@ defmodule Precompiled.MatchTest do
       assert {:miss, "not built for 3.5.2"} =
                Match.select(%{"format" => 2, "versions" => %{}}, ctx())
 
-      assert {:miss, "not built for nerves_system_rpi4 1.31.0"} =
+      assert {:miss,
+              "not built for nerves_system_rpi4 1.31.0 (builds exist for: nerves_system_bbb)"} =
                Match.select(manifest("nerves_system_bbb"), ctx())
     end
 
@@ -1208,7 +1234,10 @@ defmodule Precompiled.MatchTest do
                {:miss, "built for nerves_system_rpi4 2.2.0, project has 2.2.1"}
 
       assert Match.target_ok("nerves_system_rpi0_2", "2.2.1", {"nerves_system_rpi4", "2.2.1"}) ==
-               {:miss, "not built for this system (nerves_system_rpi0_2)"}
+               {:miss, "not built for nerves_system_rpi4 2.2.1"}
+
+      assert Match.target_ok("nerves_system_rpi0_2", "2.2.1", nil) ==
+               {:miss, "this system is unknown; only pure_elixir builds match it"}
 
       assert Match.elixir_ok("1.20.3", "1.20.2") ==
                {:miss, "built with Elixir 1.20.3, running 1.20.2"}

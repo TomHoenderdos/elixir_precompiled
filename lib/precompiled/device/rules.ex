@@ -160,8 +160,7 @@ defmodule Precompiled.Device.Rules do
       else: miss(:build_predates, ["system_version"], "build has no system version")
   end
 
-  defp target_known(t, _b, %{env: %{system: nil}}),
-    do: miss(:not_built_target, [], "not built for this system (#{t})")
+  defp target_known(_t, _b, %{env: %{system: nil}}), do: {:miss, unknown_system()}
 
   defp target_known(t, b, ctx) do
     rule_ctx = %{systems: Map.get(ctx, :systems)}
@@ -171,6 +170,14 @@ defmodule Precompiled.Device.Rules do
       miss -> miss
     end
   end
+
+  defp unknown_system(),
+    do:
+      Reason.new(
+        :not_built_target,
+        [],
+        "this device's system is unknown; only pure_elixir builds load on it"
+      )
 
   defp platform_note("nerves_system_" <> name, %{platform: p}) when is_binary(p) and p != name,
     do: {:ok, "KV platform #{p} is not #{name}; the system name decides"}
@@ -574,7 +581,7 @@ defmodule Precompiled.Device.Rules do
 
     case for({b, {:ok, verdict}} <- results, do: {b, verdict}) do
       [] ->
-        {:miss, furthest(results)}
+        {:miss, explain(results, ctx.env.system)}
 
       ok ->
         {build, verdict} =
@@ -588,6 +595,29 @@ defmodule Precompiled.Device.Rules do
 
   defp device_release(%{system: {_name, vsn}}), do: vsn
   defp device_release(_env), do: nil
+
+  # As on the host (Match), a build for another system never explains the
+  # miss. When every build is one, the miss names the device's own system
+  # and release, or says it is unknown, and the systems the version was
+  # built for (Match.built_elsewhere/2).
+  defp explain(results, system) do
+    own = if is_tuple(system), do: elem(system, 0)
+
+    case Enum.reject(results, &elsewhere?(&1, own)) do
+      [] -> results |> Enum.map(fn {b, _} -> b["target"] end) |> built_elsewhere(system)
+      left -> furthest(left)
+    end
+  end
+
+  defp elsewhere?({%{"target" => t}, {:miss, _, 0}}, own) when is_binary(t),
+    do: t not in ["pure_elixir", own]
+
+  defp elsewhere?(_result, _own), do: false
+
+  defp built_elsewhere(targets, {name, vsn}),
+    do: name |> Match.not_built_for(vsn) |> Match.built_elsewhere(targets)
+
+  defp built_elsewhere(targets, _unknown), do: Match.built_elsewhere(unknown_system(), targets)
 
   # The build that passed the most rules explains the miss best; ties keep
   # the first.

@@ -488,7 +488,9 @@ defmodule Precompiled.Match do
   def inverted(_), do: [2]
 
   # When every build missed on its target and none is pure_elixir or for
-  # this system, the version simply was not built here; otherwise the
+  # this system, the version simply was not built here: the reason names
+  # the project's system and release and, for a Nerves project, the
+  # systems the version was built for (built_elsewhere/2). Otherwise the
   # build that passed the most rules explains the miss best (of a tie, the
   # one made on the release closest to the project's, as nearest_release/2
   # picks a hit; then the first listed), and a build for another system
@@ -496,12 +498,13 @@ defmodule Precompiled.Match do
   # is named in the reason's `closest` (describe/2).
   defp furthest_reason(results, system, system_version, ctx) do
     case Enum.reject(results, &foreign?(&1, system)) do
+      [] when system == "host" ->
+        not_built_for(system, system_version)
+
       [] ->
-        Reason.new(
-          :not_built_target,
-          [system, system_version],
-          String.trim_trailing("not built for #{system} #{system_version}")
-        )
+        system
+        |> not_built_for(system_version)
+        |> built_elsewhere(Enum.map(results, fn {build, _} -> build["target"] end))
 
       own ->
         best = own |> Enum.map(fn {_, {:miss, _, n}} -> n end) |> Enum.max()
@@ -920,13 +923,54 @@ defmodule Precompiled.Match do
          "built for #{t} #{built}, project has #{project}"
        )}
 
-  defp target_reason(t, _, {system, project}),
+  # A build for another system names the project's system (or the
+  # device's), never the build's: a line naming the build's reads as the
+  # system the client detected.
+  defp target_reason(_t, _, {system, project}), do: {:miss, not_built_for(system, project)}
+
+  defp target_reason(_t, _, _),
     do:
       {:miss,
-       Reason.new(:not_built_target, [system, project], "not built for this system (#{t})")}
+       Reason.new(
+         :not_built_target,
+         [],
+         "this system is unknown; only pure_elixir builds match it"
+       )}
 
-  defp target_reason(t, _, _),
-    do: {:miss, Reason.new(:not_built_target, [], "not built for this system (#{t})")}
+  @doc false
+  # The miss of a build for another system than `system` at release
+  # `project`, which a host project has as "host" and "".
+  @spec not_built_for(term(), term()) :: Reason.t()
+  def not_built_for(system, project),
+    do:
+      Reason.new(
+        :not_built_target,
+        [system, project],
+        String.trim_trailing("not built for #{system} #{project}")
+      )
+
+  @max_target_names 5
+
+  @doc false
+  # `reason` with the systems a version was built for appended, for a miss
+  # where none of its builds is for the project's or the device's own
+  # system: sorted, the first five, then how many more. Each name is
+  # reduced as a reason argument is (label/1). Only the text changes; the
+  # code and arguments a report sends stay as they are.
+  @spec built_elsewhere(Reason.t(), [term()]) :: Reason.t()
+  def built_elsewhere(%Reason{} = reason, targets) do
+    names = Enum.sort(for t when is_binary(t) <- targets, uniq: true, do: label(t))
+
+    if names == [],
+      do: reason,
+      else: %{reason | text: "#{reason.text} (builds exist for: #{name_list(names)})"}
+  end
+
+  defp name_list(names) do
+    {shown, rest} = Enum.split(names, @max_target_names)
+    list = Enum.join(shown, ", ")
+    if rest == [], do: list, else: "#{list} and #{length(rest)} more"
+  end
 
   # Rule 9: the build must have been made the way Mix builds the dep here.
   # A declaration with :manager, :compile or :system_env builds it another

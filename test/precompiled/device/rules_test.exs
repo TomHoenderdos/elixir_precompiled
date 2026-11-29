@@ -7,6 +7,7 @@ defmodule Precompiled.Device.RulesTest do
   import Precompiled.DeviceFixture
   alias Precompiled.Device.Rules
   alias Precompiled.Match
+  alias Precompiled.Reason
 
   describe "build method (host rule 9)" do
     test "a recorded manager is not compared on a device" do
@@ -52,20 +53,19 @@ defmodule Precompiled.Device.RulesTest do
       b = build(target: "nerves_system_rpi4", system_version: "2.2.1")
       ctx = ctx(env: env(system: {"nerves_system_rpi4_midi", "2.2.1"}))
 
-      assert {:miss, "not built for this system (nerves_system_rpi4)", 0} =
+      assert {:miss, "not built for nerves_system_rpi4_midi 2.2.1", 0} =
                Rules.check(b, "x", ctx)
     end
 
     test "a device with no known system gets pure_elixir only" do
       b = build(target: "nerves_system_rpi4", system_version: "2.2.1")
+      unknown = "this device's system is unknown; only pure_elixir builds load on it"
 
-      assert {:miss, "not built for this system (nerves_system_rpi4)", 0} =
-               Rules.check(b, "x", ctx(env: env(system: nil)))
+      assert {:miss, ^unknown, 0} = Rules.check(b, "x", ctx(env: env(system: nil)))
 
       host = build(target: "host", system_version: "")
 
-      assert {:miss, "not built for this system (host)", 0} =
-               Rules.check(host, "x", ctx(env: env(system: nil)))
+      assert {:miss, ^unknown, 0} = Rules.check(host, "x", ctx(env: env(system: nil)))
     end
 
     test "a platform that is not the system's conventional name adds text only" do
@@ -429,6 +429,59 @@ defmodule Precompiled.Device.RulesTest do
         })
 
       assert {:miss, "built on OTP 28, running 29"} = Rules.select(m, "x", nil, ctx())
+    end
+
+    test "no build for the device's system names that system and the systems built" do
+      builds =
+        for s <- ~w(nerves_system_rpi4 nerves_system_bbb nerves_system_rpi0 nerves_system_bbb),
+            do: build(target: s, system_version: "2.2.4")
+
+      ctx = ctx(env: env(system: {"nerves_system_rpi3", "2.2.4"}))
+
+      assert {:miss, %Reason{code: :not_built_target} = r, "2.1.0"} =
+               Rules.select_coded(manifest(%{"2.1.0" => builds}), "circuits_gpio", nil, ctx)
+
+      assert r.args == ["nerves_system_rpi3", "2.2.4"]
+
+      assert r.text ==
+               "not built for nerves_system_rpi3 2.2.4 " <>
+                 "(builds exist for: nerves_system_bbb, nerves_system_rpi0, nerves_system_rpi4)"
+    end
+
+    test "the systems built are listed up to five, then counted" do
+      builds = for s <- ~w(g f e d c b a), do: build(target: "nerves_system_" <> s)
+      ctx = ctx(env: env(system: {"nerves_system_rpi3", "2.2.4"}))
+
+      assert {:miss,
+              "not built for nerves_system_rpi3 2.2.4 (builds exist for: nerves_system_a, " <>
+                "nerves_system_b, nerves_system_c, nerves_system_d, nerves_system_e and 2 more)"} =
+               Rules.select(manifest(%{"1.0.0" => builds}), "x", nil, ctx)
+    end
+
+    test "a device with no known system says so, and names the systems built" do
+      builds =
+        for s <- ~w(nerves_system_rpi4 nerves_system_bbb),
+            do: build(target: s, system_version: "2.2.4")
+
+      assert {:miss, %Reason{code: :not_built_target, args: []} = r, "1.0.0"} =
+               Rules.select_coded(
+                 manifest(%{"1.0.0" => builds}),
+                 "x",
+                 nil,
+                 ctx(env: env(system: nil))
+               )
+
+      assert r.text ==
+               "this device's system is unknown; only pure_elixir builds load on it " <>
+                 "(builds exist for: nerves_system_bbb, nerves_system_rpi4)"
+    end
+
+    test "a build for the device's own system explains the miss before another system's" do
+      other = build(target: "nerves_system_bbb", system_version: "2.2.1")
+      own = build(target: "nerves_system_rpi4", system_version: "2.2.0")
+
+      assert {:miss, "built for nerves_system_rpi4 2.2.0, project has 2.2.1"} =
+               Rules.select(manifest(%{"1.0.0" => [other, own]}), "x", nil, ctx())
     end
 
     test "an empty manifest, an unparsable requirement and an unparsable version" do

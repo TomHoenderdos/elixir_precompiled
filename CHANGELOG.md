@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+* A dependency with no build for your Nerves system now names your system and its release (or
+  says that the device's system is unknown) and lists the systems it was built for, as in
+  `not built for nerves_system_rpi3 2.2.4 (builds exist for: nerves_system_bbb, nerves_system_rpi4)`,
+  instead of one of those systems, which read as if this client had detected the wrong system.
+
 ## v0.10.2 - 2026-11-29
 
 * Probe inputs: the `precompiled` dependency itself no longer makes every module probe item a
