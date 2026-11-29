@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+* Probe inputs: the `precompiled` dependency itself no longer makes every module probe item a
+  miss. As a path or git dependency it counted as one without a module list, and from Hex it has
+  no served build with one. This client runs from that dependency, which Mix compiled before the
+  check, so its module list is the beams in its build's `ebin`; it is read so when its `ebin` is
+  the one this client was loaded from. Any other copy is read as its source says.
+
 ## v0.10.1 - 2026-11-29
 
 * A download that failed for a moment (a 500, 502, 503 or 504, or a refused, closed or timed-out
