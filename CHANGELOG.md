@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.10.1 - unreleased
+## v0.10.1 - 2026-11-29
 
 * A download that failed for a moment (a 500, 502, 503 or 504, or a refused, closed or timed-out
   connection) is asked again up to twice, after about 0.5 s and then about 2 s, from its first
