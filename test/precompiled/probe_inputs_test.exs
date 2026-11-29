@@ -235,6 +235,36 @@ defmodule Precompiled.ProbeInputsTest do
                check(declared(@pg, ["postgrex"], ["postgrex"]), nil)
     end
 
+    # S15: websock_adapter's `cowboy_websocket`, declared from cowboy, which
+    # plug_cowboy requires and websock_adapter declares optional. The build
+    # lacks both. A project with cowboy and without plug_cowboy has the
+    # build's closure, so the closure rule does not stop the build: this
+    # check must, by cowboy's name and by the index of each dep outside the
+    # closure, whatever the closure holds.
+    test "the S15 shape: a dep a declared-absent dependency requires" do
+      item = declared("cowboy_websocket", ["cowboy"], ["cowboy"])
+      closure = Map.new(~w(bandit plug websock), &{&1, %{"version" => "1.0.0"}})
+      deps = ~w(bandit plug websock phoenix jason)
+
+      assert check(item, indexed(deps), closure, "websock_adapter") == :ok
+
+      with_cowboy =
+        indexed(deps ++ ["cowboy", "ranch"], defines: [{"cowboy_websocket", "cowboy"}])
+
+      assert {:miss, %{code: :probe_definer, args: ["cowboy_websocket", "cowboy"]}} =
+               check(item, with_cowboy, closure, "websock_adapter")
+
+      # A fork under another name, at a release that defines the module.
+      fork = indexed(deps ++ ["my_cowboy"], defines: [{"cowboy_websocket", "my_cowboy"}])
+
+      assert {:miss, %{code: :probe_definer, args: ["cowboy_websocket", "my_cowboy"]}} =
+               check(item, fork, closure, "websock_adapter")
+
+      # Its name decides even where the closure would hold it.
+      assert {:miss, %{code: :probe_definer, args: ["cowboy_websocket", "cowboy"]}} =
+               check(item, with_cowboy, Map.put(closure, "cowboy", %{}), "websock_adapter")
+    end
+
     test "a declared package that is no definer, or a malformed list, is malformed" do
       for bad <- [
             declared(@pg, ["postgrex"], ["jason"]),
