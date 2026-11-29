@@ -29,17 +29,21 @@ The tests run in file order: the cache tests build on the earlier installs.
   device report, and installs nothing.
 - **Negatives.** An app the firmware already has is refused
   (`:already_present`); with `/data` remounted `noexec` a NIF install is
-  refused (`{:noexec, "/root"}`); an unsynchronized clock refuses an online
-  install; once `/data` is `exec` again the same install goes through.
+  refused (`{:noexec, "/root"}`); the `:clock_synchronized?` test seam is
+  refused as a bad option, since a firmware builds this library as a
+  dependency; once `/data` is `exec` again the same install goes through.
 - **Reboot.** After a reboot nothing installed is loaded, `list/0` still
   shows the cached build, and installing again loads it from the cache with
   no download.
 - **A changed cached file.** A beam overwritten on `/data` between boots is
   never loaded: the next install downloads the build again.
 - **clean/0.** It empties the cache but keeps what is loaded.
-- **Offline.** A bundle written on the host with `mix precompiled.bundle`
-  and copied to `/data` over sftp installs with the guest network down; once
-  one of its files is changed, the install fails with a sha256 mismatch.
+- **Offline.** With the guest network down and NTP not synchronized, an
+  online install does not wait for NTP: it uses the batch cached on `/data`
+  and installs nothing, because the manifest request fails. A bundle
+  written on the host with `mix precompiled.bundle` and copied to `/data`
+  over sftp installs; once one of its files is changed, the install fails
+  with a sha256 mismatch.
 
 ## Prerequisites
 

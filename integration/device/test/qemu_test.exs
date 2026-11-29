@@ -148,8 +148,14 @@ defmodule DeviceQemuTest do
     DeviceQemu.copy_dir!(bundle, "/data/bundle")
 
     # Restarted without a network, the guest restores its clock from a file
-    # but NTP never confirms it: an online install refuses before any request.
-    assert dev("IO.inspect(Precompiled.install(:recon))") =~ "{:error, {:clock_unsynchronized"
+    # but NTP never confirms it. An online install does not wait for NTP
+    # (the batch's own time checks decide, guides/trust.md): the batch the
+    # installs above cached on /data is still fresh by that clock and is
+    # used, and the manifest request then fails, so nothing is installed.
+    out = dev("IO.inspect(Precompiled.install(:recon), width: :infinity)")
+    assert out =~ "source unreachable (cannot connect"
+    assert out =~ "using the cached batch (sequence "
+    assert out =~ ~s|{:error, {:no_build, "recon", "manifest unavailable: cannot connect|
 
     out = dev("IO.inspect(Precompiled.install(:recon, source: \"file:///data/bundle\"))")
     assert out =~ "{:ok, [%Precompiled.Installed{app: :recon"
