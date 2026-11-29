@@ -665,4 +665,14 @@ defmodule Precompiled.DeviceFixture do
       "target" => "nerves_system_rpi3"
     }
   end
+
+  @doc """
+  A device's config as `Rules`' `ctx.config` reads it, with logger's
+  defaults as the `served/1` builds' compile_env recorded them.
+  """
+  @spec served_config(String.t(), [String.t()]) :: {:ok, term()} | :error
+  def served_config("logger", ["always_evaluate_messages"]), do: {:ok, false}
+  def served_config("logger", ["compile_time_application"]), do: {:ok, nil}
+  def served_config("logger", ["compile_time_purge_matching"]), do: {:ok, []}
+  def served_config(_app, _path), do: :error
 end

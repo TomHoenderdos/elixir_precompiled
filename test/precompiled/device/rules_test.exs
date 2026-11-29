@@ -798,12 +798,6 @@ defmodule Precompiled.Device.RulesTest do
     # 0.10.4: a firmware-judged build's CROSSCOMPILE and mix_target items,
     # on the served circuits_gpio and circuits_i2c rpi3 builds.
 
-    # Logger's defaults, as the build's compile_env recorded them.
-    defp served_config("logger", ["always_evaluate_messages"]), do: {:ok, false}
-    defp served_config("logger", ["compile_time_application"]), do: {:ok, nil}
-    defp served_config("logger", ["compile_time_purge_matching"]), do: {:ok, []}
-    defp served_config(_app, _path), do: :error
-
     # An rpi3 on 2.2.4 whose firmware was built for target rpi3.
     defp rpi3(env \\ [], over \\ []) do
       env = Keyword.merge([system: {"nerves_system_rpi3", "2.2.4"}, mix_target: "rpi3"], env)

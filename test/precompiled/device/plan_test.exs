@@ -305,6 +305,48 @@ defmodule Precompiled.Device.PlanTest do
              Enum.map(plan.installs, &{&1.app, &1.role})
   end
 
+  # 0.10.4: the served circuits_gpio 2.3.1 rpi3 build is listed only under
+  # builds_with_inputs, with a CROSSCOMPILE and a mix_target item.
+  describe "a firmware-judged build" do
+    defp judged() do
+      manifests(%{
+        "circuits_gpio" => %{
+          "format" => 2,
+          "versions" => %{
+            "2.3.1" => %{"builds" => [], "builds_with_inputs" => [served(:circuits_gpio_rpi3)]}
+          }
+        }
+      })
+    end
+
+    defp rpi3(mix_target) do
+      ctx(
+        env: env(system: {"nerves_system_rpi3", "2.2.4"}, mix_target: mix_target),
+        config: &served_config/2,
+        loaded: [{:logger, ~c"logger", ~c"1.20.3"}]
+      )
+    end
+
+    test "plans on its exact system release for a firmware built for its target" do
+      assert {:ok, %Precompiled.Plan{installs: [install]}} =
+               Plan.build([{:circuits_gpio, nil}], rpi3("rpi3"), manifest: judged())
+
+      assert %{app: :circuits_gpio, version: "2.3.1", target: "nerves_system_rpi3"} = install
+    end
+
+    test "a firmware whose target is not known, or another, gets no build" do
+      for {target, why} <- [
+            {nil, "a device cannot check its firmware's"},
+            {"my_rpi3", "this firmware was built for target my_rpi3"}
+          ] do
+        assert {:error, {:no_build, "circuits_gpio", text}} =
+                 Plan.build([{:circuits_gpio, nil}], rpi3(target), manifest: judged())
+
+        assert text == "reads Mix.target() at compile time; built for target rpi3, " <> why
+      end
+    end
+  end
+
   describe "optional dependencies" do
     @kino %{"kino" => %{"version" => "0.19.1", "checksum" => "ksum"}}
 
