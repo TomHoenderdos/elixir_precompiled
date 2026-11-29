@@ -6,14 +6,28 @@ defmodule Precompiled.Device.Env do
   @moduledoc false
   # What a running device is, read once per call: os-release for the Nerves
   # system, Nerves.Runtime.KV (when loaded) for the platform and
-  # architecture, the VM for OTP, Elixir and CPU, and for the apps present
-  # the loaded applications plus the release's lib/<app>-<vsn> directories
-  # of apps that are shipped but not loaded, matched later by name and exact
-  # version. Where both name an app the loaded version wins. No Mix, no Hex.
+  # architecture, the release's own nerves_runtime for the target the
+  # firmware was built for (firmware_mix_target/2), the VM for OTP, Elixir
+  # and CPU, and for the apps present the loaded applications plus the
+  # release's lib/<app>-<vsn> directories of apps that are shipped but not
+  # loaded, matched later by name and exact version. Where both name an app
+  # the loaded version wins. No Mix, no Hex.
 
   @default_os_release ["/usr/lib/os-release", "/etc/os-release"]
+  # Device.Store's provenance file, which every entry of its store carries.
+  @store_provenance ".precompiled.json"
 
-  defstruct [:system, :platform, :arch, :otp, :elixir, :cpu, present: %{}, mounts: []]
+  defstruct [
+    :system,
+    :platform,
+    :arch,
+    :otp,
+    :elixir,
+    :cpu,
+    :mix_target,
+    present: %{},
+    mounts: []
+  ]
 
   @type app_info :: %{vsn: String.t(), loaded?: boolean()}
   @type t :: %__MODULE__{
@@ -23,6 +37,7 @@ defmodule Precompiled.Device.Env do
           otp: String.t(),
           elixir: String.t(),
           cpu: String.t(),
+          mix_target: String.t() | nil,
           present: %{atom() => app_info()},
           mounts: [{mountpoint :: String.t(), options :: [String.t()]}]
         }
@@ -44,12 +59,68 @@ defmodule Precompiled.Device.Env do
         Keyword.get_lazy(opts, :cpu, fn ->
           to_string(:erlang.system_info(:system_architecture))
         end),
+      mix_target:
+        Keyword.get_lazy(opts, :mix_target, fn ->
+          firmware_mix_target(Nerves.Runtime, lib_dir)
+        end),
       present: present(loaded, lib_dir),
       mounts: mounts(Keyword.get(opts, :mounts_path, "/proc/mounts"))
     }
   end
 
   defp release_lib_dir(), do: Path.join(to_string(:code.root_dir()), "lib")
+
+  @doc false
+  # The target the firmware was built for, as nerves_runtime's
+  # mix_target/0 (0.13.0 and later) returns it: an atom its compile took
+  # from Mix.target() in the same `mix firmware` run that would compile a
+  # dependency into this firmware. Read only from the release's own copy,
+  # <lib_dir>/<app>-<vsn>/ebin/<module>.beam: an app this tool installed has
+  # another path, or carries the store's provenance file, and its constant
+  # would be the portal's build target. The path is checked before the
+  # module is loaded, so nothing from elsewhere is loaded to ask it, and
+  # again after, so the module that answers is the one checked. No such
+  # module, no mix_target/0, an answer that is not a target name, a raise or
+  # an exit: nil, not known. Called through apply/3 as nerves_kv/0 is.
+  @spec firmware_mix_target(module(), Path.t()) :: String.t() | nil
+  def firmware_mix_target(mod, lib_dir) do
+    with true <- release_beam?(mod, lib_dir),
+         true <- Code.ensure_loaded?(mod),
+         true <- release_beam?(mod, lib_dir),
+         true <- function_exported?(mod, :mix_target, 0),
+         target when is_atom(target) and target not in [nil, true, false, :""] <-
+           apply(mod, :mix_target, []) do
+      Atom.to_string(target)
+    else
+      _ -> nil
+    end
+  rescue
+    # Catches everything: as for the KV store, a target that cannot be read
+    # is one not known.
+    _ -> nil
+  catch
+    _, _ -> nil
+  end
+
+  defp release_beam?(mod, lib_dir) do
+    case :code.which(mod) do
+      path when is_list(path) -> release_path?(List.to_string(path), mod, lib_dir)
+      _ -> false
+    end
+  end
+
+  defp release_path?(path, mod, lib_dir) do
+    lib = Path.split(lib_dir)
+
+    case Enum.split(Path.split(path), length(lib)) do
+      {^lib, [app_dir, "ebin", beam]} ->
+        app_dir not in [".", ".."] and beam == "#{mod}.beam" and
+          not File.exists?(Path.join([lib_dir, app_dir, @store_provenance]))
+
+      _ ->
+        false
+    end
+  end
 
   # Nerves.Runtime is not a dependency of this library: called through
   # apply/3 only when it is loaded, so neither the compiler nor xref sees a

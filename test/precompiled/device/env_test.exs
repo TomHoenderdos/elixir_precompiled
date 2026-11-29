@@ -98,4 +98,123 @@ defmodule Precompiled.Device.EnvTest do
   test "a missing mounts file gives no mounts", %{opts: opts, tmp_dir: dir} do
     assert Env.load(Keyword.put(opts, :mounts_path, Path.join(dir, "nomounts"))).mounts == []
   end
+
+  describe "the target the firmware was built for (0.10.4)" do
+    test "given, it is taken as is", %{opts: opts} do
+      assert Env.load(Keyword.put(opts, :mix_target, "rpi4")).mix_target == "rpi4"
+    end
+
+    # This VM has no nerves_runtime.
+    test "read by default from Nerves.Runtime, which is not here: not known", %{opts: opts} do
+      assert Env.load(opts).mix_target == nil
+    end
+
+    # A module whose beam is written to `ebin` and, unless load? is false,
+    # loaded from that file as a release loads its own: :code.which/1 then
+    # names that file.
+    defp runtime_at(ebin, name, body, load? \\ true) do
+      mod = Module.concat([__MODULE__, name])
+      [{^mod, bin}] = Code.compile_string("defmodule #{inspect(mod)} do\n#{body}\nend")
+      :code.delete(mod)
+      :code.purge(mod)
+      File.mkdir_p!(ebin)
+      file = Path.join(ebin, "#{mod}.beam")
+      File.write!(file, bin)
+      if load?, do: {:module, ^mod} = :code.load_abs(String.to_charlist(Path.rootname(file)))
+
+      on_exit(fn ->
+        :code.purge(mod)
+        :code.delete(mod)
+        :code.purge(mod)
+      end)
+
+      mod
+    end
+
+    defp release_ebin(lib), do: Path.join([lib, "nerves_runtime-0.13.13", "ebin"])
+
+    @target "def mix_target(), do: Function.identity(:rpi3)"
+
+    test "the release's own nerves_runtime answers, as a string", %{tmp_dir: dir} do
+      lib = Path.join(dir, "lib")
+      mod = runtime_at(release_ebin(lib), RuntimeOwn, @target)
+      assert Env.firmware_mix_target(mod, lib) == "rpi3"
+    end
+
+    # An embedded release loads every module at boot; an interactive one
+    # loads it on first use, from the release's own lib dir.
+    test "a module the release ships but has not loaded is loaded from there", %{tmp_dir: dir} do
+      lib = Path.join(dir, "lib")
+      ebin = release_ebin(lib)
+      mod = runtime_at(ebin, RuntimeUnloaded, @target, false)
+      true = :code.add_pathz(String.to_charlist(ebin))
+      on_exit(fn -> :code.del_path(String.to_charlist(ebin)) end)
+
+      assert :code.is_loaded(mod) == false
+      assert Env.firmware_mix_target(mod, lib) == "rpi3"
+    end
+
+    # A firmware without nerves_runtime could have one from this tool's
+    # store, whose constant is the portal's build target: never read.
+    test "a module from anywhere but the release's lib dir is not known", %{tmp_dir: dir} do
+      lib = Path.join(dir, "lib")
+
+      for {ebin, name} <- [
+            {Path.join([dir, "store", "nerves_runtime-0.13.13", "ebin"]), RuntimeStore},
+            {Path.join([dir, "lib2", "nerves_runtime-0.13.13", "ebin"]), RuntimeSibling},
+            {Path.join(lib, "ebin"), RuntimeShallow},
+            {Path.join([lib, "nerves_runtime-0.13.13", "ebin", "sub"]), RuntimeDeep},
+            {Path.join([lib, "nerves_runtime-0.13.13", "priv"]), RuntimePriv},
+            {Path.join([lib, "..", "ebin"]), RuntimeDotDot}
+          ] do
+        mod = runtime_at(ebin, name, @target)
+        assert Env.firmware_mix_target(mod, lib) == nil, ebin
+      end
+    end
+
+    test "nothing outside the release's lib dir is loaded to ask it", %{tmp_dir: dir} do
+      ebin = Path.join([dir, "store", "nerves_runtime-0.13.13", "ebin"])
+      mod = runtime_at(ebin, RuntimeNotLoaded, @target, false)
+      true = :code.add_pathz(String.to_charlist(ebin))
+      on_exit(fn -> :code.del_path(String.to_charlist(ebin)) end)
+
+      assert Env.firmware_mix_target(mod, Path.join(dir, "lib")) == nil
+      assert :code.is_loaded(mod) == false
+    end
+
+    # Every store entry carries the store's provenance file: one in the
+    # release's lib dir means the store was put there.
+    test "an app dir of this tool's store is not known, even in the lib dir", %{tmp_dir: dir} do
+      lib = Path.join(dir, "lib")
+      mod = runtime_at(release_ebin(lib), RuntimeEntry, @target)
+      File.write!(Path.join([lib, "nerves_runtime-0.13.13", ".precompiled.json"]), "{}")
+      assert Env.firmware_mix_target(mod, lib) == nil
+    end
+
+    test "no mix_target/0, an answer that is not a target, a raise or an exit: not known",
+         %{tmp_dir: dir} do
+      lib = Path.join(dir, "lib")
+
+      for {name, body} <- [
+            # nerves_runtime before 0.13.0 has target/0 instead.
+            {RuntimeOld, ~s|def target(), do: "target"|},
+            {RuntimeString, ~s|def mix_target(), do: Function.identity("rpi3")|},
+            {RuntimeNil, "def mix_target(), do: Function.identity(nil)"},
+            {RuntimeTrue, "def mix_target(), do: Function.identity(true)"},
+            {RuntimeEmpty, ~s|def mix_target(), do: Function.identity(:"")|},
+            {RuntimeArity, "def mix_target(_), do: :rpi3"},
+            {RuntimeRaise, ~s|def mix_target(), do: raise(Function.identity("boom"))|},
+            {RuntimeExit, "def mix_target(), do: exit(Function.identity(:boom))"},
+            {RuntimeThrow, "def mix_target(), do: throw(Function.identity(:boom))"}
+          ] do
+        mod = runtime_at(release_ebin(lib), name, body)
+        assert Env.firmware_mix_target(mod, lib) == nil, inspect(name)
+      end
+    end
+
+    test "a module that does not exist is not known", %{tmp_dir: dir} do
+      assert Env.firmware_mix_target(Nerves.Runtime, Path.join(dir, "lib")) == nil
+      assert Env.firmware_mix_target(:zz_precompiled_no_such_module, dir) == nil
+    end
+  end
 end
