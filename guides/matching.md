@@ -177,7 +177,8 @@ compares the whole tree. Releases before 0.7.0 do not read it at all.
   (`CROSSCOMPILE`) is compared with those two paths left out: your value,
   with your `NERVES_TOOLCHAIN` and `NERVES_SYSTEM` paths cut out, must be
   the build's with its own cut out. A `Mix.target()` read must have been
-  made for your target. A device cannot check either and never matches.
+  made for your target. A device checks both its own way (see
+  [On a device](#on-a-device)).
 - A build whose compile read the whole environment (`System.get_env/0`),
   or whose compile-time config reads could not all be recorded, never
   matches.
@@ -600,6 +601,28 @@ build whose compile read an environment variable that was unset at build
 time is accepted; one built with it set misses, and the line names the
 variable: `built with CI set at compile time; a device cannot check its
 firmware's build environment`.
+
+Two inputs of a Nerves system build are the exception (0.10.4):
+
+- `CROSSCOMPILE`, which Nerves sets to `<NERVES_TOOLCHAIN>/bin/<tuple>`,
+  the tuple named by the toolchain your system release pins. A build for
+  your device's own system at exactly its release (os-release's
+  `NERVES_SYSTEM_NAME` and `NERVES_SYSTEM_VERSION`) with exactly that
+  value is accepted. One for another release misses, even where the
+  systems table accepts that release; so does any other variable Nerves
+  sets (`PATH`, `CFLAGS`, `CC`, ...) and any other value.
+- A `Mix.target()` read. The device reads the target your firmware was
+  built for from the firmware's own `nerves_runtime`
+  (`Nerves.Runtime.mix_target/0`, nerves_runtime 0.13.0 and later), only
+  when that module was loaded from the release's own `lib` dir. A build
+  made for that target is accepted. One for another target misses with
+  `reads Mix.target() at compile time; built for target rpi3, this
+  firmware was built for target my_rpi3`. Without such a `nerves_runtime`
+  it misses with `... a device cannot check its firmware's`.
+
+These stand for the firmware the device runs, built the way Nerves builds
+it. A next firmware built for another target name, or a build of yours
+that sets `CROSSCOMPILE` again after Nerves did, is not checked.
 
 A device has no compile order either. A build whose dependency read an
 unset config key of an app outside its tree matches only when that app's

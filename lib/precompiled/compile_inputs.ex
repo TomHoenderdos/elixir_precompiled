@@ -21,10 +21,14 @@ defmodule Precompiled.CompileInputs do
   # holds where the Nerves toolchain or system lives (CROSSCOMPILE): its
   # value cut at those two paths (split/2), compared with this project's
   # value cut at its own; only the name reaches a reason. A mix_target item
-  # is the target a firmware build's compile read through Mix.target/0. A
-  # config_all item is the builder's whole config of one app, which the
-  # build's compile read with Application.get_all_env/1 (tz): this project's
-  # config of that app must be the same map; only the app reaches a reason.
+  # is the target a firmware build's compile read through Mix.target/0. On
+  # a device (0.10.4) the two hold only by what it knows of its firmware's
+  # compile (firmware/0): CROSSCOMPILE in its canonical shape for a build of
+  # the device's own system at exactly its release, a mix_target equal to
+  # the target the firmware was built for. A config_all item is the
+  # builder's whole config of one app, which the build's compile read with
+  # Application.get_all_env/1 (tz): this project's config of that app must
+  # be the same map; only the app reaches a reason.
   # A probe item (0.10.0) is a probe the build's closure made of a module or
   # an application that nothing on the builder could supply: the order's
   # :probe fun checks it against this project (Precompiled.ProbeInputs);
@@ -87,7 +91,9 @@ defmodule Precompiled.CompileInputs do
   # item recorded unset is accepted, one recorded set is a miss that says so.
   # Nor has it the firmware's compile order: a config_order item the caller
   # cannot decide (decidable?) is a miss, and a decidable one is checked as
-  # a compile_env item (as_compile_env/2) instead.
+  # a compile_env item (as_compile_env/2) instead. What the caller knows of
+  # the firmware's compile (firmware) decides a set_by "nerves" CROSSCOMPILE
+  # and a mix_target item; knowing nothing, the default, both miss.
   @spec device(term(), (map() -> boolean()), firmware()) :: :ok | {:miss, Reason.t()}
   def device(items, decidable? \\ fn _ -> false end, firmware \\ %{})
   def device(nil, _decidable?, _firmware), do: :ok
