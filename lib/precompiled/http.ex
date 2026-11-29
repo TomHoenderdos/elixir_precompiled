@@ -554,6 +554,9 @@ defmodule Precompiled.HTTP do
       {:http, {^request_ref, {:error, reason}}} ->
         transient_error(reason)
 
+      # Older httpc (OTP 27) sends a request again by itself when the
+      # connection closes mid-body, under the same reference: its response
+      # starts with a new stream_start, so the bytes before it are dropped.
       {:http, {^request_ref, :stream_start, headers}} ->
         etag = with {_, v} <- List.keyfind(headers, ~c"etag", 0), do: List.to_string(v)
 
@@ -563,7 +566,8 @@ defmodule Precompiled.HTTP do
               do: too_large(request_ref, state),
               else:
                 await_response(
-                  {:await, request_ref, %{state | content_length: content_length, etag: etag}}
+                  {:await, request_ref,
+                   %{state | content_length: content_length, etag: etag, acc: [], received: 0}}
                 )
 
           :error ->
