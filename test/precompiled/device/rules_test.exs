@@ -874,6 +874,13 @@ defmodule Precompiled.Device.RulesTest do
       assert {:miss, "built with CROSSCOMPILE set at compile time" <> _, 9} =
                Rules.check(with_inputs([cross]), "recon", rpi3())
 
+      # Its version alone the device's release: the system name decides too.
+      at_release =
+        put_in(build(system_version: "2.2.4"), ["build", "compile_inputs"], [cross])
+
+      assert {:miss, "built with CROSSCOMPILE set at compile time" <> _, 9} =
+               Rules.check(at_release, "recon", rpi3())
+
       own =
         put_in(
           build(target: "nerves_system_rpi3", system_version: "2.2.4"),
