@@ -216,10 +216,39 @@ defmodule MixFreeCheckTest do
     assert line == "Elixir.Precompiled.Device calls Elixir.Mix.env/0"
   end
 
+  # Precompiled.MixShim defines a module named Mix where there is none, so
+  # it names the atom; a call to Mix is flagged there all the same.
+  test "Precompiled.MixShim may name Mix, never call it", %{tmp_dir: dir} do
+    names = Path.join(dir, "names")
+    File.mkdir_p!(names)
+
+    compile_colliding_into(names, Precompiled.MixShim, [
+      {:attribute, 1, :module, Precompiled.MixShim},
+      {:attribute, 1, :export, [go: 0]},
+      {:function, 1, :go, 0, [{:clause, 1, [], [], [{:atom, 1, Mix}]}]}
+    ])
+
+    assert {:ok, [Precompiled.MixShim]} = MixFreeCheck.run(names)
+
+    calls = Path.join(dir, "calls")
+    File.mkdir_p!(calls)
+
+    compile_colliding_into(calls, Precompiled.MixShim, [
+      {:attribute, 1, :module, Precompiled.MixShim},
+      {:attribute, 1, :export, [go: 0]},
+      {:function, 1, :go, 0,
+       [{:clause, 1, [], [], [{:call, 1, {:remote, 1, {:atom, 1, Mix}, {:atom, 1, :env}}, []}]}]}
+    ])
+
+    assert {:error, ["Elixir.Precompiled.MixShim calls Elixir.Mix.env/0"]} =
+             MixFreeCheck.run(calls)
+  end
+
   test "the real library is Mix-free from the device layer" do
     ebin = Path.join([Mix.Project.build_path(), "lib", "precompiled", "ebin"])
     assert {:ok, mods} = MixFreeCheck.run(ebin)
     assert Precompiled.Device.Env in mods
     assert Precompiled.Device.Rules in mods
+    assert Precompiled.MixShim in mods
   end
 end

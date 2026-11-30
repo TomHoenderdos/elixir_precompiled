@@ -19,19 +19,31 @@
 #     parameter defeats that fold) — this only proves a forbidden module
 #     was referenced at all, not which function.
 #
-# The two allowed references are Precompiled.Output's Mix.shell/0
-# (behind mix_running?/0, which is false on a device) and
-# Precompiled.Fetch's bare Hex.SCM marker atom (never called).
+# The allowed references are Precompiled.Output's Mix.shell/0 (behind
+# mix_running?/0, which is false on a device), Precompiled.Fetch's bare
+# Hex.SCM marker atom (never called) and Precompiled.MixShim's bare Mix
+# atom (the name of the module it defines where there is no Mix; a call
+# to Mix from it is still flagged).
 #
 # Run on the prod build: MIX_ENV=prod mix compile, then
 # elixir scripts/mix_free_check.exs _build/prod/lib/precompiled/ebin.
 defmodule MixFreeCheck do
-  # The device API: Precompiled, its structs and its exception. Every
-  # other Precompiled.* module outside Precompiled.Device is host code,
-  # checked only when the device layer reaches it.
-  @api [Precompiled, Precompiled.InstallError, Precompiled.Installed, Precompiled.Plan]
+  # The device API: Precompiled, its structs, its exception and the Mix
+  # shim. Every other Precompiled.* module outside Precompiled.Device is
+  # host code, checked only when the device layer reaches it.
+  @api [
+    Precompiled,
+    Precompiled.InstallError,
+    Precompiled.Installed,
+    Precompiled.MixShim,
+    Precompiled.Plan
+  ]
   @allowed_calls [{Precompiled.Output, Mix, :shell, 0}]
-  @allowed_atoms [{Precompiled.Output, Mix}, {Precompiled.Fetch, Hex.SCM}]
+  @allowed_atoms [
+    {Precompiled.Output, Mix},
+    {Precompiled.Fetch, Hex.SCM},
+    {Precompiled.MixShim, Mix}
+  ]
 
   @spec run(Path.t()) :: {:ok, [module()]} | {:error, [String.t()]}
   def run(ebin) do

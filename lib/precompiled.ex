@@ -229,6 +229,9 @@ defmodule Precompiled do
   @seam_keys [:env, :clock_synchronized?, :root, :lib_roots, :before_put, :stage]
   @uninstall_keys @common_keys ++ [:force, :cascade, :remove]
   @network_apps [:ssl, :inets, :public_key]
+  # Set once a mix_install/2 call returned :ok in this VM: Mix.installed?/0
+  # of the Mix that Precompiled.MixShim defines.
+  @mix_install_completed {__MODULE__, :mix_install_completed}
 
   @type request :: atom() | {atom(), String.t()}
 
@@ -271,11 +274,9 @@ defmodule Precompiled do
   `Mix.install/2` on a running device: installs `deps` with one
   `install/2` call, skipping what the device already has. Returns `:ok`,
   or raises `Precompiled.InstallError`, whose message says why in words.
-  For a runtime with no Mix, such as Nerves Livebook's:
-
-      defmodule Mix do
-        def install(deps, opts \\\\ []), do: Precompiled.mix_install(deps, opts)
-      end
+  On a runtime with no Mix, such as Nerves Livebook's,
+  `Precompiled.MixShim.define/0` defines a `Mix` whose `install/2` is
+  this function.
 
       Precompiled.mix_install([:recon, {:circuits_gpio, "~> 2.3"}])
       Precompiled.mix_install([:demo], config: [demo: [mode: :fast]])
@@ -331,10 +332,18 @@ defmodule Precompiled do
   @spec mix_install([term()], keyword()) :: :ok
   def mix_install(deps, opts \\ []) do
     case mix_installed(deps, opts) do
-      :ok -> :ok
-      {:error, reason} -> raise Precompiled.InstallError, reason: reason
+      :ok ->
+        :persistent_term.put(@mix_install_completed, true)
+        :ok
+
+      {:error, reason} ->
+        raise Precompiled.InstallError, reason: reason
     end
   end
+
+  @doc false
+  @spec mix_install_completed?() :: boolean()
+  def mix_install_completed?(), do: :persistent_term.get(@mix_install_completed, false)
 
   defp mix_installed(deps, opts) do
     case mix_checked(deps, opts) do
