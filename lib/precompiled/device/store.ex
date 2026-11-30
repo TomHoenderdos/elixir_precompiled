@@ -318,11 +318,18 @@ defmodule Precompiled.Device.Store do
   end
 
   @doc false
-  # Writes and fsyncs `path`. ENOSPC names the path.
-  @spec write_file(Path.t(), iodata()) :: :ok | {:error, term()}
-  def write_file(path, bytes) do
+  # Writes and fsyncs `path`, a new file: the open fails with :eexist when
+  # anything is under the name, a link included, so a write never goes
+  # through one (every caller writes a fresh name). `exclusive: false`
+  # writes an existing file (a test's /dev/full). ENOSPC names the path.
+  @spec write_file(Path.t(), iodata(), keyword()) :: :ok | {:error, term()}
+  def write_file(path, bytes, opts \\ []) do
+    modes =
+      [:write, :raw, :binary] ++
+        if(Keyword.get(opts, :exclusive, true), do: [:exclusive], else: [])
+
     result =
-      case :file.open(path, [:write, :raw, :binary]) do
+      case :file.open(path, modes) do
         {:ok, fd} -> write_sync_close(fd, bytes)
         error -> error
       end

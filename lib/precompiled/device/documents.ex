@@ -96,9 +96,13 @@ defmodule Precompiled.Device.Documents do
 
   def read(_cache, _sha, _max), do: :absent
 
+  # Read through FileUtil.read_regular/3: the file the lstat saw and no
+  # other, at most `max` bytes, so a link swapped in after the lstat is
+  # neither followed nor read.
   defp read_copy(cache, path, sha, max) do
-    with {:ok, %File.Stat{type: :regular, size: size}} when size <= max <- File.lstat(path),
-         {:ok, bytes} <- File.read(path),
+    with {:ok, %File.Stat{type: :regular, size: size} = stat} when size <= max <-
+           File.lstat(path, time: :posix),
+         {:ok, bytes, _mtime} <- FileUtil.read_regular(path, stat, max),
          ^sha <- sha256(bytes) do
       if cache.write?, do: FileUtil.mark_used(path)
       {:ok, bytes}
@@ -178,7 +182,7 @@ defmodule Precompiled.Device.Documents do
   end
 
   defp write(%{dir: dir, max_bytes: max}, sha, bytes) do
-    tmp = Path.join(dir, @tmp <> unique())
+    tmp = Path.join(dir, temp_name())
     trim(dir, max - byte_size(bytes), sha)
 
     with :ok <- Store.write_file(tmp, bytes),
@@ -322,5 +326,10 @@ defmodule Precompiled.Device.Documents do
 
   defp sha256(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
 
-  defp unique(), do: "#{System.pid()}-#{System.unique_integer([:positive])}"
+  @doc false
+  # A temporary file's name: 128 random bits, so nobody can plant a link
+  # under the name before the write; Store.write_file/2 creates the file
+  # only when nothing is there anyway.
+  @spec temp_name() :: String.t()
+  def temp_name(), do: @tmp <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
 end

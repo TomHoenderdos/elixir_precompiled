@@ -25,6 +25,58 @@ defmodule Precompiled.FileUtil do
   end
 
   @doc false
+  # The bytes of the regular file `lstat` describes (the caller's lstat of
+  # `path`), at most `max` of them, and its mtime: opened, and used only
+  # when the open handle is that same file (inode and device), so a link
+  # or another file swapped in after the lstat is never read
+  # ({:fail, why}). The read stops at max + 1 bytes, whatever the file has
+  # grown to since (:absent), and a file that cannot be opened is :absent.
+  #
+  # Not closed: a regular file swapped for a FIFO between the lstat and
+  # the open blocks the open until a writer comes (Erlang has neither
+  # O_NONBLOCK nor O_NOFOLLOW for files). It needs someone who can already
+  # write the caller's own dir; a swap to a symlink or another file is
+  # caught by the inode check after the open.
+  @spec read_regular(Path.t(), File.Stat.t(), non_neg_integer()) ::
+          {:ok, binary(), integer()} | :absent | {:fail, String.t()}
+  def read_regular(path, lstat, max) do
+    case :file.open(String.to_charlist(path), [:read, :raw, :binary]) do
+      {:ok, fd} ->
+        try do
+          read_open(fd, path, lstat, max)
+        after
+          :file.close(fd)
+        end
+
+      {:error, _} ->
+        :absent
+    end
+  end
+
+  defp read_open(fd, path, lstat, max) do
+    with {:ok, info} <- :file.read_file_info(fd, time: :posix),
+         %File.Stat{type: :regular} = stat <- File.Stat.from_record(info),
+         true <- {stat.inode, stat.major_device} == {lstat.inode, lstat.major_device},
+         {:ok, bytes} when byte_size(bytes) <= max <- read_capped(fd, max + 1, []) do
+      {:ok, bytes, stat.mtime}
+    else
+      {:ok, _too_long} -> :absent
+      {:error, _} -> :absent
+      _ -> {:fail, "cache refused (#{path} changed while being read)"}
+    end
+  end
+
+  defp read_capped(fd, left, acc) when left > 0 do
+    case :file.read(fd, left) do
+      {:ok, data} -> read_capped(fd, left - byte_size(data), [acc | data])
+      :eof -> {:ok, IO.iodata_to_binary(acc)}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp read_capped(_fd, _left, acc), do: {:ok, IO.iodata_to_binary(acc)}
+
+  @doc false
   # Sets a cache entry's access and modification times to now, so the
   # cache gc evicts by last use. Unlike File.touch/1 it never creates the
   # file: an entry another run evicted meanwhile stays gone. Any failure

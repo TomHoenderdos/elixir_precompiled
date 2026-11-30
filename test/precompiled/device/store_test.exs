@@ -774,7 +774,26 @@ defmodule Precompiled.Device.StoreTest do
   describe "write_file/2" do
     @tag :linux
     test "enospc while writing is reported with the path" do
-      assert {:error, {:enospc, "/dev/full"}} = Store.write_file("/dev/full", "x")
+      assert {:error, {:enospc, "/dev/full"}} =
+               Store.write_file("/dev/full", "x", exclusive: false)
+    end
+
+    test "creates a new file only: a link or file under the name is left as it is", %{
+      tmp_dir: dir
+    } do
+      target = Path.join(dir, "target")
+      File.write!(target, "kept")
+      link = Path.join(dir, "link")
+      File.ln_s!(target, link)
+      assert {:error, :eexist} = Store.write_file(link, "verified bytes")
+      assert File.read!(target) == "kept"
+
+      assert {:error, :eexist} = Store.write_file(target, "verified bytes")
+      assert File.read!(target) == "kept"
+
+      fresh = Path.join(dir, "fresh")
+      assert :ok = Store.write_file(fresh, "new")
+      assert File.read!(fresh) == "new"
     end
 
     test "writes and syncs", %{tmp_dir: dir} do

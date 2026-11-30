@@ -767,11 +767,7 @@ defmodule Precompiled.Fetch do
     end
   end
 
-  # Not closed: a regular file swapped for a FIFO between the lstat and this
-  # open blocks the open until a writer comes (Erlang has neither
-  # O_NONBLOCK nor O_NOFOLLOW for files). It needs someone who can already
-  # write the user's own cache; a swap to a symlink or another file is
-  # caught by the inode check after the open.
+  # FileUtil.read_regular/3, the bytes only.
   defp read_regular(path, lstat, max) do
     case read_regular_entry(path, lstat, max) do
       {:ok, bytes, _mtime} -> {:ok, bytes}
@@ -779,42 +775,7 @@ defmodule Precompiled.Fetch do
     end
   end
 
-  defp read_regular_entry(path, lstat, max) do
-    case :file.open(String.to_charlist(path), [:read, :raw, :binary]) do
-      {:ok, fd} ->
-        try do
-          read_open(fd, path, lstat, max)
-        after
-          :file.close(fd)
-        end
-
-      {:error, _} ->
-        :absent
-    end
-  end
-
-  defp read_open(fd, path, lstat, max) do
-    with {:ok, info} <- :file.read_file_info(fd, time: :posix),
-         %File.Stat{type: :regular} = stat <- File.Stat.from_record(info),
-         true <- {stat.inode, stat.major_device} == {lstat.inode, lstat.major_device},
-         {:ok, bytes} when byte_size(bytes) <= max <- read_capped(fd, max + 1, []) do
-      {:ok, bytes, stat.mtime}
-    else
-      {:ok, _too_long} -> :absent
-      {:error, _} -> :absent
-      _ -> {:fail, "cache refused (#{path} changed while being read)"}
-    end
-  end
-
-  defp read_capped(fd, left, acc) when left > 0 do
-    case :file.read(fd, left) do
-      {:ok, data} -> read_capped(fd, left - byte_size(data), [acc | data])
-      :eof -> {:ok, IO.iodata_to_binary(acc)}
-      {:error, _} = error -> error
-    end
-  end
-
-  defp read_capped(_fd, _left, acc), do: {:ok, IO.iodata_to_binary(acc)}
+  defp read_regular_entry(path, lstat, max), do: FileUtil.read_regular(path, lstat, max)
 
   # `files` and `manifests` under the home must be plain directories:
   # created when missing, refused when a symlink (by lstat, so a link is

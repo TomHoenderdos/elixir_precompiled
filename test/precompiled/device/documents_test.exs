@@ -120,6 +120,12 @@ defmodule Precompiled.Device.DocumentsTest do
       assert mtime(Path.join(docs, name)) >= System.os_time(:second) - 5
     end
 
+    test "a temp file's name cannot be guessed: 128 random bits, not a pid and a counter" do
+      names = for _ <- 1..50, do: Documents.temp_name()
+      assert Enum.all?(names, &(&1 =~ ~r/\A\.tmp\.[0-9a-f]{32}\z/))
+      assert length(Enum.uniq(names)) == 50
+    end
+
     test "the same document put twice is written once", %{docs: docs} do
       cache = Documents.open(docs, @max, true)
       :ok = Documents.put(cache, sha("doc"), "doc")
