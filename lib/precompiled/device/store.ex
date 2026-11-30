@@ -13,6 +13,9 @@ defmodule Precompiled.Device.Store do
   #   .trust/                  trust state, never counted, never removed
   #   .last-install.json       what the last install found, for
   #                            Precompiled.report/1; kept by sweep and clean
+  #   .documents/<sha256>      the manifests and systems table network
+  #                            installs fetched (Device.Documents), bounded
+  #                            on their own, never counted under max_bytes
   #   .staging/<app>-<vsn>.<os pid>-<unique>/   in-flight installs
   #   <app>-<vsn>/{ebin,priv,.precompiled.json} cache entries
   #
@@ -51,6 +54,7 @@ defmodule Precompiled.Device.Store do
   # one pid; an installed app whose start/2 calls install again waits out
   # the retries and gets {:error, :busy}. No Mix, no Hex.
 
+  alias Precompiled.Device.Documents
   alias Precompiled.Fetch
   alias Precompiled.Match
 
@@ -463,14 +467,16 @@ defmodule Precompiled.Device.Store do
   defp named?(app, atoms), do: Enum.any?(atoms, &(Atom.to_string(&1) == app))
 
   @doc false
-  # Everything under the store but .trust and the marker.
+  # Everything under the store but .trust, the marker and the document
+  # cache, which keeps its own bound: a large manifest never evicts a
+  # build, and the room an install needs never depends on it.
   @spec used_bytes(Path.t()) :: non_neg_integer()
   def used_bytes(dir) do
     dir = root(dir)
 
     dir
     |> ls()
-    |> Enum.reject(&(&1 in [@trust, @marker]))
+    |> Enum.reject(&(&1 in [@trust, @marker, @documents]))
     |> Enum.reduce(0, &(&2 + bytes(Path.join(dir, &1))))
   end
 
@@ -559,12 +565,14 @@ defmodule Precompiled.Device.Store do
     do: named?(app, Map.keys(active)) or in_use?(path, in_use)
 
   @doc false
-  # Removes every entry that is not active or in use, and .staging. .trust
-  # stays.
+  # Removes every entry that is not active or in use, .staging and the
+  # document cache; `bytes` counts all three, `documents` the copies the
+  # cache held. .trust stays.
   @spec clean(Path.t(), map()) :: %{
           removed: [atom()],
           bytes: non_neg_integer(),
-          kept: [atom()]
+          kept: [atom()],
+          documents: non_neg_integer()
         }
   def clean(dir, active) do
     dir = root(dir)
@@ -576,9 +584,16 @@ defmodule Precompiled.Device.Store do
       freed = bytes(staging) + Enum.reduce(gone, 0, &(&1.bytes + &2))
       Enum.each(gone, &discard(dir, &1.path))
       File.rm_rf(staging)
-      %{removed: apps(gone), bytes: freed, kept: apps(kept)}
+      {documents, doc_bytes} = Documents.clean(Path.join(dir, @documents))
+
+      %{
+        removed: apps(gone),
+        bytes: freed + doc_bytes,
+        kept: apps(kept),
+        documents: documents
+      }
     else
-      %{removed: [], bytes: 0, kept: []}
+      %{removed: [], bytes: 0, kept: [], documents: 0}
     end
   end
 
@@ -607,7 +622,8 @@ defmodule Precompiled.Device.Store do
   # crashed replace moved aside, removes what a crashed removal left,
   # staging dirs older than an hour, every entry dir without a readable
   # provenance, and every other top-level name but .trust, .staging, the
-  # marker, lost+found and a fresh ownership probe. A valid entry is never
+  # marker, lost+found, a fresh ownership probe and the document cache
+  # (which Documents.sweep/1 sweeps inside). A valid entry is never
   # touched. Never raises.
   @spec sweep(Path.t()) :: :ok
   def sweep(dir) do
@@ -656,7 +672,9 @@ defmodule Precompiled.Device.Store do
   # lost+found, when the store dir is a filesystem of its own, and the
   # ownership probe of a check_root/1 running outside the lock (list/1,
   # uninstall/2), which removes it itself; one older than an hour is a
-  # crashed check's and goes.
+  # crashed check's and goes. The document cache stays only as a plain
+  # directory: anything else under its name (a link, a file) goes, as
+  # itself.
   defp sweep_entries(dir) do
     in_use = in_use()
     cutoff = System.os_time(:second) - @stale_after
@@ -666,6 +684,7 @@ defmodule Precompiled.Device.Store do
 
       case {name, entry_dir_name?(name), File.lstat(path, time: :posix)} do
         {@probe <> _, _, {:ok, %File.Stat{mtime: m}}} when m >= cutoff -> :ok
+        {@documents, _, {:ok, %File.Stat{type: :directory}}} -> Documents.sweep(path)
         {_, true, {:ok, %File.Stat{type: :directory}}} -> sweep_entry(dir, path, in_use)
         {_, _, {:ok, _}} -> discard(dir, path)
         _ -> :ok

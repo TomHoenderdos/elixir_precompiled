@@ -1253,6 +1253,29 @@ defmodule PrecompiledTest do
     end
   end
 
+  describe "the document cache" do
+    test "clean/1 empties it too, and says how many documents went", %{opts: opts} do
+      :ok = Store.ensure_root(opts[:dir])
+      docs = Store.documents_dir(opts[:dir])
+      File.mkdir_p!(docs)
+
+      for doc <- [:binary.copy("a", 2048), :binary.copy("b", 2048)],
+          do: File.write!(Path.join(docs, Fixture.sha(doc)), doc)
+
+      out =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert {:ok, result} = Precompiled.clean(dir: opts[:dir])
+          assert result == %{removed: [], kept: [], bytes: 4096}
+        end)
+
+      assert out == "precompiled: cache cleaned, 0 removed, 2 documents (4 KB)\n"
+      refute File.exists?(docs)
+
+      out = ExUnit.CaptureIO.capture_io(fn -> Precompiled.clean(dir: opts[:dir]) end)
+      assert out == "precompiled: cache cleaned, 0 removed (0 KB)\n"
+    end
+  end
+
   describe "the activation reasons" do
     test "map to the documented reasons" do
       assert Precompiled.reason({:app_load_failed, :a, :bad}) ==

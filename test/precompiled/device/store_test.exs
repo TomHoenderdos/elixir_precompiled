@@ -401,6 +401,33 @@ defmodule Precompiled.Device.StoreTest do
       assert File.regular?(Path.join(elsewhere, ".precompiled.json"))
     end
 
+    test "the document cache stays, and its own sweep runs", %{tmp_dir: dir} do
+      docs = Store.documents_dir(dir)
+      File.mkdir_p!(docs)
+      copy = Path.join(docs, sha("doc"))
+      File.write!(copy, "doc")
+      File.write!(Path.join(docs, "notes.txt"), "x")
+      :ok = Store.sweep(dir)
+      assert File.ls!(docs) == [sha("doc")]
+      assert File.read!(copy) == "doc"
+    end
+
+    test "a document cache that is not a plain directory goes, not what a link points to",
+         %{tmp_dir: dir} do
+      docs = Store.documents_dir(dir)
+      elsewhere = Path.join(dir, ".trust/elsewhere")
+      File.mkdir_p!(elsewhere)
+      File.write!(Path.join(elsewhere, sha("doc")), "doc")
+      File.ln_s!(elsewhere, docs)
+      :ok = Store.sweep(dir)
+      assert {:error, :enoent} = File.lstat(docs)
+      assert File.regular?(Path.join(elsewhere, sha("doc")))
+
+      File.write!(docs, "a file in its place")
+      :ok = Store.sweep(dir)
+      assert {:error, :enoent} = File.lstat(docs)
+    end
+
     test "does nothing in a directory that is not a store", %{tmp_dir: dir} do
       bare = Path.join(dir, "bare")
       File.mkdir_p!(Path.join(bare, "photos-2024/ebin"))
@@ -523,6 +550,18 @@ defmodule Precompiled.Device.StoreTest do
       assert File.dir?(elsewhere)
     end
 
+    test "the document cache has its own bound: never counted under max_bytes",
+         %{tmp_dir: dir} do
+      put_entry(dir, :recon, "2.5.6", :binary.copy("a", 400), 100)
+      used = Store.used_bytes(dir)
+      docs = Store.documents_dir(dir)
+      File.mkdir_p!(docs)
+      File.write!(Path.join(docs, sha("big")), :binary.copy("d", 10_000))
+      assert Store.used_bytes(dir) == used
+      assert :ok = Store.make_room(dir, 10, used + 20, %{}, [])
+      assert [%{app: :recon}] = Store.list(dir)
+    end
+
     test "a plan that fits evicts nothing", %{tmp_dir: dir} do
       put_entry(dir, :recon, "2.5.6", "a", 100)
       assert :ok = Store.make_room(dir, 10, Store.used_bytes(dir) + 20, %{}, [])
@@ -592,6 +631,16 @@ defmodule Precompiled.Device.StoreTest do
       assert File.regular?(Path.join(dir, ".trust/state"))
       refute File.exists?(Path.join(dir, ".staging"))
       assert [%{app: :recon}] = Store.list(dir)
+    end
+
+    test "clean empties the document cache too, and counts its bytes", %{tmp_dir: dir} do
+      docs = Store.documents_dir(dir)
+      File.mkdir_p!(docs)
+      File.write!(Path.join(docs, sha("aaaa")), "aaaa")
+      File.write!(Path.join(docs, sha("bbbbbb")), "bbbbbb")
+
+      assert %{removed: [], kept: [], bytes: 10, documents: 2} = Store.clean(dir, %{})
+      refute File.exists?(docs)
     end
 
     test "clean does nothing in a directory that is not a store", %{tmp_dir: dir} do

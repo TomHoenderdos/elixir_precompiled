@@ -542,8 +542,9 @@ defmodule Precompiled do
 
   @doc """
   Empties the cache: removes every store entry that is not loaded in this
-  VM. Keeps `.trust` and whatever this VM is running from. Runs under the
-  store's lock. Prints one summary line unless `quiet: true`.
+  VM, and every document the document cache keeps. Keeps `.trust` and
+  whatever this VM is running from. Runs under the store's lock. Prints
+  one summary line unless `quiet: true`. `bytes` counts the documents too.
   """
   @spec clean(keyword()) ::
           {:ok, %{removed: [atom()], bytes: non_neg_integer(), kept: [atom()]}} | {:error, term()}
@@ -573,15 +574,13 @@ defmodule Precompiled do
     active = active(Store.list(dir))
     result = Store.clean(dir, active)
     say(opts, clean_line(result))
-    {:ok, result}
+    {:ok, Map.take(result, [:removed, :bytes, :kept])}
   end
 
-  defp clean_line(%{removed: removed, bytes: bytes, kept: []}),
-    do: "precompiled: cache cleaned, #{length(removed)} removed (#{Output.kb(bytes)})"
-
-  defp clean_line(%{removed: removed, bytes: bytes, kept: kept}) do
-    "precompiled: cache cleaned, #{length(removed)} removed (#{Output.kb(bytes)}), " <>
-      "kept loaded: #{Enum.join(kept, ", ")}"
+  defp clean_line(%{removed: removed, bytes: bytes, kept: kept, documents: documents}) do
+    docs = if documents > 0, do: ", #{documents} documents", else: ""
+    head = "precompiled: cache cleaned, #{length(removed)} removed#{docs} (#{Output.kb(bytes)})"
+    if kept == [], do: head, else: "#{head}, kept loaded: #{Enum.join(kept, ", ")}"
   end
 
   # :source as install/2 takes it: config_only/1 refuses a network one per
