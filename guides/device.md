@@ -155,8 +155,9 @@ def start(_type, _args) do
 end
 ```
 
-That line replaces a block like this one, which defines `Mix` by hand
-and needs a `Mix.env()` switch to keep it out of the host and the tests:
+That line replaces a block like this one, which defines `Mix` by hand.
+Its `Mix.env()` switch keeps it out of the tests, but on a host in dev it
+replaces Elixir's Mix:
 
 ```elixir
 if Mix.env() != :test do
@@ -181,11 +182,12 @@ else
 end
 ```
 
-Where Elixir's Mix is loaded or on the code path, as on the host and in
-tests, `define/0` defines nothing and returns `{:error, :mix_present}`;
-when another `Mix` module is loaded, it leaves that one as it is and
-returns `{:error, :mix_defined}`. Nothing calls it on its own. The `Mix`
-it defines has three functions:
+Where a `Mix` is loaded from, or found on the code path as, a beam file
+(Elixir's Mix on the host and in tests, or one compiled into the
+firmware), `define/0` defines nothing and returns `{:error, :mix_present}`.
+When another `Mix` module defined at run time is loaded, it leaves that one
+as it is and returns `{:error, :mix_defined}`. Nothing calls it on its
+own. The `Mix` it defines has three functions:
 
 - `install/2`, which is `Precompiled.mix_install/2`;
 - `install_project_dir/0`, which returns `nil`. Livebook's runtime calls
@@ -196,9 +198,16 @@ it defines has three functions:
   in this VM returned `:ok`, as Elixir's `Mix.installed?/0` says whether
   `Mix.install/2` ran.
 
-`Mix.install/2` then takes the deps and options `Precompiled.mix_install/2`
-takes: every dep shape and option of Elixir's `Mix.install/2`, each one
-honoured, ignored or refused as below. It returns `:ok`, or raises
+After `define/0`, `Code.ensure_loaded?(Mix)` is true in the whole VM, so
+another library that checks for Mix may change what it does, or call a
+`Mix` function the shim does not have. This library's
+`Precompiled.Host` functions tell the shim from Elixir's Mix:
+`Precompiled.Host.install/2` raises that it needs Mix, and
+`Precompiled.Host.report/1` returns `:no_install`.
+
+The shim's `Mix.install/2` takes the deps and options
+`Precompiled.mix_install/2` takes: every dep shape and option of Elixir's
+`Mix.install/2`, each one honoured, ignored or refused as below. It returns `:ok`, or raises
 `Precompiled.InstallError`, whose message says why in words:
 
 ```
