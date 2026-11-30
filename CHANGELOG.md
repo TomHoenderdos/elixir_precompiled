@@ -32,6 +32,22 @@
   `targets:`, `config_path:` and `lockfile:`. `runtime: false`, `start_applications:`, `elixir:`
   and `verbose:` are honoured; `override:`, `optional:`, `force:`, `consolidate_protocols:` and
   the rest that change no build are ignored. `install/2` itself is unchanged.
+* On a device, a network install keeps the documents it fetches by sha256, each manifest and the
+  batch's systems table, in the store's document cache (`<dir>/.documents`, one file per sha256),
+  and the next call reads them from there instead of downloading them again. These documents were
+  most of what a device downloaded: a session of seven `install/2` calls fetched the 180 KB systems
+  table seven times and manifests of up to 2.35 MB each time, against about 260 KB of files. A copy
+  is used only when its bytes hash to the sha256 the verified batch names, the check a download
+  gets, so it is byte for byte what the source would send; a copy that does not hash, cannot be
+  read or is not a plain file is removed and the document downloaded. The batch and the root are
+  never kept there. The cache is written after the install (also after one that failed), so it
+  never takes room a download needs, and has its own bound, `max_document_bytes` (32 MB, a call
+  option and a `:device` config key; `0` keeps none), apart from `max_bytes`, least recently used
+  first. A dry run only reads it, a `file://` bundle install never uses it, and `clean/1` empties
+  it with the rest (its line names how many documents went). Each network install now ends with
+  one line, `precompiled: downloaded 1.1 MB (documents 912 KB, files 199 KB), reused 0 KB from the
+  cache (documents 0 KB, files 0 KB)`, and a dry run's `Precompiled.Plan` has the same numbers in
+  its new `transfer` field.
 
 ## v0.10.4 - 2026-11-30
 

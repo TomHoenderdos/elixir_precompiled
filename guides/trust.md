@@ -206,6 +206,11 @@ each file by hash and size.
    every `priv` file once more.
 3. The beams are loaded from those verified bytes.
 
+A manifest or systems table that the device keeps in its store (see
+[The cache](device.md#the-cache)) is used only when its bytes hash to the
+sha256 the verified batch names, as a download is; the batch itself is
+never kept there.
+
 Nothing unsigned is ever loaded, nothing is compiled, and no fallback
 skips a check. An online batch must pass the batch checks above, judged
 against the device clock.

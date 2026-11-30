@@ -47,6 +47,7 @@ config :precompiled, :device, enabled: false
 | `source` | the official API | Another source: an `https://` API root, or a `file://` bundle dir. The only place a network source can be set. |
 | `dir` | `/data/precompiled` | Where installs are stored. |
 | `max_bytes` | 64 MB | The size bound of that store. |
+| `max_document_bytes` | 32 MB | The size bound of the store's document cache, apart from `max_bytes` (see [The cache](#the-cache)). `0` keeps no documents. |
 | `cacerts_path` | none | A PEM CA bundle to verify the source with. |
 | `root` | the shipped `root.json` | Another trust anchor. Set here only: a call cannot pass it. |
 | `content` | the batch's | Mirror or CDN origins (`https://`) to fetch files from. Set here only: a call cannot pass it. |
@@ -84,14 +85,21 @@ precompiled: system nerves_system_rpi4 2.2.1, OTP 29, Elixir 1.20.3, aarch64
 precompiled: circuits_gpio 2.3.1   PLAN  nerves_system_rpi4, 198 KB
 precompiled: circuits_gpio 2.3.1   OK    /data/precompiled/circuits_gpio-2.3.1
 precompiled: 1 installed, 198 KB, 2.1 s
+precompiled: downloaded 1.1 MB (documents 912 KB, files 199 KB), reused 0 KB from the cache (documents 0 KB, files 0 KB)
 {:ok, [%Precompiled.Installed{app: :circuits_gpio, ...}]}
 ```
+
+The last line says what the call downloaded and what the store gave it
+instead (see [The cache](#the-cache)). Documents are the root, the batch,
+the manifests and the systems table; files are the `.app` files read
+while planning and the files of the builds installed.
 
 - `install/2` returns `{:ok, [%Precompiled.Installed{}]}` with the apps it
   installed (`[]` when everything was already there), or
   `{:error, reason}`. It never raises on the network or on bad input.
 - `dry_run: true` plans, checks the trust chain and fetches only the
-  manifests and `.app` files, and returns `{:ok, %Precompiled.Plan{}}`.
+  manifests and `.app` files, and returns `{:ok, %Precompiled.Plan{}}`,
+  whose `transfer` field holds the numbers of that last line.
 - `list/1` prints and returns what is in the store, each with its size,
   the batch it was checked against, and whether it is loaded; or
   `{:error, reason}` for a bad option or an unsafe store.
@@ -103,7 +111,8 @@ precompiled: 1 installed, 198 KB, 2.1 s
   not detected, so an uninstall goes ahead while a shell still holds, say,
   a GPIO handle from `Circuits.GPIO.open/2`. Close such handles
   (`Circuits.GPIO.close/1`) first.
-- `clean/1` empties the store, but keeps what is loaded.
+- `clean/1` empties the store and its document cache, but keeps what is
+  loaded.
 
 The options of `install/2`:
 
@@ -117,6 +126,7 @@ The options of `install/2`:
 | `:closure` | `true` | Install absent runtime dependencies. `false` refuses with `{:needs, [{app, vsn}]}` instead. |
 | `:max_closure` | 25 | The most apps one call installs. |
 | `:max_bytes` | 64 MB | The size bound of the store. |
+| `:max_document_bytes` | 32 MB | The size bound of the document cache; `0` keeps none. |
 | `:dry_run` | `false` | Plan only, as above. |
 | `:report` | none | With `dry_run: true`, also write the device facts and the plan as JSON to this path, for `mix precompiled.bundle --device-report`. |
 | `:quiet` | `false` | Print nothing. |
@@ -329,6 +339,23 @@ changed, is downloaded again and never loaded. The store is bounded by
 `max_bytes`, and the least recently used builds that are not loaded are
 evicted to make room, before anything is downloaded, so a stale cache never
 fills `/data` under a new install. `Precompiled.clean/0` empties it.
+
+A network install also keeps the documents it fetches by their sha256,
+each manifest and the batch's systems table, in the store's document
+cache (`/data/precompiled/.documents`), and the next call reads them from
+there instead of downloading them again. On a device they are most of
+what an install downloads: a systems table of 180 KB and a manifest of up
+to a few MB, against a few hundred KB of files. A copy is used only when
+its bytes hash to the sha256 the verified batch names, the same check a
+download gets, so it is byte for byte what the source would send; any
+other copy is removed and the document downloaded again. The batch and
+the root are never kept there: every call asks for the batch (a
+conditional request), so a new batch is seen at once. The document cache has its own bound,
+`max_document_bytes` (32 MB), apart from `max_bytes`, and drops the least
+recently used documents first. It is written after the install, so it
+never takes room that a download needs, and also after an install that
+failed. A dry run reads it but never writes it, a `file://` bundle install
+never uses it, and `Precompiled.clean/0` empties it with the rest.
 
 The store dir is created `0700`, and must not be writable by group or
 others and must be owned by the VM's user. One call at a time changes it.

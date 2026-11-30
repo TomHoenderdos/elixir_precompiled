@@ -42,6 +42,17 @@ defmodule Precompiled do
   least recently used builds that are not loaded. `Precompiled.clean/0`
   empties it.
 
+  A network install also keeps the documents it fetches by sha256 (each
+  manifest and the batch's systems table) in `dir/.documents`, and the
+  next call reads them from there: a copy is used only when its bytes
+  hash to the sha256 the verified batch names, so it is byte for byte
+  what the source would send, and any other copy is removed and the
+  document downloaded. The batch and the root are never kept there.
+  `max_document_bytes` bounds it, apart from `max_bytes`, least recently
+  used first. A dry run only reads it; a `file://` bundle install never
+  uses it. Each network install prints one line with what it downloaded
+  and what the store gave it instead, documents and files apart.
+
   ## Options
 
   | Option | Default | Meaning |
@@ -53,7 +64,8 @@ defmodule Precompiled do
   | `:start` | `true` | Start the installed apps (`:temporary`) after loading them. |
   | `:closure` | `true` | Install absent runtime dependencies. An optional one (in the `.app`'s `optional_applications` or marked optional in the build's `declared`) is installed only when it is in the request, as in `install([:axon, :kino])`; otherwise the build installs without it and a line names it, and a build locked without it is preferred. `false` refuses with `{:needs, [...]}` instead. |
   | `:max_closure`, `:max_bytes` | 25, 64 MB | Bounds on the apps of one call and on the store's size. |
-  | `:dry_run` | `false` | Select and plan, verify the trust chain, fetch the manifests and `.app` files only. Returns the plan. It writes no entry, staging dir or eviction: only the trust state in `DIR/.trust`, and the store dir and its marker when they do not exist yet. |
+  | `:max_document_bytes` | 32 MB | Bound on the store's document cache (see Cache), counted apart from `:max_bytes`; `0` keeps no documents. |
+  | `:dry_run` | `false` | Select and plan, verify the trust chain, fetch the manifests and `.app` files only. Returns the plan, whose `transfer` says what it fetched and reused. It writes no entry, staging dir, document or eviction: only the trust state in `DIR/.trust`, and the store dir and its marker when they do not exist yet. |
   | `:report` | none | With `dry_run: true`, write the device facts and the plan as JSON to this path (for `mix precompiled.bundle --device-report`). |
   | `:quiet` | `false` | Print nothing. |
   | `:lock_retries` | 60 | For tests: how often to retry a store another call holds. |
@@ -82,8 +94,8 @@ defmodule Precompiled do
   Both are read from the firmware's config only: a call can neither pass,
   widen nor clear them. The same config may set the defaults of `source`,
   `content`, `root`, `cacerts_path`, `deadline_seconds`, `dir`,
-  `max_bytes`, `max_closure`, `start`, `closure` and `quiet`; any other key
-  there is ignored.
+  `max_bytes`, `max_document_bytes`, `max_closure`, `start`, `closure` and
+  `quiet`; any other key there is ignored.
 
   An online call does not wait for NTP: it goes ahead with the clock as it
   is, and the batch's own time checks (expiry, a future issue time, a
