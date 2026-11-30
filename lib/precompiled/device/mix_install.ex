@@ -212,4 +212,54 @@ defmodule Precompiled.Device.MixInstall do
         {:error, {:bad_option, :elixir}}
     end
   end
+
+  ## What the device has
+
+  @type skipped :: {dep(), String.t(), :installed | :firmware}
+
+  @doc false
+  # The deps the device has, each skipped when its version meets the
+  # requirement (any version when none is given), and the rest, to
+  # install. An app this library loaded in this VM (`active`) is looked at
+  # before the firmware's apps (Device.Env's `present`, which lists it too).
+  # A version that misses is an error: nothing present is ever replaced.
+  # "Meets" is Version.match?/2, as Mix checks a dep it already has; a
+  # version Version cannot read meets no requirement.
+  @spec present([dep()], %{atom() => String.t()}, %{atom() => map()}) ::
+          {:ok, [dep()], [skipped()]} | {:error, term()}
+  def present(deps, active, present) do
+    Enum.reduce_while(deps, {:ok, [], []}, fn dep, {:ok, absent, skipped} ->
+      case have(dep.app, active, present) do
+        nil ->
+          {:cont, {:ok, absent ++ [dep], skipped}}
+
+        {vsn, where} ->
+          if meets?(vsn, dep.req),
+            do: {:cont, {:ok, absent, skipped ++ [{dep, vsn, where}]}},
+            else: {:halt, {:error, {version_reason(where), dep.app, vsn, dep.req}}}
+      end
+    end)
+  end
+
+  defp have(app, active, present) do
+    case {active, present} do
+      {%{^app => vsn}, _} -> {vsn, :installed}
+      {_, %{^app => %{vsn: vsn}}} -> {vsn, :firmware}
+      _ -> nil
+    end
+  end
+
+  defp version_reason(:installed), do: :installed_version
+  defp version_reason(:firmware), do: :firmware_version
+
+  defp meets?(_vsn, nil), do: true
+
+  defp meets?(vsn, req) do
+    with {:ok, version} <- Version.parse(vsn),
+         {:ok, requirement} <- Version.parse_requirement(req) do
+      Version.match?(version, requirement)
+    else
+      _ -> false
+    end
+  end
 end

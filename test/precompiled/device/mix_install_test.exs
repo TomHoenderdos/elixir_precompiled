@@ -199,4 +199,51 @@ defmodule Precompiled.Device.MixInstallTest do
       assert MixInstall.options(%{}, "1.20.3") == {:error, {:bad_option, %{}}}
     end
   end
+
+  describe "present/3" do
+    defp dep(app, req \\ nil), do: %{app: app, req: req, start?: true}
+
+    # Device.Env's present apps: the loaded ones and those the release ships.
+    @firmware %{
+      jason: %{vsn: "1.4.4", loaded?: true},
+      recon: %{vsn: "2.5.6", loaded?: false},
+      odd: %{vsn: "2.1", loaded?: true},
+      kino: %{vsn: "0.14.2", loaded?: true}
+    }
+
+    test "a firmware app that meets the requirement, or has none, is skipped" do
+      deps = [dep(:jason, "~> 1.4"), dep(:recon), dep(:odd), dep(:demo, "~> 1.0")]
+
+      assert MixInstall.present(deps, %{}, @firmware) ==
+               {:ok, [dep(:demo, "~> 1.0")],
+                [
+                  {dep(:jason, "~> 1.4"), "1.4.4", :firmware},
+                  {dep(:recon), "2.5.6", :firmware},
+                  {dep(:odd), "2.1", :firmware}
+                ]}
+    end
+
+    test "a firmware app that misses the requirement is refused, naming both" do
+      assert MixInstall.present([dep(:demo), dep(:jason, "~> 1.5")], %{}, @firmware) ==
+               {:error, {:firmware_version, :jason, "1.4.4", "~> 1.5"}}
+
+      assert MixInstall.present([dep(:jason, "1.4.3")], %{}, @firmware) ==
+               {:error, {:firmware_version, :jason, "1.4.4", "1.4.3"}}
+
+      # A version Version cannot read meets no requirement.
+      assert MixInstall.present([dep(:odd, "~> 2.0")], %{}, @firmware) ==
+               {:error, {:firmware_version, :odd, "2.1", "~> 2.0"}}
+    end
+
+    test "an app this library installed earlier is skipped or refused, before the firmware" do
+      # Loaded from the store, it is in the firmware's present apps too.
+      active = %{kino: "0.14.2"}
+
+      assert MixInstall.present([dep(:kino, "~> 0.14")], active, @firmware) ==
+               {:ok, [], [{dep(:kino, "~> 0.14"), "0.14.2", :installed}]}
+
+      assert MixInstall.present([dep(:kino, "~> 0.15")], active, @firmware) ==
+               {:error, {:installed_version, :kino, "0.14.2", "~> 0.15"}}
+    end
+  end
 end
