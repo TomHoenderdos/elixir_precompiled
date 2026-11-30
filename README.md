@@ -79,9 +79,27 @@ config that `Mix.install/2` will compile with.
 On a running Nerves device, from an IEx shell:
 
 ```elixir
-Precompiled.install(:recon)
+Precompiled.install(:circuits_gpio)
 Precompiled.report()
 ```
+
+```
+precompiled: system nerves_system_rpi4 2.2.1, OTP 29, Elixir 1.20.3, aarch64
+precompiled: circuits_gpio 2.3.1   PLAN  nerves_system_rpi4, 198 KB
+precompiled: circuits_gpio 2.3.1   OK    /data/precompiled/circuits_gpio-2.3.1
+precompiled: 1 installed, 198 KB, 2.1 s
+precompiled: downloaded 1.1 MB (documents 912 KB, files 199 KB), reused 0 KB from the cache (documents 0 KB, files 0 KB)
+```
+
+The device checks everything itself, with no Mix and no project: the
+signed batch, the exact system and release it runs, and what a build's
+compile read, such as `Mix.target()` and `CROSSCOMPILE`, against its own
+firmware. It keeps each manifest (the signed list of a package's builds
+and their files) and the systems table by SHA-256, so a later install
+downloads only what changed, and a build already in the store installs
+with no network while the cached batch is still valid. The last line says
+what was downloaded and what came from the cache (see
+[The cache](https://hexdocs.pm/precompiled/device.html#the-cache)).
 
 In Nerves Livebook, `Mix.install/2` can be `Precompiled.mix_install/2`,
 which takes the same deps and options, skips what the firmware has and
@@ -154,6 +172,14 @@ Elixir 1.17 or later on OTP 27 or later; the Igniter installer needs
 Elixir 1.18. Builds serve only the toolchains the portal builds with
 (today Elixir 1.19.3 and 1.20.3 on OTP 28 and 29); see
 [Supported versions](https://hexdocs.pm/precompiled/setup.html#supported-versions).
+
+Nerves systems with builds today: `nerves_system_bbb`,
+`nerves_system_mangopi_mq_pro`, `nerves_system_qemu_aarch64`,
+`nerves_system_rpi`, `nerves_system_rpi0`, `nerves_system_rpi0_2`,
+`nerves_system_rpi2`, `nerves_system_rpi3`, `nerves_system_rpi3a`,
+`nerves_system_rpi4`, `nerves_system_rpi5`, `nerves_system_trellis` and
+`nerves_system_x86_64`. A dependency with no build for your system says so
+and names the systems that have one.
 
 ## Names
 
