@@ -211,6 +211,17 @@ A manifest or systems table that the device keeps in its store (see
 sha256 the verified batch names, as a download is; the batch itself is
 never kept there.
 
+The trust state (`.trust` in the store: the cached batch, its ETag and
+the sequence floor) is on the device's writable partition, as on a host
+it is in the user's cache. Someone who can write that partition can put
+back an older batch this device saw, with its ETag and a lower floor:
+the source then answers 304, and the device takes that batch, online or
+offline, kept documents or not, while it passes the batch checks above.
+The 24 hour staleness rule bounds that window: a batch issued more than
+24 hours ago is refused however it arrives. This is not new with the
+document cache, which holds only documents a verified batch names by
+sha256.
+
 Nothing unsigned is ever loaded, nothing is compiled, and no fallback
 skips a check. An online batch must pass the batch checks above, judged
 against the device clock.

@@ -92,7 +92,11 @@ precompiled: downloaded 1.1 MB (documents 912 KB, files 199 KB), reused 0 KB fro
 The last line says what the call downloaded and what the store gave it
 instead (see [The cache](#the-cache)). Documents are the root, the batch,
 the manifests and the systems table; files are the `.app` files read
-while planning and the files of the builds installed.
+while planning and the files of the builds installed. A build's `.app` is
+read twice, once while planning and once with the build, so a first call
+downloads it twice, and a later call that finds the build in the store
+counts it as reused twice: the reused bytes are what the call would have
+downloaded without the store.
 
 - `install/2` returns `{:ok, [%Precompiled.Installed{}]}` with the apps it
   installed (`[]` when everything was already there), or

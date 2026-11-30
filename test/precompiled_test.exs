@@ -1860,6 +1860,9 @@ defmodule PrecompiledTest do
 
       assert recorded_transfer(opts) == again
       assert last_line(out) == Precompiled.Device.Output.transfer(again)
+      # Reused is what the first call fetched, but the root and the batch.
+      assert again.files.reused == first.files.fetched
+      assert again.documents.reused == first.documents.fetched - metadata
     end
 
     test "a call that finds no build still says what it downloaded", %{
