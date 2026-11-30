@@ -891,6 +891,38 @@ defmodule Precompiled.Device.RulesTest do
       assert {:ok, _} = Rules.check(own, "recon", rpi3())
     end
 
+    # 0.10.4: an os_type item that names the family alone, unix, holds on a
+    # device; one that names the machine still misses.
+    test "the served circuits_uart rpi3 build: a family-only unix item takes, unix:linux misses" do
+      named = served(:circuits_uart_rpi3)
+
+      family_only =
+        put_in(named, ["build", "compile_inputs"], [%{"kind" => "os_type", "family" => "unix"}])
+
+      assert {:ok, _} = Rules.check(family_only, "circuits_uart", rpi3())
+
+      assert {:miss, "built on unix:linux; a device cannot check its firmware's build machine", 9} =
+               Rules.check(named, "circuits_uart", rpi3())
+
+      win32 =
+        put_in(named, ["build", "compile_inputs"], [%{"kind" => "os_type", "family" => "win32"}])
+
+      assert {:miss, "built on win32; a device cannot check its firmware's build machine", 9} =
+               Rules.check(win32, "circuits_uart", rpi3())
+    end
+
+    # A release that is no Nerves firmware (os-release names no Nerves
+    # system) may have been built on native Windows.
+    test "a family-only unix item misses on a device with no Nerves system" do
+      unix = [%{"kind" => "os_type", "family" => "unix"}]
+      pure = put_in(build(), ["build", "compile_inputs"], unix)
+
+      assert {:miss, "built on unix; a device cannot check its firmware's build machine", 9} =
+               Rules.check(pure, "recon", rpi3(system: nil))
+
+      assert {:ok, _} = Rules.check(pure, "recon", rpi3())
+    end
+
     test "select/4 picks the served build from builds_with_inputs for an rpi3 firmware" do
       manifest = %{
         "format" => 2,

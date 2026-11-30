@@ -602,7 +602,7 @@ time is accepted; one built with it set misses, and the line names the
 variable: `built with CI set at compile time; a device cannot check its
 firmware's build environment`.
 
-Two inputs of a Nerves system build are the exception (0.10.4):
+Three inputs are the exception (0.10.4):
 
 - `CROSSCOMPILE`, which Nerves sets to `<NERVES_TOOLCHAIN>/bin/<tuple>`,
   the tuple named by the toolchain your system release pins. A build for
@@ -620,6 +620,15 @@ Two inputs of a Nerves system build are the exception (0.10.4):
   firmware's target is my_rpi3`. Without such a `nerves_runtime` it misses
   with `... a device cannot check its firmware's`, and a device report
   says `the firmware's target is unknown`.
+- An `:os.type()` read that could reach only the OS family: the build
+  names `unix` and no machine. On a device whose os-release names a Nerves
+  system it is accepted: every Nerves firmware is compiled where
+  `:os.type()` is unix, as official Nerves toolchains exist for Linux and
+  macOS hosts only and a Windows build runs in WSL2, which reads
+  `unix:linux`. A build that names the machine (`unix:linux`) still misses
+  with `built on unix:linux; a device cannot check its firmware's build
+  machine`, as does one of the `win32` family, and one on a device with no
+  Nerves system.
 
 These stand for the firmware the device runs, built the way Nerves builds
 it. Not checked:
@@ -632,7 +641,9 @@ it. Not checked:
   two target names: Mix does not compile a dependency again when only
   `MIX_TARGET` changes, so its `nerves_runtime` can still hold the first
   name. The default build path, `_build/<target>_<env>`, has one per
-  target.
+  target;
+- a firmware built where `:os.type()` is not unix: a native Windows VM
+  with a toolchain that is not an official Nerves one.
 
 A device has no compile order either. A build whose dependency read an
 unset config key of an app outside its tree matches only when that app's

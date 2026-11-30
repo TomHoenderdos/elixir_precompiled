@@ -408,9 +408,11 @@ defmodule Precompiled.DeviceFixture do
   `builds_with_inputs` entry of `circuits_gpio` 2.3.1 or `circuits_i2c`
   2.1.1 for `nerves_system_rpi3` 2.2.4. Both carry a `set_by: "nerves"`
   `CROSSCOMPILE` item and a `mix_target` item; circuits_i2c's also a
-  `set_by: "build"` item with recorded inputs.
+  `set_by: "build"` item with recorded inputs. `:circuits_uart_rpi3` is
+  circuits_uart 1.7.0's entry for the same system and release, whose one
+  item is `os_type` `unix:linux`.
   """
-  @spec served(:circuits_gpio_rpi3 | :circuits_i2c_rpi3) :: map()
+  @spec served(:circuits_gpio_rpi3 | :circuits_i2c_rpi3 | :circuits_uart_rpi3) :: map()
   def served(:circuits_gpio_rpi3) do
     %{
       "build" => %{
@@ -660,6 +662,117 @@ defmodule Precompiled.DeviceFixture do
           "path" => "priv/i2c_nif.so",
           "sha256" => "e7bef60cc9f13d3c62e55dc482a9a261e47fe70e33be35cef09c03cd2d14f5e1",
           "size" => 14508
+        }
+      ],
+      "target" => "nerves_system_rpi3"
+    }
+  end
+
+  def served(:circuits_uart_rpi3) do
+    %{
+      "build" => %{
+        "compile_env" => [],
+        "compile_inputs" => [%{"family" => "unix", "kind" => "os_type", "name" => "linux"}],
+        "declared" => [
+          %{
+            "app" => "elixir_make",
+            "name" => "elixir_make",
+            "optional" => false,
+            "requirement" => "~> 0.6"
+          }
+        ],
+        "dep_env" => "prod",
+        "deps" => %{
+          "elixir_make" => %{
+            "checksum" => "ce1eaa234bc87f0279718e793fd6f8ad35b4e8ee8d412329e3879eee8d40adba",
+            "version" => "0.10.1"
+          }
+        },
+        "elf" => %{
+          "needs" => %{
+            "ld-linux-armhf.so.3" => ["GLIBC_2.4"],
+            "libc.so.6" => ["GLIBC_2.17", "GLIBC_2.34", "GLIBC_2.38", "GLIBC_2.4", "GLIBC_2.42"],
+            "libgcc_s.so.1" => ["GCC_3.5"]
+          }
+        },
+        "elixir" => "1.20.3",
+        "image_digest" =>
+          "sha256:448e2ef2499670c43fe7620dc969559a1b362855fd293efcd4d3ac2b8ab04b3f",
+        "mix_target" => "rpi3",
+        "native" => true,
+        "otp" => "29",
+        "otp_full" => "29.1.3",
+        "package_checksum" => "a3a4b82bfe4df9b6c7d1626ece9b630a3d8ab3efde589bd1039e364c958e8b2a",
+        "portable" => true,
+        "run_id" => "circuits_uart-1.7.0-1795991062916",
+        "system_version" => "2.2.4",
+        "toolchain" => %{
+          "package" => "nerves_toolchain_armv7_nerves_linux_gnueabihf",
+          "version" => "15.3.1"
+        }
+      },
+      "ebin" => [
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.UART.Enumerator.beam",
+          "sha256" => "6be76dd84cd7698cf127ae1cb3eca0bebf691f18b4bff9a8398c9934246db1aa",
+          "size" => 2460
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.UART.Framing.FourByte.beam",
+          "sha256" => "ab49e22366dd8a82b4a1215c198d188d2d3eb4ff4db6df51caeb9c00986960b5",
+          "size" => 3964
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.UART.Framing.Line.State.beam",
+          "sha256" => "326606561fc34bd9727ba6e876c47e19bec34650b23469ec9c97311d18a6fc37",
+          "size" => 2884
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.UART.Framing.Line.beam",
+          "sha256" => "dd8494d85bbe1ee8cf61febab0876f8fc4775044450a11c9bfc6cb35e8b4fd0b",
+          "size" => 8932
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.UART.Framing.None.beam",
+          "sha256" => "7dc5d0e728c5e467999cf95d1f9eee77204837fd23c05c4c828307ecbb20fc02",
+          "size" => 3036
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.UART.Framing.beam",
+          "sha256" => "a6b6ad07c1db1690378723b5e77a5237109fdea1b041ee22f2e7231a3c56b506",
+          "size" => 2944
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.UART.State.beam",
+          "sha256" => "c64a022aae09865d4c8673a080da9f975fb26da551e92363511ea4dd78115927",
+          "size" => 3748
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/Elixir.Circuits.UART.beam",
+          "sha256" => "9d0a6e77270d4cb04a42295514540304ed94724684cef562cd034f8730ad0a74",
+          "size" => 47036
+        },
+        %{
+          "mode" => 33188,
+          "path" => "ebin/circuits_uart.app",
+          "sha256" => "5ef42e5c3991b84872b384250c94d4115cbcc2fb4613665d2b2283e58180fbb6",
+          "size" => 474
+        }
+      ],
+      "priv" => [
+        %{
+          "mode" => 33261,
+          "path" => "priv/circuits_uart",
+          "sha256" => "7cf09ee439852f406edf546c6cce3d17eb7a661bd1e8fc751ff956e976a6952f",
+          "size" => 113_980
         }
       ],
       "target" => "nerves_system_rpi3"

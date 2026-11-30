@@ -22,11 +22,12 @@ defmodule Precompiled.Device.Rules do
   # build's compile_inputs: an environment variable recorded unset is
   # accepted, one recorded set is a miss naming it (no build environment of
   # the firmware is here to compare), as is reading the whole environment or
-  # unrecorded config. Two items of a firmware build hold (0.10.4): Nerves's
-  # CROSSCOMPILE, in its canonical shape, for a build of the device's own
-  # system at exactly its release, and a Mix.target() read equal to the
-  # target the firmware was built for (Env reads it from the firmware's own
-  # nerves_runtime). A config_order item is decided only when the app's
+  # unrecorded config. Three items hold (0.10.4): Nerves's CROSSCOMPILE, in
+  # its canonical shape, for a build of the device's own system at exactly
+  # its release; a Mix.target() read equal to the target the firmware was
+  # built for (Env reads it from the firmware's own nerves_runtime); and,
+  # on a device that runs a Nerves system, an os_type item of the unix
+  # family alone. A config_order item is decided only when the app's
   # .app gives the key no default, so that no compile order changes what its
   # reader saw, only the config does; it is then a compile_env item with the
   # value its reader saw, and any other config_order item is a miss.
@@ -416,11 +417,12 @@ defmodule Precompiled.Device.Rules do
   end
 
   # What the device knows of its firmware's compile, for the build's
-  # compile_inputs (CompileInputs.device/3): whether the build is for the
-  # device's own system at exactly its release, and the target the
-  # firmware was built for (Env).
+  # compile_inputs (CompileInputs.device/3): whether it runs a Nerves system
+  # (os-release names one), whether the build is for that system at exactly
+  # its release, and the target the firmware was built for (Env).
   defp firmware(build, b, ctx) do
     %{
+      nerves: match?({name, vsn} when is_binary(name) and is_binary(vsn), ctx.env.system),
       exact_release: exact_release?(build["target"], b["system_version"], ctx.env.system),
       mix_target: Map.get(ctx.env, :mix_target)
     }

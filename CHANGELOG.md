@@ -14,6 +14,12 @@
   my_rpi3`, and a device report says what the device knows of its firmware's target rather than
   `project targets ...`. The device client runs from the firmware, so rebuild the firmware with this
   release first. The host decides as before, and older clients keep missing on a device.
+* On a device that runs a Nerves system, a build whose compile read `:os.type()` only for its
+  family, recorded as `os_type` `unix` with no machine name, now installs: every Nerves firmware
+  is compiled where `:os.type()` is unix (official Nerves toolchains exist for Linux and macOS
+  hosts only, and a Windows build runs in WSL2). A build that names the machine (`unix:linux`), one
+  of the `win32` family, or a device with no Nerves system still misses. The host decides as
+  before.
 
 ## v0.10.3 - 2026-11-29
 

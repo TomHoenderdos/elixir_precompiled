@@ -522,27 +522,59 @@ defmodule Precompiled.CompileInputsTest do
             %{"kind" => "os_type", "family" => "unix", "name" => nil},
             %{"kind" => "os_type"},
             %{"kind" => "os_type", "value" => "unix:linux"},
-            Map.put(os_type("unix", "linux"), "extra", 1)
+            Map.put(os_type("unix", "linux"), "extra", 1),
+            Map.put(os_type("unix"), "extra", 1),
+            Map.delete(os_type("unix"), "kind")
           ] do
         assert {:miss, %{code: :malformed_entry}} =
                  CompileInputs.host([bad], &no_env/1, os_here({:unix, :linux})),
                inspect(bad)
 
         assert {:miss, %{code: :malformed_entry}} = CompileInputs.device([bad]), inspect(bad)
+
+        assert {:miss, %{code: :malformed_entry}} =
+                 CompileInputs.device([bad], fn _ -> false end, %{nerves: true}),
+               inspect(bad)
       end
     end
 
+    # 0.10.4: every Nerves firmware is compiled on a unix-family machine
+    # (official toolchains exist for linux and darwin hosts only; Windows
+    # builds run in WSL2, which reads unix:linux).
+    test "a device running a Nerves system takes a family-only unix item" do
+      assert :ok = CompileInputs.device([os_type("unix")], fn _ -> false end, %{nerves: true})
+
+      assert :ok =
+               CompileInputs.device([os_type("unix")], fn _ -> false end, %{
+                 nerves: true,
+                 exact_release: false,
+                 mix_target: "rpi3"
+               })
+    end
+
+    # Any other release may have been built on native Windows.
+    test "a device not known to run a Nerves system misses on a family-only unix item" do
+      for firmware <- [%{}, %{nerves: false}, %{nerves: nil}, %{exact_release: true}] do
+        assert {:miss, %{code: :os_type_differs, args: ["unix"]}} =
+                 CompileInputs.device([os_type("unix")], fn _ -> false end, firmware),
+               inspect(firmware)
+      end
+
+      assert {:miss, %{code: :os_type_differs}} = CompileInputs.device([os_type("unix")])
+    end
+
     # The firmware was compiled on some machine the device cannot name.
-    test "a device misses on an os_type item whatever its value" do
+    test "a device misses on an os_type item with a name, or of the win32 family" do
       for {item, shown} <- [
             {os_type("unix", "linux"), "unix:linux"},
-            {os_type("unix"), "unix"},
-            {os_type("win32", "nt"), "win32:nt"}
+            {os_type("unix", "darwin"), "unix:darwin"},
+            {os_type("win32", "nt"), "win32:nt"},
+            {os_type("win32"), "win32"}
           ] do
         assert {:miss, %{code: :os_type_differs, args: [^shown], text: text}} =
-                 CompileInputs.device([item])
+                 CompileInputs.device([item], fn _ -> false end, %{nerves: true})
 
-        assert text =~ "a device cannot check its firmware's build machine"
+        assert text == "built on #{shown}; a device cannot check its firmware's build machine"
       end
     end
 

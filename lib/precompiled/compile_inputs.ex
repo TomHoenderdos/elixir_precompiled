@@ -16,13 +16,15 @@ defmodule Precompiled.CompileInputs do
   # layouts), checked against this machine's System.endianness/0. An os_type
   # item is the :os.type/0 the build's compile read (kino's asset hook),
   # checked against this machine's: both elements, or the family alone when
-  # the item carries no name. A
-  # set_by "nerves" env item is a firmware build's read of a variable that
-  # holds where the Nerves toolchain or system lives (CROSSCOMPILE): its
-  # value cut at those two paths (split/2), compared with this project's
-  # value cut at its own; only the name reaches a reason. A mix_target item
-  # is the target a firmware build's compile read through Mix.target/0. On
-  # a device (0.10.4) the two hold only by what it knows of its firmware's
+  # the item carries no name; on a device that runs a Nerves system
+  # (0.10.4) a family-only unix item holds, as every Nerves firmware build
+  # machine is unix. A set_by "nerves"
+  # env item is a firmware build's read of a variable that holds where the
+  # Nerves toolchain or system lives (CROSSCOMPILE): its value cut at those
+  # two paths (split/2), compared with this project's value cut at its own;
+  # only the name reaches a reason. A mix_target item is the target a
+  # firmware build's compile read through Mix.target/0. On a device
+  # (0.10.4) the two hold only by what it knows of its firmware's
   # compile (firmware/0): CROSSCOMPILE in its canonical shape for a build of
   # the device's own system at exactly its release, a mix_target equal to
   # the target the firmware was built for. A config_all item is the
@@ -69,9 +71,11 @@ defmodule Precompiled.CompileInputs do
         }
 
   # What a device knows of its firmware's compile (Device.Rules): whether
-  # the build is for the device's own system at exactly its release, and the
-  # target the firmware was built for. Nothing known is a miss.
+  # it runs a Nerves system (os-release names one), whether the build is
+  # for that system at exactly its release, and the target the firmware
+  # was built for. Nothing known is a miss.
   @type firmware :: %{
+          optional(:nerves) => boolean(),
           optional(:exact_release) => boolean(),
           optional(:mix_target) => String.t() | nil
         }
@@ -482,9 +486,20 @@ defmodule Precompiled.CompileInputs do
   end
 
   # The device cannot know the OS of the machine its firmware was compiled
-  # on: as with endian, a miss.
-  defp device_item(%{"kind" => "os_type"} = item, _decidable?, _firmware) do
+  # on: as with endian, a miss. Its family it does know (0.10.4): every
+  # Nerves firmware is compiled where :os.type/0 is unix (official Nerves
+  # toolchains exist for linux and darwin hosts only, and a Windows build
+  # runs in WSL2, which reads unix:linux), so on a device that runs a
+  # Nerves system an item that names the unix family alone holds. Another
+  # release may have been built on native Windows. One with a name, or of
+  # the win32 family, misses.
+  defp device_item(%{"kind" => "os_type"} = item, _decidable?, firmware) do
+    nerves? = Map.get(firmware, :nerves) === true
+
     case os_type_item(item) do
+      {:ok, ["unix"]} when nerves? ->
+        :ok
+
       {:ok, built} ->
         shown = Enum.join(built, ":")
         text = "built on #{shown}; a device cannot check its firmware's build machine"
