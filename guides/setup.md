@@ -139,7 +139,8 @@ root of trust.
 
 A runtime on a Nerves device has no Mix: there, as in Nerves Livebook,
 `Precompiled.mix_install/2` serves `Mix.install/2` from the signed builds
-alone (see [On a device](device.md#mix-install-in-nerves-livebook)).
+alone, through the `Mix` that `Precompiled.MixShim.define/0` defines (see
+[On a device](device.md#mix-install-in-nerves-livebook)).
 
 ## Supported versions
 

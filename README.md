@@ -103,7 +103,8 @@ what was downloaded and what came from the cache (see
 
 In Nerves Livebook, `Mix.install/2` can be `Precompiled.mix_install/2`,
 which takes the same deps and options, skips what the firmware has and
-raises a readable `Precompiled.InstallError` (see
+raises a readable `Precompiled.InstallError`. One call at boot,
+`Precompiled.MixShim.define()`, defines that `Mix` (see
 [Mix.install in Nerves Livebook](https://hexdocs.pm/precompiled/device.html#mix-install-in-nerves-livebook)).
 
 `Precompiled.report()` shows the last install's HIT/MISS/FAIL lines and,

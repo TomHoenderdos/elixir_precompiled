@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+* `Precompiled.MixShim.define/0` defines the `Mix` module a runtime with no Mix, such as Nerves
+  Livebook's, needs for a notebook's `Mix.install/2`, in place of one the firmware defines itself
+  with `Code.eval_string/1`. Its `install/2` is `Precompiled.mix_install/2`, so it takes the deps
+  and options that function takes; `install_project_dir/0` returns `nil`, which Livebook's runtime
+  calls after each evaluation while a `Mix` module is loaded and for which it keeps nothing; and
+  `installed?/0` says whether a `Precompiled.mix_install/2` call in this VM returned `:ok`. It
+  returns `:ok`, also when called again. Where Elixir's Mix is loaded or on the code path, as on a
+  host and in tests, it defines nothing and returns `{:error, :mix_present}`, so it needs no
+  `Mix.env()` switch around it; another `Mix` module already loaded is left as it is
+  (`{:error, :mix_defined}`). Nothing calls it on its own.
+
 ## v0.10.5 - 2026-11-30
 
 * `Precompiled.mix_install/2`: `Mix.install/2` for a running device with no Mix, such as Nerves

@@ -144,16 +144,62 @@ calls, and ignore them.
 ## Mix.install in Nerves Livebook
 
 A runtime with no Mix, such as Nerves Livebook's, can serve a notebook's
-`Mix.install/2` with `Precompiled.mix_install/2`:
+`Mix.install/2` with `Precompiled.mix_install/2`. One call at boot, in the
+firmware's `Application.start/2`, defines that `Mix`:
 
 ```elixir
-defmodule Mix do
-  def install(deps, opts \\ []), do: Precompiled.mix_install(deps, opts)
+def start(_type, _args) do
+  ...
+  _ = Precompiled.MixShim.define()
+  ...
 end
 ```
 
-It takes the deps and options `Mix.install/2` takes and returns `:ok`, or
-raises `Precompiled.InstallError`, whose message says why in words:
+That line replaces a block like this one, which defines `Mix` by hand
+and needs a `Mix.env()` switch to keep it out of the host and the tests:
+
+```elixir
+if Mix.env() != :test do
+  defp add_mix_install() do
+    _ =
+      Code.eval_string("""
+      defmodule Mix do
+        def install(deps, opts \\\\ []) when is_list(deps) and is_list(opts) do
+          Precompiled.mix_install(deps, opts)
+        end
+
+        def install_project_dir() do
+          ...
+        end
+      end
+      """)
+
+    :ok
+  end
+else
+  defp add_mix_install(), do: :ok
+end
+```
+
+Where Elixir's Mix is loaded or on the code path, as on the host and in
+tests, `define/0` defines nothing and returns `{:error, :mix_present}`;
+when another `Mix` module is loaded, it leaves that one as it is and
+returns `{:error, :mix_defined}`. Nothing calls it on its own. The `Mix`
+it defines has three functions:
+
+- `install/2`, which is `Precompiled.mix_install/2`;
+- `install_project_dir/0`, which returns `nil`. Livebook's runtime calls
+  it after each evaluation while a `Mix` module is loaded, and keeps
+  nothing for `nil`: only Elixir's Mix reads that directory, in a later
+  runtime;
+- `installed?/0`, which says whether a `Precompiled.mix_install/2` call
+  in this VM returned `:ok`, as Elixir's `Mix.installed?/0` says whether
+  `Mix.install/2` ran.
+
+`Mix.install/2` then takes the deps and options `Precompiled.mix_install/2`
+takes: every dep shape and option of Elixir's `Mix.install/2`, each one
+honoured, ignored or refused as below. It returns `:ok`, or raises
+`Precompiled.InstallError`, whose message says why in words:
 
 ```
 ** (Precompiled.InstallError) the firmware has kino 0.14.2, which does not match "~> 0.15"; a device never replaces an app its firmware has: change the requirement (to "~> 0.14.2") or update the firmware
