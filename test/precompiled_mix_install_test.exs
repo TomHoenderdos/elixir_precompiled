@@ -296,6 +296,7 @@ defmodule PrecompiledMixInstallTest do
     :root,
     :lib_roots,
     :before_put,
+    :stage,
     :no_such_option
   ]
 
