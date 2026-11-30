@@ -127,6 +127,63 @@ options of `install/2` and `uninstall/2`, so one options list serves all
 calls, and ignore them.
 [`Precompiled`](https://hexdocs.pm/precompiled/Precompiled.html#module-return-values)'s module documentation lists every error reason.
 
+## Mix.install in Nerves Livebook
+
+A runtime with no Mix, such as Nerves Livebook's, can serve a notebook's
+`Mix.install/2` with `Precompiled.mix_install/2`:
+
+```elixir
+defmodule Mix do
+  def install(deps, opts \\ []), do: Precompiled.mix_install(deps, opts)
+end
+```
+
+It takes the deps and options `Mix.install/2` takes and returns `:ok`, or
+raises `Precompiled.InstallError`, whose message says why in words:
+
+```
+** (Precompiled.InstallError) the firmware has kino 0.14.2, which does not match "~> 0.15"; a device never replaces an app its firmware has: change the requirement (to "~> 0.14.2") or update the firmware
+```
+
+- **What the device has is skipped.** A dep the firmware has, or one this
+  library installed earlier in this VM, is skipped when its version meets
+  the requirement (any version when there is none). Another version
+  raises. For one installed earlier the message says how to get the other
+  version: `Precompiled.uninstall/2` it and run the cell again, or reboot.
+- **The rest installs in one `install/2` call**, with everything above:
+  the signed chain, the closure and its conflicts, and an optional
+  dependency installed when the same list names it (`[:axon, :kino]`).
+- **A re-run is free.** Running the cell again installs nothing and asks
+  the source nothing. Another notebook's call with other deps installs
+  those too, where `Mix.install/2` would raise in the same VM: a device's
+  VM outlives a notebook.
+- **Starting** follows `Mix.install/2`: every dep is started, the ones the
+  device had included, except a `runtime: false` dep, which is only
+  loaded; `start_applications: false` starts nothing.
+- **`config:`** is put into the application env (`persistent: true`)
+  before anything is planned, as `Mix.install/2` puts it before it
+  compiles. The builds are then compared with those values: a build whose
+  compile read a key the notebook sets to another value (or read it unset)
+  is refused, and one that read the same value installs. A device cannot
+  recompile what it already has, so `config:` that changes a key which an
+  app on the device read at compile time raises and changes nothing. So
+  does `config:` for `:precompiled` itself: its `:device` config is the
+  firmware's alone.
+
+It refuses, naming the dep and the option, what a device cannot honour:
+`path:`, `git:`, `github:` and the other git options, `organization:`,
+another `repo:` or `hex:` package, `env:` other than `:prod`, `compile:`,
+`manager:`, a dep's non-empty `system_env:`, `app: false`, and `only:` and
+`targets:` (a device has no Mix env or target to pick deps by). Of the
+options it refuses `config_path:`, `lockfile:` and a non-empty
+`system_env:` (a device cannot check a build against variables set for
+its compile), and ignores those that change no build here (`force:`,
+`consolidate_protocols:`, `compilers:`, `stop_unused_applications:`).
+`elixir:` and `verbose:` work as in `Mix.install/2`. Any other option is
+one of `install/2`'s above, except `dry_run:`, `report:` and `start:`.
+[`Precompiled.mix_install/2`](https://hexdocs.pm/precompiled/Precompiled.html#mix_install/2)
+has the full tables.
+
 ## What it refuses
 
 - **Anything the device already has.** An app the firmware has, loaded or

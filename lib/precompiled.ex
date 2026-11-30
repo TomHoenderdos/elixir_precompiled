@@ -12,6 +12,7 @@ defmodule Precompiled do
       Precompiled.install([:recon, {:circuits_gpio, "~> 2.3"}])
       Precompiled.install(:recon, dry_run: true)
       Precompiled.install(:recon, source: "file:///media/usb/precompiled")
+      Precompiled.mix_install([:recon, {:circuits_gpio, "~> 2.3"}])
       Precompiled.list()
       Precompiled.uninstall(:recon)
       Precompiled.report()
@@ -144,6 +145,9 @@ defmodule Precompiled do
       * `{:internal, message}`.
 
   `install/2` never raises on the network or on bad input.
+  `mix_install/2`, `Mix.install/2` for a device (Nerves Livebook), returns
+  `:ok` or raises `Precompiled.InstallError` with one of these reasons, or
+  one of its own.
 
   The store's lock serializes calls on this node. An installed app whose
   `start/2` itself calls `install/2` waits out the retries and gets

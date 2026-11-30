@@ -137,6 +137,10 @@ and `:content` raise, since they are project config only. Keep the archive named
 `precompiled*.ez`: another name can make `:code.priv_dir/1` miss the
 root of trust.
 
+A runtime on a Nerves device has no Mix: there, as in Nerves Livebook,
+`Precompiled.mix_install/2` serves `Mix.install/2` from the signed builds
+alone (see [On a device](device.md#mix-install-in-nerves-livebook)).
+
 ## Supported versions
 
 Elixir 1.17 or later on OTP 27 or later. CI runs 1.17/27, 1.18/27, 1.19/28

@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+* `Precompiled.mix_install/2`: `Mix.install/2` for a running device with no Mix, such as Nerves
+  Livebook's (`def install(deps, opts \\ []), do: Precompiled.mix_install(deps, opts)` in its
+  `Mix` module). It takes every dep shape `Mix.install/2` takes (`:app`, `{:app, requirement}`,
+  `{:app, opts}`, `{:app, requirement, opts}`) and its options, and returns `:ok` or raises
+  `Precompiled.InstallError`, whose message says why in words instead of a reason tuple. A dep the
+  firmware has, or one installed earlier in this VM, is skipped when its version meets the
+  requirement, and raises naming the app, its version and the requirement when it does not; the
+  rest installs in one `install/2` call, so the closure, optional dependency and conflict rules
+  see the whole list, and running the same cell again asks the source nothing. `config:` is put
+  into the application env before anything is planned, as `Mix.install/2` puts it before it
+  compiles, so builds are compared with those values; it raises, changing nothing, when it would
+  change what an app on the device read at compile time, or set `:precompiled`'s own config. A
+  dependency or `Mix.install/2` option that a device cannot honour raises, naming it: `path:`,
+  `git:` and the other git options, `organization:`, another `repo:` or `hex:` package, `env:`
+  other than `:prod`, `compile:`, `manager:`, a non-empty `system_env:`, `app: false`, `only:`,
+  `targets:`, `config_path:` and `lockfile:`. `runtime: false`, `start_applications:`, `elixir:`
+  and `verbose:` are honoured; `override:`, `optional:`, `force:`, `consolidate_protocols:` and
+  the rest that change no build are ignored. `install/2` itself is unchanged.
+
 ## v0.10.4 - 2026-11-30
 
 * On a device, a Nerves system build the portal's firmware judge checked can now install

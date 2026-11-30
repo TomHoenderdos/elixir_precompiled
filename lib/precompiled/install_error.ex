@@ -14,8 +14,9 @@ defmodule Precompiled.InstallError do
       honour (`path:`, `git:`, `only:`, ...);
     * `{:mix_option, key, value}`, a `Mix.install/2` option a device
       cannot honour (`lockfile:`, `config_path:`, a non-empty
-      `system_env:`), or an `install/2` option `mix_install/2` does not
-      take (`dry_run:`, `report:`, `start:`);
+      `system_env:`, `config:` for `:precompiled` itself, as
+      `{:mix_option, :config, :precompiled}`), or an `install/2` option
+      `mix_install/2` does not take (`dry_run:`, `report:`, `start:`);
     * `{:elixir, requirement, version}`, the `elixir:` option misses;
     * `{:firmware_version, app, version, requirement}`, an app the
       firmware has at a version the requirement misses;

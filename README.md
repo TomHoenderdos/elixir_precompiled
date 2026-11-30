@@ -83,6 +83,11 @@ Precompiled.install(:recon)
 Precompiled.report()
 ```
 
+In Nerves Livebook, `Mix.install/2` can be `Precompiled.mix_install/2`,
+which takes the same deps and options, skips what the firmware has and
+raises a readable `Precompiled.InstallError` (see
+[Mix.install in Nerves Livebook](https://hexdocs.pm/precompiled/device.html#mix-install-in-nerves-livebook)).
+
 `Precompiled.report()` shows the last install's HIT/MISS/FAIL lines and,
 only after you answer yes, sends them to the portal, so a miss on your
 device can be fixed (see
