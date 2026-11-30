@@ -665,7 +665,8 @@ defmodule Precompiled.Fetch do
 
   # A device's document cache (Device.Documents, config.documents, set
   # only for a network install): a copy is read only when its bytes hash
-  # to `sha`, and anything else there is removed.
+  # to `sha`; anything else there is removed, but by a dry run, which only
+  # reads.
   defp documents_read(config, sha, max) do
     with {:ok, bytes} <- Documents.read(config.documents, sha, max) do
       Transfer.add(Map.get(config, :transfer), :documents, :reused, byte_size(bytes))

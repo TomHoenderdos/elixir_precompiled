@@ -190,7 +190,7 @@ defmodule Precompiled do
     closure: true,
     max_closure: 25,
     max_bytes: 64 * 1_048_576,
-    max_document_bytes: Documents.default_max_bytes(),
+    max_document_bytes: 32 * 1_048_576,
     dry_run: false,
     quiet: false,
     lock_retries: 60

@@ -35,7 +35,6 @@ defmodule Precompiled.Device.Documents do
   alias Precompiled.Device.Store
   alias Precompiled.FileUtil
 
-  @default_max_bytes 32 * 1_048_576
   @name ~r/\A[0-9a-f]{64}\z/
   @tmp ".tmp."
   @stale_after 3600
@@ -48,23 +47,26 @@ defmodule Precompiled.Device.Documents do
         }
 
   @doc false
-  @spec default_max_bytes() :: pos_integer()
-  def default_max_bytes(), do: @default_max_bytes
-
-  @doc false
   # The cache one call uses, or nil: a bound of 0 (which empties it), a
   # dry run with no cache dir, or a cache dir that is not a plain
   # directory. A call that writes creates the dir and first trims it to
-  # the bound, which may be smaller than the last call's.
+  # the bound, which may be smaller than the last call's. Never raises: a
+  # cache that cannot be opened costs downloads, never the install.
   @spec open(Path.t(), non_neg_integer(), boolean()) :: t() | nil
-  def open(dir, 0, true) do
+  def open(dir, max_bytes, write?) do
+    opened(dir, max_bytes, write?)
+  rescue
+    _ -> nil
+  end
+
+  defp opened(dir, 0, true) do
     if dir?(dir), do: trim(dir, 0, nil)
     nil
   end
 
-  def open(_dir, 0, false), do: nil
+  defp opened(_dir, 0, false), do: nil
 
-  def open(dir, max_bytes, true) do
+  defp opened(dir, max_bytes, true) do
     if dir?(dir) or mkdir(dir) do
       trim(dir, max_bytes, nil)
       pending = :ets.new(__MODULE__, [:set, :public])
@@ -72,7 +74,7 @@ defmodule Precompiled.Device.Documents do
     end
   end
 
-  def open(dir, max_bytes, false) do
+  defp opened(dir, max_bytes, false) do
     if dir?(dir), do: %{dir: dir, max_bytes: max_bytes, write?: false, pending: nil}
   end
 
