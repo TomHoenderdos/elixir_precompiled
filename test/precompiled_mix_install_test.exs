@@ -66,6 +66,22 @@ defmodule PrecompiledMixInstallTest do
     on_exit(fn -> Application.delete_env(app, key, persistent: true) end)
   end
 
+  # An app env key as it is now, put back on exit: a test of a refusal
+  # must not leave OTP's env changed for the rest of the suite should the
+  # refusal ever regress.
+  defp keep_env(app, key) do
+    before = Application.fetch_env(app, key)
+
+    on_exit(fn ->
+      case before do
+        {:ok, value} -> Application.put_env(app, key, value, persistent: true)
+        :error -> Application.delete_env(app, key, persistent: true)
+      end
+    end)
+
+    before
+  end
+
   test "no deps is :ok and asks the source nothing", %{opts: opts} do
     assert Precompiled.mix_install([], opts) == :ok
     assert Fixture.requests() == []
@@ -262,8 +278,74 @@ defmodule PrecompiledMixInstallTest do
           Precompiled.mix_install([:logger], opts ++ [config: evil])
         end
 
-      assert e.reason == {:mix_option, :config, :precompiled}
+      assert e.reason == {:config_protected, :precompiled, :installer}
       assert Application.get_all_env(:precompiled) == before
+    end
+
+    # The fresh review's R1: env OTP's TLS layer reads, which every later
+    # install/2 would then verify the source with.
+    test "may not set public_key's cacerts_path: the CA set every later install verifies with",
+         %{opts: opts, tmp_dir: dir} do
+      %{cert: der} = :public_key.pkix_test_root_cert(~c"notebook", [])
+      pem = Path.join(dir, "notebook.pem")
+      File.write!(pem, :public_key.pem_encode([{:Certificate, der, :not_encrypted}]))
+      before = keep_env(:public_key, :cacerts_path)
+
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install([:logger], opts ++ [config: [public_key: [cacerts_path: pem]]])
+        end
+
+      assert e.reason == {:config_protected, :public_key, :otp}
+      assert e.message =~ "public_key"
+      assert Application.fetch_env(:public_key, :cacerts_path) == before
+    end
+
+    test "may not set ssl's protocol_version: the TLS versions every later connect offers", %{
+      opts: opts
+    } do
+      before = keep_env(:ssl, :protocol_version)
+      old = [ssl: [protocol_version: [:tlsv1, :"tlsv1.1", :"tlsv1.2"]]]
+
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install([:logger], opts ++ [config: old])
+        end
+
+      assert e.reason == {:config_protected, :ssl, :otp}
+      assert Application.fetch_env(:ssl, :protocol_version) == before
+    end
+
+    test "may not set kernel's inet_default_connect_options", %{opts: opts} do
+      before = keep_env(:kernel, :inet_default_connect_options)
+      config = [kernel: [inet_default_connect_options: [{:nodelay, true}]]]
+
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install([:logger], opts ++ [config: config])
+        end
+
+      assert e.reason == {:config_protected, :kernel, :otp}
+      assert Application.fetch_env(:kernel, :inet_default_connect_options) == before
+    end
+
+    test "may not set an app in this library's runtime closure", %{opts: opts} do
+      # crypto: precompiled's own .app needs it; it verifies every hash.
+      keep_env(:crypto, :fips_mode)
+      clean_env(:demo_x, :k)
+      before = Application.get_all_env(:crypto)
+
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install(
+            [:logger],
+            opts ++ [config: [demo_x: [k: 1], crypto: [fips_mode: true]]]
+          )
+        end
+
+      assert {:config_protected, :crypto, _} = e.reason
+      assert Application.get_all_env(:crypto) == before
+      assert Application.fetch_env(:demo_x, :k) == :error
     end
 
     test "is in the env the builds are compared with: a build that read the key unset is refused",

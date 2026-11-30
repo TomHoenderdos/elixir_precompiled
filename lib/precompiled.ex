@@ -328,6 +328,7 @@ defmodule Precompiled do
   defp mix_ready(deps, opts) do
     with {:ok, deps} <- MixInstall.deps(deps),
          {:ok, mix, call} <- MixInstall.options(opts, System.version()),
+         :ok <- protected_config(mix.config),
          {:ok, merged} <- normalize_opts(call, install_keys()),
          :ok <- config_only(call) do
       env = Keyword.get_lazy(merged, :env, &Env.load/0)
@@ -336,7 +337,12 @@ defmodule Precompiled do
 
       with {:ok, absent, skipped} <- MixInstall.present(deps, active, env.present),
            :ok <-
-             MixInstall.config_conflict(mix.config, present, &app_props/1, &CompileEnv.lookup/2) do
+             MixInstall.config_conflict(
+               mix.config,
+               present,
+               &MixInstall.read_app/1,
+               &CompileEnv.lookup/2
+             ) do
         {:ok, %{absent: absent, skipped: skipped, mix: mix, call: call}}
       end
     end
@@ -406,17 +412,10 @@ defmodule Precompiled do
           do: {app, vsn, :firmware}
   end
 
-  # The .app an app on the code path was loaded from: the firmware's own,
-  # or the store's (verified when it was installed).
-  defp app_props(app) do
-    with dir when is_list(dir) <- :code.lib_dir(app),
-         {:ok, bytes} <- File.read(Path.join([List.to_string(dir), "ebin", "#{app}.app"])),
-         {:ok, props} <- Source.parse_app(bytes, Atom.to_string(app)) do
-      {:ok, props}
-    else
-      _ -> :error
-    end
-  end
+  defp protected_config([]), do: :ok
+
+  defp protected_config(config),
+    do: MixInstall.config_protected(config, MixInstall.installer_apps(&MixInstall.read_app/1))
 
   @doc """
   The apps in the store, each with whether it is loaded in this VM (`[]`

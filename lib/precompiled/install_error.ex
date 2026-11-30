@@ -14,9 +14,12 @@ defmodule Precompiled.InstallError do
       honour (`path:`, `git:`, `only:`, ...);
     * `{:mix_option, key, value}`, a `Mix.install/2` option a device
       cannot honour (`lockfile:`, `config_path:`, a non-empty
-      `system_env:`, `config:` for `:precompiled` itself, as
-      `{:mix_option, :config, :precompiled}`), or an `install/2` option
-      `mix_install/2` does not take (`dry_run:`, `report:`, `start:`);
+      `system_env:`), or an `install/2` option `mix_install/2` does not
+      take (`dry_run:`, `report:`, `start:`);
+    * `{:config_protected, app, :otp | :elixir | :installer}`, `config:`
+      for an app of OTP or Elixir, or one this library runs on or reads
+      (itself, its runtime closure, `castore`, `nerves_runtime`,
+      `nerves_time`);
     * `{:elixir, requirement, version}`, the `elixir:` option misses;
     * `{:firmware_version, app, version, requirement}`, an app the
       firmware has at a version the requirement misses;
@@ -73,6 +76,11 @@ defmodule Precompiled.InstallError do
     "#{app} #{vsn}, installed earlier in this VM, does not match #{inspect(req)}; a loaded " <>
       "app is never replaced: run Precompiled.uninstall(#{inspect(app)}) and then this again, " <>
       "or reboot (nothing installed is loaded at boot)"
+  end
+
+  def text({:config_protected, app, kind}) do
+    "config: may not set #{inspect(app)}: #{protected(kind)}, and a notebook may not " <>
+      "reconfigure it on a device"
   end
 
   def text({:config_compile_env, app, vsn, where, why}) do
@@ -168,6 +176,10 @@ defmodule Precompiled.InstallError do
   def text(posix) when is_atom(posix), do: "the store refused a commit: #{posix(posix)}"
   def text(other), do: "install failed: #{inspect(other)}"
 
+  defp protected(:otp), do: "it is part of OTP"
+  defp protected(:elixir), do: "it is part of Elixir"
+  defp protected(:installer), do: "the installer runs on it or reads it"
+
   defp where(:firmware), do: "in the firmware"
   defp where(:installed), do: "installed earlier"
 
@@ -211,11 +223,6 @@ defmodule Precompiled.InstallError do
 
   defp dep_option(key, value),
     do: "#{key}: #{inspect(value)} is not a dependency option a device can honour"
-
-  defp mix_option(:config, :precompiled) do
-    "config: may not set :precompiled: its config is the firmware's alone " <>
-      "(config :precompiled, :device, ...)"
-  end
 
   defp mix_option(:config_path, _value),
     do: "config_path: is not supported on a device: give the values with config:"

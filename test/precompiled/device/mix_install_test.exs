@@ -176,17 +176,6 @@ defmodule Precompiled.Device.MixInstallTest do
       end
     end
 
-    test "config: may not set this library's own config, which is the firmware's alone" do
-      for config <- [
-            [precompiled: [device: [source: "https://lookalike.example/api", allow: nil]]],
-            [demo: [key: 1], precompiled: [test_seams: true]],
-            [precompiled: []]
-          ] do
-        assert MixInstall.options([config: config], "1.20.3") ==
-                 {:error, {:mix_option, :config, :precompiled}}
-      end
-    end
-
     test "a value of the wrong type is a bad option" do
       bad = [
         force: "yes",
@@ -350,6 +339,106 @@ defmodule Precompiled.Device.MixInstallTest do
                current(%{})
              ) ==
                :ok
+    end
+  end
+
+  describe "config_protected/2" do
+    # This library's runtime closure as the .app files on this VM give it.
+    defp installer(), do: MixInstall.installer_apps(&MixInstall.read_app/1)
+
+    test "refuses config: for every OTP application" do
+      otp = [:kernel, :stdlib, :ssl, :public_key, :crypto, :inets, :asn1, :sasl, :os_mon, :erts]
+
+      for app <- otp do
+        assert MixInstall.config_protected([{:demo, [k: 1]}, {app, [k: 1]}], installer()) ==
+                 {:error, {:config_protected, app, :otp}},
+               "#{app}"
+      end
+    end
+
+    test "the OTP list holds every app of this VM's OTP install" do
+      # Off a release, :code.root_dir() is the OTP install: its lib holds
+      # exactly OTP's applications.
+      lib = Path.join(:code.root_dir(), "lib")
+
+      for dir <- File.ls!(lib), [app | _] = String.split(dir, "-"), app != "" do
+        assert String.to_atom(app) in MixInstall.otp_apps(), app
+      end
+    end
+
+    test "refuses config: for every Elixir application" do
+      for app <- [:elixir, :logger, :mix, :iex, :eex, :ex_unit] do
+        assert MixInstall.config_protected([{app, [k: 1]}], installer()) ==
+                 {:error, {:config_protected, app, :elixir}},
+               "#{app}"
+      end
+
+      # The Elixir install's own lib holds no other app.
+      lib = :elixir |> :code.lib_dir() |> to_string() |> Path.dirname()
+
+      for dir <- File.ls!(lib), not String.starts_with?(dir, ".") do
+        assert MixInstall.protected(String.to_atom(dir), MapSet.new()) == :elixir, dir
+      end
+    end
+
+    test "refuses config: for this library, its closure and the apps it reads for trust" do
+      for app <- [
+            :precompiled,
+            :nerves_precompiled,
+            :nerves,
+            :castore,
+            :nerves_runtime,
+            :nerves_time
+          ] do
+        assert MixInstall.config_protected([{app, [k: 1]}], installer()) ==
+                 {:error, {:config_protected, app, :installer}},
+               "#{app}"
+      end
+    end
+
+    test "the installer's closure is read from the .app files, recursively" do
+      apps = %{
+        precompiled: [applications: [:kernel, :demo_cl1], included_applications: [:demo_cl3]],
+        demo_cl1: [applications: [:demo_cl2]],
+        demo_cl2: [applications: [:demo_cl1]],
+        demo_cl3: []
+      }
+
+      read = fn app -> if props = apps[app], do: {:ok, props}, else: :error end
+      set = MixInstall.installer_apps(read)
+
+      for app <- [:precompiled, :kernel, :demo_cl1, :demo_cl2, :demo_cl3],
+          do: assert(app in set, "#{app}")
+
+      for app <- [:demo_cl1, :demo_cl2, :demo_cl3] do
+        assert MixInstall.config_protected([{app, [k: 1]}], set) ==
+                 {:error, {:config_protected, app, :installer}}
+      end
+
+      # The real one: every app precompiled's own .app needs.
+      real = installer()
+
+      for app <- [
+            :precompiled,
+            :kernel,
+            :stdlib,
+            :elixir,
+            :logger,
+            :crypto,
+            :ssl,
+            :public_key,
+            :inets
+          ],
+          do: assert(app in real, "#{app}")
+    end
+
+    test "config: for any other app passes, present or about to be installed" do
+      assert MixInstall.config_protected([], installer()) == :ok
+
+      assert MixInstall.config_protected(
+               [nx: [default_backend: EXLA.Backend], kino: [x: 1], exla: [clients: []]],
+               installer()
+             ) == :ok
     end
   end
 end

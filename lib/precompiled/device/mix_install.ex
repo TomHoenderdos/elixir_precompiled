@@ -18,6 +18,7 @@ defmodule Precompiled.Device.MixInstall do
   # refused, and so is any option this module does not know.
 
   alias Precompiled.CompileEnv
+  alias Precompiled.Device.Source
   alias Precompiled.Match
 
   @type dep :: %{app: atom(), req: String.t() | nil, start?: boolean()}
@@ -170,21 +171,12 @@ defmodule Precompiled.Device.MixInstall do
     do: if(is_boolean(value), do: nil, else: {:error, {:bad_option, key}})
 
   # Application.put_all_env/2's shape, with no app or key twice (it raises
-  # on either). This library's own config is the firmware's alone: its
-  # :device config names the source, the trust root and the allow list,
-  # which no call may set (Precompiled's config_only/1), config: included.
+  # on either). Which apps it may set is config_protected/2's.
   defp mix_option({:config, config}) do
-    cond do
-      not (Keyword.keyword?(config) and unique_keys?(config) and
-               Enum.all?(config, fn {_app, kw} -> Keyword.keyword?(kw) and unique_keys?(kw) end)) ->
-        {:error, {:bad_option, :config}}
-
-      Keyword.has_key?(config, :precompiled) ->
-        refused(:config, :precompiled)
-
-      true ->
-        nil
-    end
+    if Keyword.keyword?(config) and unique_keys?(config) and
+         Enum.all?(config, fn {_app, kw} -> Keyword.keyword?(kw) and unique_keys?(kw) end),
+       do: nil,
+       else: {:error, {:bad_option, :config}}
   end
 
   defp mix_option({:compilers, value}),
@@ -340,4 +332,98 @@ defmodule Precompiled.Device.MixInstall do
   end
 
   defp configured(_config, _app, []), do: :untouched
+
+  ## config: for the apps the installer stands on
+
+  # Every application OTP 27 to 29 ships: their installs' lib dirs. Off a
+  # release, :code.root_dir()'s lib holds exactly these (a test pins it on
+  # each OTP the suite runs on); in a release it holds every app of the
+  # firmware, so it cannot tell OTP's apps apart on a device.
+  @otp_apps ~w(asn1 common_test compiler crypto debugger dialyzer diameter edoc eldap
+               erl_interface erts et eunit ftp inets jinterface kernel megaco mnesia observer
+               odbc os_mon parsetools public_key reltool runtime_tools sasl snmp ssh ssl stdlib
+               syntax_tools tftp tools wx xmerl)a
+  # Elixir's own lib dir.
+  @elixir_apps [:eex, :elixir, :ex_unit, :iex, :logger, :mix]
+  # Apps this library reads env from (Precompiled.Config's fallbacks to
+  # :nerves_precompiled and :nerves) or calls into for trust, transport and
+  # device facts: CAStore's CA bundle (Precompiled.HTTP), Nerves.Runtime's
+  # KV and firmware target (Device.Env), NervesTime's clock (the batch's
+  # time checks). Its runtime closure is installer_apps/1's.
+  @installer_reads [:nerves_precompiled, :nerves, :castore, :nerves_runtime, :nerves_time]
+
+  @doc false
+  @spec otp_apps() :: [atom()]
+  def otp_apps(), do: @otp_apps
+
+  @doc false
+  # The first app `config` may not set, with why. An app of OTP or Elixir,
+  # this library, an app in its runtime closure (`installer`), or one it
+  # reads for trust, transport or device facts: what config: puts there
+  # would change how this call and every later one in this VM verifies,
+  # connects or reads the device, which only the firmware decides.
+  @spec config_protected(keyword(), Enumerable.t()) :: :ok | {:error, term()}
+  def config_protected(config, installer) do
+    Enum.find_value(config, :ok, fn {app, _kw} ->
+      case protected(app, installer) do
+        nil -> nil
+        kind -> {:error, {:config_protected, app, kind}}
+      end
+    end)
+  end
+
+  @doc false
+  @spec protected(atom(), Enumerable.t()) :: :otp | :elixir | :installer | nil
+  def protected(app, installer) do
+    cond do
+      app in @otp_apps -> :otp
+      app in @elixir_apps -> :elixir
+      app in @installer_reads or app in installer -> :installer
+      true -> nil
+    end
+  end
+
+  @doc false
+  # This library and its runtime closure: every app its .app needs
+  # (applications, included and optional applications), and theirs,
+  # read with `read` (read_app/1 on a device). An app whose .app does not
+  # read ends its branch.
+  @spec installer_apps((atom() -> {:ok, keyword()} | :error)) :: MapSet.t(atom())
+  def installer_apps(read), do: closure([:precompiled], MapSet.new(), read)
+
+  defp closure([], seen, _read), do: seen
+
+  defp closure([app | rest], seen, read) do
+    if MapSet.member?(seen, app) do
+      closure(rest, seen, read)
+    else
+      needs =
+        case read.(app) do
+          {:ok, props} ->
+            for key <- [:applications, :included_applications, :optional_applications],
+                dep <- List.wrap(props[key]),
+                is_atom(dep),
+                do: dep
+
+          :error ->
+            []
+        end
+
+      closure(needs ++ rest, MapSet.put(seen, app), read)
+    end
+  end
+
+  @doc false
+  # The .app an app on the code path was loaded from, or will be: the
+  # firmware's own, or the store's (verified when it was installed).
+  @spec read_app(atom()) :: {:ok, keyword()} | :error
+  def read_app(app) do
+    with dir when is_list(dir) <- :code.lib_dir(app),
+         {:ok, bytes} <- File.read(Path.join([List.to_string(dir), "ebin", "#{app}.app"])),
+         {:ok, props} <- Source.parse_app(bytes, Atom.to_string(app)) do
+      {:ok, props}
+    else
+      _ -> :error
+    end
+  end
 end

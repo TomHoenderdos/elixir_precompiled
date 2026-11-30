@@ -65,6 +65,20 @@ defmodule Precompiled.InstallErrorTest do
                "(compile_env differs: nx [:backend]); a device cannot recompile it"
   end
 
+  test "a protected app in config: is named, with why" do
+    assert message({:config_protected, :ssl, :otp}) ==
+             "config: may not set :ssl: it is part of OTP, and a notebook may not reconfigure " <>
+               "it on a device"
+
+    assert message({:config_protected, :logger, :elixir}) ==
+             "config: may not set :logger: it is part of Elixir, and a notebook may not " <>
+               "reconfigure it on a device"
+
+    assert message({:config_protected, :precompiled, :installer}) ==
+             "config: may not set :precompiled: the installer runs on it or reads it, and a " <>
+               "notebook may not reconfigure it on a device"
+  end
+
   test "install/2's reasons read as the lines it prints" do
     assert message(
              {:no_build, "circuits_gpio", "built against nerves_ssh 1.3.3, device has 1.3.2"}
@@ -173,7 +187,6 @@ defmodule Precompiled.InstallErrorTest do
     end
 
     mix_options = [
-      config: :precompiled,
       config_path: "c",
       lockfile: "l",
       system_env: [{"A", "1"}],
