@@ -658,6 +658,21 @@ defmodule PrecompiledMixInstallTest do
                  )
                end)
 
+      # The re-review's S5: no provenance file at all. The app is still
+      # this VM's activation, compared on its record. (Put back after, so
+      # the entry is listed again for the cleanup.)
+      kept = File.read!(prov_path)
+      File.rm!(prov_path)
+
+      try do
+        assert %{reason: {:config_compile_env, :demo_disk, "1.0.0", :installed, _}} =
+                 assert_raise(InstallError, fn ->
+                   Precompiled.mix_install([], opts ++ [config: [demo_disk: [mode: :fast]]])
+                 end)
+      after
+        File.write!(prov_path, kept)
+      end
+
       assert Application.fetch_env(:demo_disk, :mode) == :error
 
       assert Precompiled.mix_install([:demo_disk], opts ++ [config: [demo_other: [mode: :x]]]) ==
@@ -1040,6 +1055,27 @@ defmodule PrecompiledMixInstallTest do
 
     assert e.reason == {:unsafe_store, :writable_by_others}
     assert Application.fetch_env(:demo_n6, :mode) == :error
+    assert Fixture.requests() == []
+  end
+
+  # The re-review's N7: as install/2 refuses every call on an unsafe store,
+  # so does a call that installs nothing.
+  test "an unsafe store is refused when every dep is present too", %{opts: opts} do
+    clean_env(:demo_n7, :mode)
+    File.mkdir_p!(opts[:dir])
+    File.chmod!(opts[:dir], 0o777)
+    on_exit(fn -> File.chmod(opts[:dir], 0o700) end)
+
+    for deps <- [[:logger], []] do
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install(deps, opts ++ [config: [demo_n7: [mode: :fast]]])
+        end
+
+      assert e.reason == {:unsafe_store, :writable_by_others}
+    end
+
+    assert Application.fetch_env(:demo_n7, :mode) == :error
     assert Fixture.requests() == []
   end
 
