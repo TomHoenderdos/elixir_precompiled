@@ -961,10 +961,10 @@ defmodule Precompiled do
 
     with :ok <- Store.ensure_root(config.dir) do
       if not opts[:dry_run], do: Store.sweep(config.dir)
-      config = with_store_cache(config, opts)
       env = Keyword.get_lazy(opts, :env, &Env.load/0)
       say(opts, Output.env_line(env))
       memo = :ets.new(__MODULE__, [:set, :private])
+      config = with_store_cache(config, opts)
 
       try do
         plan_and_install(requests, env, config, opts, memo)
