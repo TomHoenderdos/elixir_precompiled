@@ -1704,6 +1704,83 @@ defmodule PrecompiledTest do
       end)
     end
 
+    test "with the source down and the kept batch expired, kept documents install nothing", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      build = publish_app(f, dir, :demo_sx, "1.0.0")
+      now = DateTime.utc_now()
+      expires = DateTime.add(now, 3)
+
+      Fixture.publish(f, %{"demo_sx" => manifest(%{"1.0.0" => [build]})},
+        issued: now |> DateTime.add(-10) |> DateTime.to_iso8601(),
+        expires: DateTime.to_iso8601(expires)
+      )
+
+      opts = Keyword.merge(opts, fetch_retry_waits_ms: [], clock_synchronized?: fn -> true end)
+      assert {:ok, [_]} = Precompiled.install(:demo_sx, opts)
+      assert :ok = Precompiled.uninstall(:demo_sx, store(opts))
+      assert documents(opts) == [manifest_sha("demo_sx")]
+      stop_supervised!({Precompiled.TestServer, Precompiled.TestServer.port()})
+      Process.sleep(max(0, DateTime.diff(expires, DateTime.utc_now(), :millisecond)) + 1_100)
+
+      out =
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          assert {:error, {:batch, why}} = Precompiled.install(:demo_sx, opts)
+          send(self(), {:why, why})
+        end)
+
+      assert_received {:why, why}
+      assert why =~ "expired"
+      refute out =~ "using the cached batch"
+      # The kept manifest and the build are still there; nothing loaded.
+      assert documents(opts) == [manifest_sha("demo_sx")]
+      assert [%{app: :demo_sx, loaded?: false}] = Precompiled.list(store(opts))
+      refute List.keymember?(Application.loaded_applications(), :demo_sx, 0)
+    end
+
+    test "a dry run never follows a link under a sha name", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      build = publish_app(f, dir, :demo_dl, "1.0.0")
+      Fixture.publish(f, %{"demo_dl" => manifest(%{"1.0.0" => [build]})})
+      :ok = Store.ensure_root(opts[:dir])
+      docs = Store.documents_dir(opts[:dir])
+      File.mkdir_p!(docs)
+      # No sweep in a dry run: only the read itself stands between the
+      # link and the plan.
+      elsewhere = Path.join(dir, "elsewhere.json")
+      File.write!(elsewhere, Fixture.get(:manifests_v2)["demo_dl"])
+      File.ln_s!(elsewhere, Path.join(docs, manifest_sha("demo_dl")))
+
+      assert {:ok, %Precompiled.Plan{}} =
+               Precompiled.install(:demo_dl, Keyword.put(opts, :dry_run, true))
+
+      assert documents_requested() == ["/precompiled/v2/manifests/demo_dl.json"]
+    end
+
+    @tag :non_root
+    test "a document write that fails leaves the install as it was", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      build = publish_app(f, dir, :demo_ro, "1.0.0")
+      Fixture.publish(f, %{"demo_ro" => manifest(%{"1.0.0" => [build]})})
+      :ok = Store.ensure_root(opts[:dir])
+      docs = Store.documents_dir(opts[:dir])
+      File.mkdir_p!(docs)
+      File.chmod!(docs, 0o500)
+      on_exit(fn -> File.chmod(docs, 0o700) end)
+
+      assert {:ok, [%{app: :demo_ro}]} = Precompiled.install(:demo_ro, opts)
+      assert File.ls!(docs) == []
+      assert apply(DemoRo, :hello, []) == :hello
+    end
+
     test "a bundle install neither reads nor writes the cache", %{
       fixture: f,
       opts: opts,
@@ -1822,6 +1899,49 @@ defmodule PrecompiledTest do
                },
                files: %{fetched: app, reused: 0}
              }
+    end
+
+    test "a refused batch still says what the call downloaded", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      build = publish_app(f, dir, :demo_rb, "1.0.0")
+      Fixture.publish(f, %{"demo_rb" => manifest(%{"1.0.0" => [build]})}, ago(7200, 3600))
+      call = Keyword.merge(opts, quiet: false, clock_synchronized?: fn -> true end)
+
+      out =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert {:error, {:batch, _}} = Precompiled.install(:demo_rb, call)
+        end)
+
+      transfer = %{
+        documents: %{fetched: served_bytes(:root) + served_bytes(:batch), reused: 0},
+        files: %{fetched: 0, reused: 0}
+      }
+
+      assert out =~ Precompiled.Device.Output.transfer(transfer)
+    end
+
+    test "a call refused before it asks the source prints no download line", %{opts: opts} do
+      out =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert {:error, {:already_present, :logger, _}} =
+                   Precompiled.install(:logger, Keyword.put(opts, :quiet, false))
+        end)
+
+      refute out =~ "downloaded"
+    end
+
+    test "the report never sends what a call moved", %{fixture: f, opts: opts, tmp_dir: dir} do
+      build = publish_app(f, dir, :demo_rp, "1.0.0")
+      Fixture.publish(f, %{"demo_rp" => manifest(%{"1.0.0" => [build]})})
+      assert {:ok, [_]} = Precompiled.install(:demo_rp, opts)
+      {:ok, doc} = Precompiled.Device.Outcome.read(opts[:dir])
+      assert Map.has_key?(doc, "transfer")
+      body = Precompiled.Device.Outcome.payload(doc, nil)
+      refute Map.has_key?(body, "transfer")
+      refute body |> :json.encode() |> IO.iodata_to_binary() =~ "fetched"
     end
 
     test "a bundle install prints no download line and records none", %{
