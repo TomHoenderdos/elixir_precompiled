@@ -160,16 +160,37 @@ raises `Precompiled.InstallError`, whose message says why in words:
 - **Starting** follows `Mix.install/2`: every dep is started, the ones the
   device had included, except a `runtime: false` dep, which is only
   loaded; `start_applications: false` starts nothing. The firmware's
-  `start` default is not read here.
+  `start` default is not read here. With a `runtime: false` dep the rest
+  is started after the install, and one that fails to start raises with
+  the apps left loaded (`install/2` alone takes them back).
+- **Versions** are compared as Mix compares a dep it has. OTP's read as
+  OTP shortens them (`kernel` `10.4` is `10.4.0`); a four-part one
+  (`ssl` `11.7.8.1`) is checked against no requirement: give that app
+  without one.
 - **`config:`** is put into the application env (`persistent: true`)
   before anything is planned, as `Mix.install/2` puts it before it
   compiles. The builds are then compared with those values: a build whose
   compile read a key the notebook sets to another value (or read it unset)
-  is refused, and one that read the same value installs. A device cannot
-  recompile what it already has, so `config:` that changes a key which an
-  app on the device read at compile time raises and changes nothing. So
-  does `config:` for `:precompiled` itself: its `:device` config is the
-  firmware's alone.
+  is refused, and one that read the same value installs.
+  - It may not name an app of OTP (`ssl`, `public_key`, `kernel`, ...) or
+    of Elixir (`logger`, ...), nor `:precompiled`, its runtime closure or
+    the apps it reads for trust, transport and device facts (`castore`,
+    `nerves_runtime`, `nerves_time`): their env decides how this call and
+    every later one verifies the source, connects and reads the device,
+    which only the firmware decides.
+  - A device cannot recompile what it already has, so `config:` that
+    changes a key which an app on the device read at compile time raises
+    and changes nothing. For an app installed earlier those reads are the
+    ones its build was matched on, which the store keeps, and its `.app`'s;
+    for a firmware app only its `.app`'s, which Mix writes for
+    `Application.compile_env/3` and nothing else (see
+    [Known limitations](limitations.md#on-a-device)). An app whose reads
+    cannot be told (its `.app` does not read, or an older client installed
+    it) refuses `config:` for it.
+  - The checks, the put and the install run under the store's lock, as
+    one step: a refused call puts nothing, and two notebooks at once
+    cannot interleave. When the install itself then fails, the config
+    stays put, as with `Mix.install/2`.
 
 It refuses, naming the dep and the option, what a device cannot honour:
 `path:`, `git:`, `github:` and the other git options, `organization:`,
@@ -179,7 +200,8 @@ another `repo:` or `hex:` package, `env:` other than `:prod`, `compile:`,
 options it refuses `config_path:`, `lockfile:` and a non-empty
 `system_env:` (a device cannot check a build against variables set for
 its compile), and ignores those that change no build here (`force:`,
-`consolidate_protocols:`, `compilers:`, `stop_unused_applications:`).
+`consolidate_protocols:`, `compilers:`, `stop_unused_applications:`,
+`runtime_config:`).
 `elixir:` and `verbose:` work as in `Mix.install/2`. Any other option is
 one of `install/2`'s above, except `dry_run:`, `report:` and `start:`.
 [`Precompiled.mix_install/2`](https://hexdocs.pm/precompiled/Precompiled.html#mix_install/2)

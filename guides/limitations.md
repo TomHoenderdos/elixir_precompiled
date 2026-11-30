@@ -129,6 +129,29 @@ kino's own directory, which a device's store cannot take.
 is running, not resources that are open, like a GPIO handle.
 *Fix:* close them before you uninstall.
 
+**`Precompiled.mix_install/2`'s `config:` is compared with the reads that
+are recorded.** A build installs under a `config:` when every compile-time
+read its build recorded holds there. A build whose compile read a key
+another way that no record holds (a module body's `Application.get_env`
+that the portal's tracer did not see) installs under any value of that
+key, and runs with code compiled without it. This is the gap the host
+client accepts for `config.exs` too: its source scan
+(`lib/precompiled/source_scan.ex`) leaves module-body config reads to the
+tracer on the portal's side. On a device, where install/2 alone always
+compared with the firmware's own config, `mix_install/2` makes it reachable
+from a notebook.
+*Fix:* configure such a package in the firmware instead.
+
+**For a firmware app only its `.app`'s reads are compared.** When
+`config:` changes a key, an app the firmware has is checked against the
+`compile_env` its `.app` records, which Mix writes for
+`Application.compile_env/3` and nothing else: a module body's
+`Application.get_env`, or Logger's compile-time keys, read by a firmware
+app are not seen, and the app keeps running with code compiled under the
+firmware's value. (An app this library installed is compared with every
+read its build was matched on, which the store keeps.)
+*Fix:* change such a key in the firmware's config, not in a notebook.
+
 ## Upgrading from an older version
 
 **Older installs are not rechecked.** Builds installed by a version of this

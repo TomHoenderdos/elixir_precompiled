@@ -97,8 +97,9 @@ defmodule Precompiled.InstallError do
 
   def text({:installed_version, app, vsn, req}) do
     "#{app} #{vsn}, installed earlier in this VM, does not match #{inspect(req)}; a loaded " <>
-      "app is never replaced: run Precompiled.uninstall(#{inspect(app)}) and then this again, " <>
-      "or reboot (nothing installed is loaded at boot)"
+      "app is never replaced: run Precompiled.uninstall(#{inspect(app)}) (with cascade: true " <>
+      "when other installed apps need it) and then this again, or reboot (nothing installed " <>
+      "is loaded at boot)"
   end
 
   def text({:config_protected, app, kind}) do

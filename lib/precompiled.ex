@@ -267,7 +267,9 @@ defmodule Precompiled do
     * A dep the device has, in its firmware or installed earlier in this
       VM, is skipped when its version meets the requirement (any version
       when none is given). Another version raises: nothing present is
-      replaced.
+      replaced. OTP's versions read as OTP shortens them (`10.4` is
+      `10.4.0`); a four-part one (`11.7.8.1`) is checked against no
+      requirement.
     * Everything else installs in one `install/2` call, so its closure,
       optional dependency and conflict rules see the whole list.
     * The same deps again (a notebook re-run) install nothing and ask the
@@ -284,7 +286,7 @@ defmodule Precompiled do
   | `:env` | `:prod` taken; refused otherwise: builds are compiled as `:prod`. |
   | `:compile`, `:manager`, a non-empty `:system_env`, `app: false` | Refused: Mix would build the dependency another way. |
   | `:only`, `:targets` | Refused: a device has no Mix env or target to pick deps by. |
-  | `:runtime` | `false`: installed and loaded, not started. |
+  | `:runtime` | `false`: installed and loaded, not started. The others are then started after the install, and one that fails to start raises with the apps left loaded. |
   | `:override`, `:optional`, `:warn_if_outdated` | Ignored: a device pins every dependency to the exact version the build that needs it was compiled with, and refuses a conflict rather than overriding it. |
   | anything else | Refused. |
 
@@ -292,7 +294,7 @@ defmodule Precompiled do
 
   | Option | Here |
   | --- | --- |
-  | `:config` | Put into the application env (`persistent: true`) before anything is planned, as `Mix.install/2` does before it compiles: builds are compared with these values. It raises, changing nothing, when it changes a key that an app the device has read at compile time. It stays put when the install then fails. |
+  | `:config` | Put into the application env (`persistent: true`) before anything is planned, as `Mix.install/2` does before it compiles: builds are compared with these values. It raises, changing nothing, when it names an app of OTP or Elixir, or one this library runs on or reads (itself, its runtime closure, `castore`, `nerves_runtime`, `nerves_time`): those decide how this call and every later one verifies, connects and reads the device. It raises too when it changes a key that an app the device has read at compile time, as far as that is known: for an app installed earlier, the reads its build was matched on and its `.app`'s; for a firmware app, only its `.app`'s, which Mix writes for `Application.compile_env/3` only. An app whose reads cannot be told refuses `config:` for it. The checks, the put and the install run under the store's lock; nothing is put when the call is refused. It stays put when the install then fails. |
   | `:start_applications` | `false` loads without starting. |
   | `:elixir` | Raises when this Elixir misses it. |
   | `:verbose` | `true` prints `install/2`'s lines whatever the firmware's `quiet` says, and one line per dep skipped. |

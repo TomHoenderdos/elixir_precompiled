@@ -10,10 +10,19 @@
   firmware has, or one installed earlier in this VM, is skipped when its version meets the
   requirement, and raises naming the app, its version and the requirement when it does not; the
   rest installs in one `install/2` call, so the closure, optional dependency and conflict rules
-  see the whole list, and running the same cell again asks the source nothing. `config:` is put
-  into the application env before anything is planned, as `Mix.install/2` puts it before it
-  compiles, so builds are compared with those values; it raises, changing nothing, when it would
-  change what an app on the device read at compile time, or set `:precompiled`'s own config. A
+  see the whole list, and running the same cell again asks the source nothing. OTP's versions
+  read as OTP shortens them (`10.4` is `10.4.0`); a four-part one (`11.7.8.1`) is checked against
+  no requirement. `config:` is put into the application env before anything is planned, as
+  `Mix.install/2` puts it before it compiles, so builds are compared with those values. It raises,
+  changing nothing, for an app of OTP or Elixir, `:precompiled`, its runtime closure and the apps
+  it reads for trust, transport and device facts (`castore`, `nerves_runtime`, `nerves_time`),
+  whose env would change how every later install in the VM verifies and connects; and when it
+  changes a key an app on the device read at compile time: for an app installed earlier, every
+  read its build was matched on (the store entry now keeps them) and its `.app`'s, for a firmware
+  app only its `.app`'s, which Mix writes for `Application.compile_env/3` only (see Known
+  limitations). An app whose reads cannot be told, such as an entry an older client installed,
+  refuses `config:` for it. The checks, the put and the install run as one step under the store's
+  lock, so a refused call puts nothing and two notebooks at once cannot interleave. A
   dependency or `Mix.install/2` option that a device cannot honour raises, naming it: `path:`,
   `git:` and the other git options, `organization:`, another `repo:` or `hex:` package, `env:`
   other than `:prod`, `compile:`, `manager:`, a non-empty `system_env:`, `app: false`, `only:`,

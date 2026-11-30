@@ -55,8 +55,9 @@ defmodule Precompiled.InstallErrorTest do
 
     assert message({:installed_version, :kino, "0.14.2", "~> 0.15"}) ==
              ~s(kino 0.14.2, installed earlier in this VM, does not match "~> 0.15"; a loaded ) <>
-               "app is never replaced: run Precompiled.uninstall(:kino) and then this again, " <>
-               "or reboot (nothing installed is loaded at boot)"
+               "app is never replaced: run Precompiled.uninstall(:kino) (with cascade: true " <>
+               "when other installed apps need it) and then this again, or reboot (nothing " <>
+               "installed is loaded at boot)"
 
     assert message(
              {:config_compile_env, :nx, "0.9.0", :firmware, "compile_env differs: nx [:backend]"}
