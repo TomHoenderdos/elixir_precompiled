@@ -1,0 +1,367 @@
+# SPDX-FileCopyrightText: 2026 Tom Hoenderdos
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+defmodule PrecompiledMixInstallTest do
+  # Precompiled.mix_install/2 against the local fixture server, as
+  # PrecompiledTest drives install/2: installs load into this VM, so every
+  # test removes what it loaded on exit.
+  use ExUnit.Case, async: false
+  import ExUnit.CaptureIO
+  import Precompiled.DeviceFixture
+  alias Precompiled.Fixture
+  alias Precompiled.InstallError
+
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: dir} do
+    Application.put_env(:precompiled, :test_seams, true)
+    start_supervised!(Precompiled.TestServer)
+    fixture = Fixture.new(dir, offline_key: true)
+
+    # A device with no Nerves system on this VM's Elixir and OTP. Its
+    # firmware apps are the fixture's: logger 1.20.3 among them.
+    env =
+      env(
+        system: nil,
+        otp: System.otp_release(),
+        elixir: System.version(),
+        cpu: to_string(:erlang.system_info(:system_architecture))
+      )
+
+    opts = [
+      source: Fixture.base_url(),
+      root: fixture.root_path,
+      dir: Path.join(dir, "store"),
+      env: env,
+      quiet: true
+    ]
+
+    on_exit(fn -> unload_all(opts) end)
+    %{fixture: fixture, opts: opts}
+  end
+
+  defp unload_all(opts) do
+    store = Keyword.take(opts, [:dir, :quiet])
+
+    with items when is_list(items) <- Precompiled.list(store) do
+      for %{loaded?: true, app: app} <- items,
+          do: Precompiled.uninstall(app, store ++ [force: true, cascade: true])
+    end
+  end
+
+  defp publish(f, builds) do
+    Fixture.publish(
+      f,
+      Map.new(builds, fn {name, vsn, build} -> {name, manifest(%{vsn => [build]})} end)
+    )
+  end
+
+  defp loaded?(app), do: List.keymember?(Application.loaded_applications(), app, 0)
+  defp started?(app), do: List.keymember?(Application.started_applications(), app, 0)
+  defp batches(), do: Fixture.requests_to("/precompiled/batch.json")
+
+  # The app env a test's config: put, removed again on exit.
+  defp clean_env(app, key) do
+    on_exit(fn -> Application.delete_env(app, key, persistent: true) end)
+  end
+
+  test "no deps is :ok and asks the source nothing", %{opts: opts} do
+    assert Precompiled.mix_install([], opts) == :ok
+    assert Fixture.requests() == []
+  end
+
+  test "every dep shape installs in one call, and the apps start", %{
+    fixture: f,
+    opts: opts,
+    tmp_dir: dir
+  } do
+    publish(f, [
+      {"demo_ma", "1.0.0", publish_app(f, dir, :demo_ma, "1.0.0")},
+      {"demo_mb", "1.2.0", publish_app(f, dir, :demo_mb, "1.2.0")},
+      {"demo_mc", "0.3.0", publish_app(f, dir, :demo_mc, "0.3.0")},
+      {"demo_md", "2.0.0", publish_app(f, dir, :demo_md, "2.0.0")}
+    ])
+
+    deps = [
+      :demo_ma,
+      {:demo_mb, "~> 1.2"},
+      {:demo_mc, override: true},
+      {:demo_md, "2.0.0", optional: true}
+    ]
+
+    assert Precompiled.mix_install(deps, opts) == :ok
+    assert batches() == 1
+    for app <- [:demo_ma, :demo_mb, :demo_mc, :demo_md], do: assert(started?(app), "#{app}")
+  end
+
+  test "an optional dependency in the same list installs with the package that names it", %{
+    fixture: f,
+    opts: opts,
+    tmp_dir: dir
+  } do
+    kino = publish_app(f, dir, :demo_kino2, "0.19.1")
+
+    axon =
+      publish_app(f, dir, :demo_axon2, "0.9.0",
+        deps: [demo_kino2: kino],
+        optional: [:demo_kino2]
+      )
+
+    publish(f, [{"demo_kino2", "0.19.1", kino}, {"demo_axon2", "0.9.0", axon}])
+
+    out =
+      capture_io(fn ->
+        assert Precompiled.mix_install([:demo_axon2, :demo_kino2], Keyword.delete(opts, :quiet)) ==
+                 :ok
+      end)
+
+    assert loaded?(:demo_axon2) and loaded?(:demo_kino2)
+    refute out =~ "skipped optional"
+    assert batches() == 1
+  end
+
+  describe "what the device has" do
+    test "a firmware app that meets the requirement is skipped, with no request", %{opts: opts} do
+      assert Precompiled.mix_install([:logger, {:logger, "~> 1.20"}], opts) == :ok
+      assert Fixture.requests() == []
+    end
+
+    test "a firmware app is skipped and the rest installs", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      publish(f, [{"demo_fw", "1.0.0", publish_app(f, dir, :demo_fw, "1.0.0")}])
+      assert Precompiled.mix_install([{:logger, ">= 1.0.0"}, :demo_fw], opts) == :ok
+      assert started?(:demo_fw)
+    end
+
+    test "a firmware app at another version raises, naming it, before any request", %{
+      opts: opts
+    } do
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install([:demo_never, {:logger, "~> 9.0"}], opts)
+        end
+
+      assert e.reason == {:firmware_version, :logger, "1.20.3", "~> 9.0"}
+      assert e.message =~ ~s(the firmware has logger 1.20.3, which does not match "~> 9.0")
+      assert Fixture.requests() == []
+    end
+
+    test "a re-run of the same deps installs nothing and asks nothing", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      publish(f, [{"demo_rr", "1.0.0", publish_app(f, dir, :demo_rr, "1.0.0")}])
+      assert Precompiled.mix_install([{:demo_rr, "~> 1.0"}], opts) == :ok
+      Fixture.clear_requests()
+
+      assert Precompiled.mix_install([{:demo_rr, "~> 1.0"}], opts) == :ok
+      assert Fixture.requests() == []
+    end
+
+    test "a re-run with a requirement the installed version misses raises; one more dep installs",
+         %{fixture: f, opts: opts, tmp_dir: dir} do
+      publish(f, [
+        {"demo_r1", "1.0.0", publish_app(f, dir, :demo_r1, "1.0.0")},
+        {"demo_r2", "1.0.0", publish_app(f, dir, :demo_r2, "1.0.0")}
+      ])
+
+      assert Precompiled.mix_install([:demo_r1], opts) == :ok
+
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install([{:demo_r1, "~> 2.0"}], opts)
+        end
+
+      assert e.reason == {:installed_version, :demo_r1, "1.0.0", "~> 2.0"}
+      assert e.message =~ "Precompiled.uninstall(:demo_r1)"
+
+      assert Precompiled.mix_install([:demo_r1, :demo_r2], opts) == :ok
+
+      assert [%{app: :demo_r1}, %{app: :demo_r2}] =
+               Precompiled.list(Keyword.take(opts, [:dir]) ++ [quiet: true])
+    end
+  end
+
+  test "a dep option a device cannot honour raises before any request", %{opts: opts} do
+    for dep <- [
+          {:demo_p, path: "../p"},
+          {:demo_p, git: "https://example.com/p.git"},
+          {:demo_p, "~> 1.0", only: :test}
+        ] do
+      e = assert_raise InstallError, fn -> Precompiled.mix_install([:demo_q, dep], opts) end
+      assert {:dep_option, :demo_p, _, _} = e.reason
+      assert e.message =~ "demo_p: "
+    end
+
+    assert Fixture.requests() == []
+  end
+
+  test "bad input raises InstallError, never FunctionClauseError", %{opts: opts} do
+    assert %{reason: {:bad_dep, "recon"}} =
+             assert_raise(InstallError, fn -> Precompiled.mix_install(["recon"], opts) end)
+
+    assert %{reason: {:bad_dep, :recon}} =
+             assert_raise(InstallError, fn -> Precompiled.mix_install(:recon, opts) end)
+
+    assert %{reason: {:bad_option, :dry_rn}} =
+             assert_raise(InstallError, fn ->
+               Precompiled.mix_install([], opts ++ [dry_rn: true])
+             end)
+
+    assert %{reason: {:mix_option, :lockfile, "mix.lock"}} =
+             assert_raise(InstallError, fn ->
+               Precompiled.mix_install([:logger], opts ++ [lockfile: "mix.lock"])
+             end)
+
+    assert Fixture.requests() == []
+  end
+
+  test "elixir: that this Elixir misses raises as Mix.install/2 does", %{opts: opts} do
+    e =
+      assert_raise InstallError, fn ->
+        Precompiled.mix_install([:logger], opts ++ [elixir: "~> 99.0"])
+      end
+
+    assert e.reason == {:elixir, "~> 99.0", System.version()}
+    assert Precompiled.mix_install([:logger], opts ++ [elixir: ">= 1.17.0"]) == :ok
+  end
+
+  describe "starting" do
+    test "runtime: false loads a dep without starting it", %{fixture: f, opts: opts, tmp_dir: dir} do
+      publish(f, [
+        {"demo_rt", "1.0.0", publish_app(f, dir, :demo_rt, "1.0.0")},
+        {"demo_rs", "1.0.0", publish_app(f, dir, :demo_rs, "1.0.0")}
+      ])
+
+      assert Precompiled.mix_install([{:demo_rt, runtime: false}, :demo_rs], opts) == :ok
+      assert loaded?(:demo_rt) and not started?(:demo_rt)
+      assert started?(:demo_rs)
+    end
+
+    test "start_applications: false starts nothing", %{fixture: f, opts: opts, tmp_dir: dir} do
+      publish(f, [{"demo_ns", "1.0.0", publish_app(f, dir, :demo_ns, "1.0.0")}])
+      assert Precompiled.mix_install([:demo_ns], opts ++ [start_applications: false]) == :ok
+      assert loaded?(:demo_ns) and not started?(:demo_ns)
+    end
+  end
+
+  describe "config:" do
+    test "is in the env the builds are compared with: a build that read the key unset is refused",
+         %{fixture: f, opts: opts, tmp_dir: dir} do
+      clean_env(:demo_cu, :mode)
+      build = publish_app(f, dir, :demo_cu, "1.0.0", compile_env: [{:demo_cu, [:mode], :error}])
+      publish(f, [{"demo_cu", "1.0.0", build}])
+
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install([:demo_cu], opts ++ [config: [demo_cu: [mode: :fast]]])
+        end
+
+      # The build's manifest and its .app both name the read.
+      assert {:no_build, "demo_cu", "compile_env differs: demo_cu [:mode]" <> _} = e.reason
+      refute loaded?(:demo_cu)
+    end
+
+    test "a build that read the configured value installs, and keeps the value", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      clean_env(:demo_ce, :mode)
+
+      build =
+        publish_app(f, dir, :demo_ce, "1.0.0", compile_env: [{:demo_ce, [:mode], {:ok, :fast}}])
+
+      publish(f, [{"demo_ce", "1.0.0", build}])
+
+      # Without config: the device's env misses the value it was built with.
+      assert %{reason: {:no_build, "demo_ce", "compile_env differs: demo_ce [:mode]" <> _}} =
+               assert_raise(InstallError, fn -> Precompiled.mix_install([:demo_ce], opts) end)
+
+      assert Precompiled.mix_install([:demo_ce], opts ++ [config: [demo_ce: [mode: :fast]]]) ==
+               :ok
+
+      assert Application.get_env(:demo_ce, :mode) == :fast
+
+      # A re-run with another value: the installed build read :fast.
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install([:demo_ce], opts ++ [config: [demo_ce: [mode: :slow]]])
+        end
+
+      assert e.reason ==
+               {:config_compile_env, :demo_ce, "1.0.0", :installed,
+                "compile_env differs: demo_ce [:mode]"}
+
+      assert Application.get_env(:demo_ce, :mode) == :fast
+
+      # The same config again is a re-run.
+      assert Precompiled.mix_install([:demo_ce], opts ++ [config: [demo_ce: [mode: :fast]]]) ==
+               :ok
+    end
+  end
+
+  describe "output" do
+    test "a failed install raises the miss's text and prints no tuple", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      publish(f, [{"demo_nb", "1.0.0", publish_app(f, dir, :demo_nb, "1.0.0")}])
+
+      out =
+        capture_io(fn ->
+          e =
+            assert_raise InstallError, fn ->
+              Precompiled.mix_install([{:demo_nb, "~> 9.0"}], Keyword.delete(opts, :quiet))
+            end
+
+          assert e.reason == {:no_build, "demo_nb", "no version matches ~> 9.0"}
+
+          assert e.message ==
+                   "no build of demo_nb matches this device: no version matches ~> 9.0"
+        end)
+
+      refute out =~ "{:"
+    end
+
+    test "prints install/2's lines, and with verbose: true the deps it skips", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      publish(f, [{"demo_vb", "1.0.0", publish_app(f, dir, :demo_vb, "1.0.0")}])
+      loud = Keyword.delete(opts, :quiet)
+
+      out = capture_io(fn -> assert Precompiled.mix_install([:logger, :demo_vb], loud) == :ok end)
+      assert out =~ ~r/precompiled: demo_vb 1.0.0 +OK/
+      refute out =~ "logger"
+
+      out =
+        capture_io(fn ->
+          assert Precompiled.mix_install([:logger, :demo_vb], loud ++ [verbose: true]) == :ok
+        end)
+
+      assert out =~ ~r/precompiled: logger 1.20.3 +OK +in the firmware/
+      assert out =~ ~r/precompiled: demo_vb 1.0.0 +OK +installed earlier/
+    end
+  end
+
+  test "a call refused before it installs records that no install ran", %{
+    fixture: f,
+    opts: opts,
+    tmp_dir: dir
+  } do
+    publish(f, [{"demo_rec", "1.0.0", publish_app(f, dir, :demo_rec, "1.0.0")}])
+    assert Precompiled.mix_install([:demo_rec], opts) == :ok
+    assert {:ok, _} = Precompiled.Device.Outcome.read(opts[:dir])
+
+    assert_raise InstallError, fn -> Precompiled.mix_install([{:demo_rec, path: "x"}], opts) end
+    assert Precompiled.Device.Outcome.read(opts[:dir]) == {:error, :no_install}
+  end
+end

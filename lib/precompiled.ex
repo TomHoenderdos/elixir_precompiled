@@ -156,6 +156,7 @@ defmodule Precompiled do
   alias Precompiled.Device.Env
   alias Precompiled.Device.Libs
   alias Precompiled.Device.Loader
+  alias Precompiled.Device.MixInstall
   alias Precompiled.Device.Outcome
   alias Precompiled.Device.Output
   alias Precompiled.Device.Plan
@@ -211,6 +212,17 @@ defmodule Precompiled do
   @spec install(request() | [request()], keyword()) ::
           {:ok, [Precompiled.Installed.t()]} | {:ok, Precompiled.Plan.t()} | {:error, term()}
   def install(request, opts \\ []) do
+    request |> install_result(opts) |> said(opts)
+  rescue
+    e -> {:error, {:internal, Exception.message(e)}}
+  catch
+    kind, reason when kind in [:exit, :throw] ->
+      {:error, {:internal, inspect({kind, reason})}}
+  end
+
+  # install/2 without the line it prints for an error: mix_install/2
+  # raises the error instead.
+  defp install_result(request, opts) do
     with {:ok, requests} <- normalize(request),
          :ok <- enabled(),
          {:ok, merged} <- normalize_opts(opts, install_keys()),
@@ -221,12 +233,177 @@ defmodule Precompiled do
     else
       error -> refused_early(error, opts)
     end
-    |> said(opts)
   rescue
     e -> {:error, {:internal, Exception.message(e)}}
   catch
     kind, reason when kind in [:exit, :throw] ->
       {:error, {:internal, inspect({kind, reason})}}
+  end
+
+  @doc """
+  `Mix.install/2` on a running device: installs `deps` with one
+  `install/2` call, skipping what the device already has. Returns `:ok`,
+  or raises `Precompiled.InstallError`, whose message says why in words.
+  For a runtime with no Mix, such as Nerves Livebook's:
+
+      defmodule Mix do
+        def install(deps, opts \\\\ []), do: Precompiled.mix_install(deps, opts)
+      end
+
+      Precompiled.mix_install([:recon, {:circuits_gpio, "~> 2.3"}])
+      Precompiled.mix_install([:demo], config: [demo: [mode: :fast]])
+
+  `deps` takes every shape `Mix.install/2` takes: `:app`,
+  `{:app, requirement}`, `{:app, opts}` and `{:app, requirement, opts}`,
+  for Hex packages.
+
+    * A dep the device has, in its firmware or installed earlier in this
+      VM, is skipped when its version meets the requirement (any version
+      when none is given). Another version raises: nothing present is
+      replaced.
+    * Everything else installs in one `install/2` call, so its closure,
+      optional dependency and conflict rules see the whole list.
+    * The same deps again (a notebook re-run) install nothing and ask the
+      source nothing. A call with more deps installs the new ones, where
+      `Mix.install/2` would raise: a device's VM outlives a notebook.
+
+  A dependency option a device cannot honour raises, naming the dep and
+  the option:
+
+  | Option | Here |
+  | --- | --- |
+  | `:git`, `:github`, `:path`, `:in_umbrella` and the git options, `:organization` | Refused: only signed builds of public Hex packages exist. |
+  | `:repo`, `:hex` | Taken when they name hex.pm (`"hexpm"`) and the app's own package; refused otherwise. |
+  | `:env` | `:prod` taken; refused otherwise: builds are compiled as `:prod`. |
+  | `:compile`, `:manager`, a non-empty `:system_env`, `app: false` | Refused: Mix would build the dependency another way. |
+  | `:only`, `:targets` | Refused: a device has no Mix env or target to pick deps by. |
+  | `:runtime` | `false`: installed and loaded, not started. |
+  | `:override`, `:optional`, `:warn_if_outdated` | Ignored: a device pins every dependency to the exact version the build that needs it was compiled with, and refuses a conflict rather than overriding it. |
+  | anything else | Refused. |
+
+  The options of `Mix.install/2`:
+
+  | Option | Here |
+  | --- | --- |
+  | `:config` | Put into the application env (`persistent: true`) before anything is planned, as `Mix.install/2` does before it compiles: builds are compared with these values. It raises, changing nothing, when it changes a key that an app the device has read at compile time. It stays put when the install then fails. |
+  | `:start_applications` | `false` loads without starting. |
+  | `:elixir` | Raises when this Elixir misses it. |
+  | `:verbose` | `true` prints `install/2`'s lines whatever the firmware's `quiet` says, and one line per dep skipped. |
+  | `:config_path`, `:lockfile`, a non-empty `:system_env` | Refused: a device cannot check a build against a config file's env, a lock's versions or variables set for the compile. |
+  | `:force`, `:consolidate_protocols`, `:compilers`, `:stop_unused_applications`, `:runtime_config` | Ignored: they change no build here. A cached build is checked against the current batch on every install, so `force: true` would fetch the same bytes. |
+
+  Any other option is `install/2`'s (`:source` as a `file://` bundle,
+  `:dir`, `:quiet`, ...), except `:dry_run`, `:report` and `:start`, which
+  raise. The firmware's `:device` config applies as for `install/2`. A
+  call refused before it installs records that no install ran, as
+  `install/2` does, for `report/1`.
+  """
+  @spec mix_install([term()], keyword()) :: :ok
+  def mix_install(deps, opts \\ []) do
+    case mix_installed(deps, opts) do
+      :ok -> :ok
+      {:error, reason} -> raise Precompiled.InstallError, reason: reason
+    end
+  end
+
+  defp mix_installed(deps, opts) do
+    case mix_ready(deps, opts) do
+      {:ok, ready} -> mix_apply(ready)
+      error -> refused_early(error, opts)
+    end
+  rescue
+    e -> {:error, {:internal, Exception.message(e)}}
+  catch
+    kind, reason when kind in [:exit, :throw] ->
+      {:error, {:internal, inspect({kind, reason})}}
+  end
+
+  # Everything decided before anything changes: the deps, the options, what
+  # the device has and whether config: may be put.
+  defp mix_ready(deps, opts) do
+    with {:ok, deps} <- MixInstall.deps(deps),
+         {:ok, mix, call} <- MixInstall.options(opts, System.version()),
+         {:ok, merged} <- normalize_opts(call, install_keys()),
+         :ok <- config_only(call) do
+      env = Keyword.get_lazy(merged, :env, &Env.load/0)
+      active = loaded_installs(merged[:dir])
+      present = present_apps(active, env)
+
+      with {:ok, absent, skipped} <- MixInstall.present(deps, active, env.present),
+           :ok <-
+             MixInstall.config_conflict(mix.config, present, &app_props/1, &CompileEnv.lookup/2) do
+        {:ok, %{absent: absent, skipped: skipped, mix: mix, call: call}}
+      end
+    end
+  end
+
+  defp mix_apply(%{mix: mix, call: call} = ready) do
+    if mix.config != [], do: Application.put_all_env(mix.config, persistent: true)
+    if mix.verbose?, do: for(s <- ready.skipped, do: Output.put(skipped_line(s), false))
+
+    # install/2 starts what it installs, unless a dep it installs is
+    # runtime: false: then it only loads, and the rest is started here.
+    not_started = for d <- ready.absent, not d.start?, do: d.app
+    call_starts? = mix.start? and not_started == []
+
+    with {:ok, installed} <- install_absent(ready.absent, Keyword.put(call, :start, call_starts?)) do
+      ours = if mix.start? and not call_starts?, do: Enum.map(installed, & &1.app), else: []
+      have = for {d, _vsn, _where} <- ready.skipped, mix.start? and d.start?, do: d.app
+      start_all((ours -- not_started) ++ have)
+    end
+  end
+
+  defp install_absent([], _opts), do: {:ok, []}
+
+  defp install_absent(deps, opts) do
+    deps
+    |> Enum.map(fn %{app: app, req: req} -> if req, do: {app, req}, else: app end)
+    |> install_result(opts)
+  end
+
+  # Mix.install/2 starts every dep but those it was told not to; one that
+  # does not start raises, the apps staying loaded.
+  defp start_all(apps) do
+    Enum.find_value(Enum.uniq(apps), :ok, fn app ->
+      case Application.ensure_all_started(app, :temporary) do
+        {:ok, _started} -> nil
+        {:error, why} -> {:error, {:start_failed, app, why}}
+      end
+    end)
+  end
+
+  defp skipped_line({dep, vsn, where}) do
+    detail = if where == :firmware, do: "in the firmware", else: "installed earlier"
+    Output.line("#{dep.app} #{vsn}", "OK", detail)
+  end
+
+  # What this library loaded in this VM from the store, app => version.
+  defp loaded_installs(dir) do
+    dir = Path.expand(dir)
+
+    case Store.check_root(dir) do
+      :ok -> active(Store.list(dir))
+      _ -> %{}
+    end
+  end
+
+  defp present_apps(active, env) do
+    Enum.map(active, fn {app, vsn} -> {app, vsn, :installed} end) ++
+      for {app, %{vsn: vsn}} <- env.present,
+          not Map.has_key?(active, app),
+          do: {app, vsn, :firmware}
+  end
+
+  # The .app an app on the code path was loaded from: the firmware's own,
+  # or the store's (verified when it was installed).
+  defp app_props(app) do
+    with dir when is_list(dir) <- :code.lib_dir(app),
+         {:ok, bytes} <- File.read(Path.join([List.to_string(dir), "ebin", "#{app}.app"])),
+         {:ok, props} <- Source.parse_app(bytes, Atom.to_string(app)) do
+      {:ok, props}
+    else
+      _ -> :error
+    end
   end
 
   @doc """

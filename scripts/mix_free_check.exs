@@ -26,10 +26,10 @@
 # Run on the prod build: MIX_ENV=prod mix compile, then
 # elixir scripts/mix_free_check.exs _build/prod/lib/precompiled/ebin.
 defmodule MixFreeCheck do
-  # The device API: Precompiled and its structs. Every other Precompiled.*
-  # module outside Precompiled.Device is host code, checked only when the
-  # device layer reaches it.
-  @api [Precompiled, Precompiled.Installed, Precompiled.Plan]
+  # The device API: Precompiled, its structs and its exception. Every
+  # other Precompiled.* module outside Precompiled.Device is host code,
+  # checked only when the device layer reaches it.
+  @api [Precompiled, Precompiled.InstallError, Precompiled.Installed, Precompiled.Plan]
   @allowed_calls [{Precompiled.Output, Mix, :shell, 0}]
   @allowed_atoms [{Precompiled.Output, Mix}, {Precompiled.Fetch, Hex.SCM}]
 

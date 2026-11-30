@@ -243,6 +243,9 @@ defmodule Precompiled.DeviceFixture do
       rather than `applications`.
     * `:optional` - dependency apps also listed as `optional_applications`,
       as Mix lists an optional dependency.
+    * `:compile_env` - `[{app, path, {:ok, value} | :error}]`, the reads
+      its compile recorded: in the `.app`, as Elixir writes them, and as
+      the build's `compile_env` items.
   """
   @spec publish_app(map(), Path.t(), atom(), String.t(), keyword()) :: map()
   def publish_app(fixture, dir, app, vsn, opts \\ []) do
@@ -273,6 +276,11 @@ defmodule Precompiled.DeviceFixture do
       rewrite_app(root, app, &Keyword.put(&1, :optional_applications, optional))
     end
 
+    compile_env = Keyword.get(opts, :compile_env, [])
+
+    if compile_env != [],
+      do: rewrite_app(root, app, &Keyword.put(&1, :compile_env, compile_env))
+
     for {path, bytes} <- Keyword.get(opts, :priv, []) do
       target = Path.join(root, path)
       File.mkdir_p!(Path.dirname(target))
@@ -299,7 +307,8 @@ defmodule Precompiled.DeviceFixture do
       deps: dep_map,
       run_id: "r-#{app}-#{vsn}",
       ebin: ebin,
-      priv: priv
+      priv: priv,
+      compile_env: Precompiled.Match.compile_env_items(compile_env: compile_env)
     )
   end
 
