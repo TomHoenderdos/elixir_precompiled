@@ -14,9 +14,14 @@ defmodule Precompiled.CompileEnv do
     with {:ok, app_atom} <- safe_existing_atom(app),
          {:ok, first_atom} <- safe_existing_atom(first),
          {:ok, value} <- Application.fetch_env(app_atom, first_atom) do
-      Enum.reduce_while(rest, {:ok, value}, &step/2)
+      dig(value, rest)
     end
   end
+
+  @doc false
+  # What lookup/2 finds under `path` inside a key's `value`.
+  @spec dig(term(), [String.t()]) :: {:ok, term()} | :error
+  def dig(value, path), do: Enum.reduce_while(path, {:ok, value}, &step/2)
 
   defp step(key, {:ok, v}) do
     case safe_existing_atom(key) do

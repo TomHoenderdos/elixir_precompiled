@@ -17,6 +17,9 @@ defmodule Precompiled.Device.MixInstall do
   # system_env) or picks deps by a Mix env or target (only, targets) is
   # refused, and so is any option this module does not know.
 
+  alias Precompiled.CompileEnv
+  alias Precompiled.Match
+
   @type dep :: %{app: atom(), req: String.t() | nil, start?: boolean()}
 
   # Options a device cannot honour whatever their value.
@@ -166,10 +169,13 @@ defmodule Precompiled.Device.MixInstall do
   defp mix_option({key, value}) when key in @booleans or key == :verbose,
     do: if(is_boolean(value), do: nil, else: {:error, {:bad_option, key}})
 
+  # Application.put_all_env/2's shape, with no app or key twice (it raises
+  # on either).
   defp mix_option({:config, config}) do
-    if Keyword.keyword?(config) and Enum.all?(config, fn {_app, kw} -> Keyword.keyword?(kw) end),
-      do: nil,
-      else: {:error, {:bad_option, :config}}
+    if Keyword.keyword?(config) and unique_keys?(config) and
+         Enum.all?(config, fn {_app, kw} -> Keyword.keyword?(kw) and unique_keys?(kw) end),
+       do: nil,
+       else: {:error, {:bad_option, :config}}
   end
 
   defp mix_option({:compilers, value}),
@@ -197,6 +203,8 @@ defmodule Precompiled.Device.MixInstall do
     do: refused(:system_env, value)
 
   defp mix_option({:system_env, _value}), do: bad(:system_env)
+
+  defp unique_keys?(kw), do: length(Keyword.keys(kw)) == length(Enum.uniq(Keyword.keys(kw)))
 
   defp bad(key), do: {:error, {:bad_option, key}}
   defp refused(key, value), do: {:error, {:mix_option, key, value}}
@@ -262,4 +270,65 @@ defmodule Precompiled.Device.MixInstall do
       _ -> false
     end
   end
+
+  ## config: against what the device has
+
+  @type present_app :: {atom(), String.t(), :installed | :firmware}
+
+  @doc false
+  # Mix.install/2 compiles every dep with `config` in the application env.
+  # A device cannot recompile what it already has, so every present app
+  # (the firmware's, and those installed earlier) whose .app recorded a
+  # compile_env read of a key `config` sets must have read the value
+  # `config` sets, or the call is refused: its compiled code would not
+  # match the config it then runs with. A key `config` leaves at its
+  # current value (`current`, CompileEnv.lookup/2) changes nothing and is
+  # not compared. `read` gives an app's .app properties, or :error when
+  # it cannot be read: such an app is not compared.
+  @spec config_conflict(
+          keyword(),
+          [present_app()],
+          (atom() -> {:ok, keyword()} | :error),
+          (String.t(), [String.t()] -> {:ok, term()} | :error)
+        ) :: :ok | {:error, term()}
+  def config_conflict([], _apps, _read, _current), do: :ok
+
+  def config_conflict(config, apps, read, current) do
+    Enum.find_value(apps, :ok, fn {app, vsn, where} ->
+      with {:ok, props} <- read.(app),
+           true <- is_list(props[:compile_env] || []),
+           text when is_binary(text) <- changed(Match.compile_env_items(props), config, current) do
+        {:error, {:config_compile_env, app, vsn, where, text}}
+      else
+        _ -> nil
+      end
+    end)
+  end
+
+  # The first item whose value `config` changes to another than the one
+  # recorded, as Match's compile_env text.
+  defp changed(items, config, current) do
+    Enum.find_value(items, fn %{"app" => app, "path" => path} = item ->
+      with {:ok, new} <- configured(config, app, path),
+           {:miss, reason} <- Match.compile_env_reason([item], fn _app, _path -> new end),
+           false <- new === current.(app, path) do
+        reason.text
+      else
+        _ -> nil
+      end
+    end)
+  end
+
+  # What the app env holds under `path` once `config` is put, when `config`
+  # sets its app's key; :untouched when it does not.
+  defp configured(config, app, [key | rest]) do
+    with {_app, kw} <- Enum.find(config, fn {a, _kw} -> Atom.to_string(a) == app end),
+         {_key, value} <- Enum.find(kw, fn {k, _v} -> Atom.to_string(k) == key end) do
+      {:ok, CompileEnv.dig(value, rest)}
+    else
+      _ -> :untouched
+    end
+  end
+
+  defp configured(_config, _app, []), do: :untouched
 end

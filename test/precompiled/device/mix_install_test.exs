@@ -187,7 +187,10 @@ defmodule Precompiled.Device.MixInstallTest do
         runtime_config: :x,
         system_env: "CC=clang",
         config: [demo: :not_a_keyword],
-        config: :x
+        config: :x,
+        # Application.put_all_env/2 raises on either.
+        config: [demo: [a: 1], demo: [b: 2]],
+        config: [demo: [a: 1, a: 2]]
       ]
 
       for {key, value} <- bad do
@@ -244,6 +247,98 @@ defmodule Precompiled.Device.MixInstallTest do
 
       assert MixInstall.present([dep(:kino, "~> 0.15")], active, @firmware) ==
                {:error, {:installed_version, :kino, "0.14.2", "~> 0.15"}}
+    end
+  end
+
+  describe "config_conflict/4" do
+    # The .app compile_env entries Elixir records: {app, path, {:ok, v} | :error}.
+    defp reader(by_app) do
+      fn app ->
+        case by_app[app] do
+          nil -> :error
+          compile_env -> {:ok, [vsn: ~c"1.0.0", modules: [], compile_env: compile_env]}
+        end
+      end
+    end
+
+    # The running application env before the call.
+    defp current(env) do
+      fn app, path ->
+        case env[{app, path}] do
+          nil -> :error
+          value -> {:ok, value}
+        end
+      end
+    end
+
+    @apps [{:demo_nx, "0.9.0", :firmware}, {:demo_kino, "0.14.2", :installed}]
+
+    test "config: that changes a key a present app read at compile time is refused" do
+      read = reader(%{demo_nx: [{:demo_nx, [:backend], {:ok, :binary}}]})
+
+      assert MixInstall.config_conflict([demo_nx: [backend: :exla]], @apps, read, current(%{})) ==
+               {:error,
+                {:config_compile_env, :demo_nx, "0.9.0", :firmware,
+                 "compile_env differs: demo_nx [:backend]"}}
+
+      # The same for an app installed earlier, and for a key read unset.
+      read = reader(%{demo_kino: [{:demo_kino, [:mode], :error}]})
+
+      assert MixInstall.config_conflict([demo_kino: [mode: :x]], @apps, read, current(%{})) ==
+               {:error,
+                {:config_compile_env, :demo_kino, "0.14.2", :installed,
+                 "compile_env differs: demo_kino [:mode]"}}
+    end
+
+    test "a nested read compares the value under its path" do
+      read = reader(%{demo_nx: [{:demo_nx, [:opts, :level], {:ok, 1}}]})
+      # The firmware runs with the value its demo_nx read.
+      env = current(%{{"demo_nx", ["opts", "level"]} => 1})
+      check = &MixInstall.config_conflict(&1, @apps, read, env)
+
+      assert check.(demo_nx: [opts: [level: 1, other: 2]]) == :ok
+
+      assert {:error, {:config_compile_env, :demo_nx, _, _, _}} =
+               check.(demo_nx: [opts: [level: 2]])
+
+      assert {:error, {:config_compile_env, :demo_nx, _, _, _}} = check.(demo_nx: [opts: []])
+    end
+
+    test "config: that sets the value read, or another key, or another app, passes" do
+      read =
+        reader(%{
+          demo_nx: [{:demo_nx, [:backend], {:ok, :binary}}, {:other_app, [:k], :error}],
+          demo_kino: [{:demo_kino, [:mode], {:ok, :fast}}]
+        })
+
+      check = &MixInstall.config_conflict(&1, @apps, read, current(%{}))
+
+      assert check.(demo_nx: [backend: :binary]) == :ok
+      assert check.(demo_nx: [unread_key: 1]) == :ok
+      assert check.(demo_kino: [mode: :fast], unrelated: [x: 1]) == :ok
+      assert check.([]) == :ok
+    end
+
+    test "a key config: leaves at its current value changes nothing" do
+      # The firmware's own env already differs from what demo_nx read: not
+      # this call's doing, so not refused.
+      read = reader(%{demo_nx: [{:demo_nx, [:backend], {:ok, :binary}}]})
+      env = current(%{{"demo_nx", ["backend"]} => :exla})
+
+      assert MixInstall.config_conflict([demo_nx: [backend: :exla]], @apps, read, env) == :ok
+
+      assert {:error, _} =
+               MixInstall.config_conflict([demo_nx: [backend: :torch]], @apps, read, env)
+    end
+
+    test "an app whose .app cannot be read is not compared" do
+      assert MixInstall.config_conflict(
+               [demo_nx: [backend: :exla]],
+               @apps,
+               reader(%{}),
+               current(%{})
+             ) ==
+               :ok
     end
   end
 end
