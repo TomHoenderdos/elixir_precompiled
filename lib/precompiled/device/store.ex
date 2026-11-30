@@ -413,7 +413,7 @@ defmodule Precompiled.Device.Store do
   # a torn provenance, nor a stray file inside the entry.
   defp replace_file(dir, target, bytes) do
     staging = Path.join(dir, @staging)
-    tmp = Path.join(staging, @discard <> unique())
+    tmp = Path.join(staging, temp_name(@discard))
 
     with :ok <- File.mkdir_p(staging),
          :ok <- write_file(tmp, bytes),
@@ -714,7 +714,7 @@ defmodule Precompiled.Device.Store do
   def write_outcome(dir, bytes) do
     dir = root(dir)
     path = Path.join(dir, @outcome)
-    tmp = Path.join(dir, ".outcome." <> unique())
+    tmp = Path.join(dir, temp_name(".outcome."))
 
     with :ok <- write_file(tmp, bytes),
          :ok <- :file.rename(tmp, path) do
@@ -894,4 +894,12 @@ defmodule Precompiled.Device.Store do
   end
 
   defp unique(), do: "#{System.pid()}-#{System.unique_integer([:positive])}"
+
+  @doc false
+  # The name of a temp file write_file/2 creates: `prefix` and 128 random
+  # bits. A pid and a counter can repeat after a reboot (a device boots the
+  # same way each time), and a file a power loss left under such a name
+  # would make the exclusive write fail; a random name never meets one.
+  @spec temp_name(String.t()) :: String.t()
+  def temp_name(prefix), do: prefix <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
 end

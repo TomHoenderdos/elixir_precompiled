@@ -322,6 +322,23 @@ defmodule Precompiled.Device.OutcomeTest do
       assert %{"version" => "9.9.9"} = Enum.find(body["lock"], &(&1["name"] == "pkg_1"))
     end
 
+    test "a temp file a power loss left behind never stops the next record", %{tmp_dir: dir} do
+      :ok = Store.ensure_root(dir)
+      lines = Outcome.missed("demo_a", Reason.new(:not_in_batch, []), "1.0.0")
+      :ok = Outcome.record(dir, facts(lines, %{listed: ["demo_a"]}))
+      # A device boots the same way each time: the BEAM may get the same
+      # OS pid and reach the same counter values as the call that died.
+      # Those names are taken by leftovers here; a random name never meets
+      # one (StoreTest pins the names).
+      next = System.unique_integer([:positive])
+
+      for n <- next..(next + 1000),
+          do: File.write!(Path.join(dir, ".outcome.#{System.pid()}-#{n}"), "torn")
+
+      assert :ok = Outcome.record_refusal(dir)
+      assert {:error, :no_install} = Outcome.read(dir)
+    end
+
     test "a record that no install ran is no report", %{tmp_dir: dir} do
       :ok = Store.ensure_root(dir)
       lines = Outcome.missed("demo_a", Reason.new(:not_in_batch, []), "1.0.0")

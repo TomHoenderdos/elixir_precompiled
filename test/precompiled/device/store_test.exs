@@ -74,6 +74,14 @@ defmodule Precompiled.Device.StoreTest do
     {path, entry}
   end
 
+  defp relay(to) do
+    receive do
+      msg ->
+        send(to, msg)
+        relay(to)
+    end
+  end
+
   # A cache entry on disk plus the manifest entry that describes it.
   defp put_entry(dir, app, vsn, bytes \\ "beam-bytes", last_used \\ 0) do
     {s, entry, prov} = stage_entry(dir, app, vsn, bytes, last_used)
@@ -794,6 +802,34 @@ defmodule Precompiled.Device.StoreTest do
       fresh = Path.join(dir, "fresh")
       assert :ok = Store.write_file(fresh, "new")
       assert File.read!(fresh) == "new"
+    end
+
+    test "every temp file it writes has a random name, never a pid and a counter", %{
+      tmp_dir: dir
+    } do
+      names = for _ <- 1..50, do: Store.temp_name(".outcome.")
+      assert Enum.all?(names, &(&1 =~ ~r/\A\.outcome\.[0-9a-f]{32}\z/))
+      assert length(Enum.uniq(names)) == 50
+
+      # The outcome file and a provenance rewrite take their temp names
+      # from temp_name/1: a call trace, relayed by a tracer of its own (a
+      # process gets no trace messages of its own calls).
+      put_entry(dir, :recon, "2.5.6")
+      test = self()
+      relay = spawn_link(fn -> relay(test) end)
+      :erlang.trace(self(), true, [:call, {:tracer, relay}])
+      :erlang.trace_pattern({Store, :temp_name, 1}, true, [:local])
+
+      try do
+        :ok = Store.write_outcome(dir, "{}")
+        :ok = Store.touch(dir, :recon, "2.5.6")
+      after
+        :erlang.trace_pattern({Store, :temp_name, 1}, false, [:local])
+        :erlang.trace(self(), false, [:call])
+      end
+
+      assert_receive {:trace, _, :call, {Store, :temp_name, [".outcome."]}}, 1_000
+      assert_receive {:trace, _, :call, {Store, :temp_name, [".discard."]}}, 1_000
     end
 
     test "writes and syncs", %{tmp_dir: dir} do

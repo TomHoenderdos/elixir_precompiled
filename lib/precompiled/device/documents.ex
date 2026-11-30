@@ -342,5 +342,5 @@ defmodule Precompiled.Device.Documents do
   # under the name before the write; Store.write_file/2 creates the file
   # only when nothing is there anyway.
   @spec temp_name() :: String.t()
-  def temp_name(), do: @tmp <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+  def temp_name(), do: Store.temp_name(@tmp)
 end
