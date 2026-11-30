@@ -243,6 +243,7 @@ defmodule Precompiled.DeviceFixture do
       rather than `applications`.
     * `:optional` - dependency apps also listed as `optional_applications`,
       as Mix lists an optional dependency.
+    * `:app_env` - the `.app`'s `env`, its defaults.
     * `:compile_env` - `[{app, path, {:ok, value} | :error}]`, the reads
       its compile recorded: in the `.app`, as Elixir writes them, and as
       the build's `compile_env` items.
@@ -256,7 +257,8 @@ defmodule Precompiled.DeviceFixture do
     root =
       compile_app(Path.join(dir, "src"), app, vsn, [source],
         deps: Keyword.keys(deps) ++ Keyword.get(opts, :apps, []),
-        mod: opts[:mod]
+        mod: opts[:mod],
+        env: Keyword.get(opts, :app_env, [])
       )
 
     if opts[:on_load_fails], do: add_failing_nif(root, app, Module.concat([camel, "Nif"]))

@@ -341,6 +341,32 @@ defmodule PrecompiledMixInstallTest do
       assert started?(:demo_rs)
     end
 
+    # The Opus review's S3 (M18, M19): a dep the device has is started as
+    # Mix.install/2 starts it, unless runtime: false.
+    test "a firmware dep that is only loaded is started; with runtime: false it is not", %{
+      opts: opts,
+      tmp_dir: dir
+    } do
+      opts = firmware_app(opts, dir, :demo_fwst, "1.0.0")
+      opts = firmware_app(opts, dir, :demo_fwrt, "1.0.0")
+      :ok = Application.load(:demo_fwst)
+      :ok = Application.load(:demo_fwrt)
+
+      assert Precompiled.mix_install([:demo_fwst, {:demo_fwrt, runtime: false}], opts) == :ok
+      assert started?(:demo_fwst)
+      assert loaded?(:demo_fwrt) and not started?(:demo_fwrt)
+    end
+
+    # The Opus review's S3 (M20).
+    test "a dep that does not start raises start_failed", %{opts: opts, tmp_dir: dir} do
+      opts = firmware_app(opts, dir, :demo_fwbad, "1.0.0", mod: {DemoFwbad.NoSuchModule, []})
+
+      e = assert_raise InstallError, fn -> Precompiled.mix_install([:demo_fwbad], opts) end
+      assert {:start_failed, :demo_fwbad, _} = e.reason
+      assert e.message =~ "demo_fwbad did not start"
+      refute started?(:demo_fwbad)
+    end
+
     test "start_applications: false starts nothing", %{fixture: f, opts: opts, tmp_dir: dir} do
       publish(f, [{"demo_ns", "1.0.0", publish_app(f, dir, :demo_ns, "1.0.0")}])
       assert Precompiled.mix_install([:demo_ns], opts ++ [start_applications: false]) == :ok
@@ -349,6 +375,30 @@ defmodule PrecompiledMixInstallTest do
   end
 
   describe "config:" do
+    # The Opus review's S3 (M5): persistent, so the .app's own default
+    # does not replace it when the app loads.
+    test "outlives the .app's own default when the app loads", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      clean_env(:demo_pe, :mode)
+
+      build =
+        publish_app(f, dir, :demo_pe, "1.0.0",
+          app_env: [mode: :default],
+          compile_env: [{:demo_pe, [:mode], {:ok, :fast}}]
+        )
+
+      publish(f, [{"demo_pe", "1.0.0", build}])
+
+      assert Precompiled.mix_install([:demo_pe], opts ++ [config: [demo_pe: [mode: :fast]]]) ==
+               :ok
+
+      assert loaded?(:demo_pe)
+      assert Application.get_env(:demo_pe, :mode) == :fast
+    end
+
     test "may not set this library's own config: the source and root are the firmware's", %{
       opts: opts
     } do
