@@ -152,6 +152,12 @@ firmware's value. (An app this library installed is compared with every
 read its build was matched on, recorded in the VM when it was activated.)
 *Fix:* change such a key in the firmware's config, not in a notebook.
 
+**Code you load by hand is checked as the firmware's.** `mix_install/2`
+tells an app it installed by this VM's record of the activation, or by
+the store entry's `.precompiled.json`; store code copied out by hand
+without that file and loaded by hand is compared as a firmware app, on its
+`.app` alone. This library never loads code that way.
+
 **OTP's applications are a list.** `mix_install/2`'s `config:` is refused
 for every application of OTP 27 to 29, by name: a firmware release's
 `lib` dir holds every app of the firmware, so a device cannot tell OTP's

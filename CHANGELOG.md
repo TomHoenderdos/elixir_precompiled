@@ -24,7 +24,8 @@
   has reads that cannot be told (a firmware `.app` that does not read, an app loaded from a store
   that this VM did not activate), every `config:` is refused, naming that app. The checks, the put
   and the install run as one step under the store's lock, so a refused call (an unsafe store
-  included) puts nothing and two notebooks at once cannot interleave. A
+  included, also when every dep is present) puts nothing and two notebooks at once cannot
+  interleave. A
   dependency or `Mix.install/2` option that a device cannot honour raises, naming it: `path:`,
   `git:` and the other git options, `organization:`, another `repo:` or `hex:` package, `env:`
   other than `:prod`, `compile:`, `manager:`, a non-empty `system_env:`, `app: false`, `only:`,

@@ -376,8 +376,12 @@ defmodule Precompiled do
 
   # The checks install/2 makes before its lock, when there is something to
   # install, and the store's own check its install makes first: every
-  # refusal found before config: is put.
-  defp install_config([], _merged), do: {:ok, nil}
+  # refusal found before config: is put. The store is checked on a call
+  # that installs nothing too, as install/2 refuses every call on an
+  # unsafe one.
+  defp install_config([], merged) do
+    with :ok <- store_safe(Path.expand(merged[:dir])), do: {:ok, nil}
+  end
 
   defp install_config(_absent, merged) do
     with :ok <- enabled(),
