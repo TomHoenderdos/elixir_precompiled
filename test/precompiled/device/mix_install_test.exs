@@ -101,4 +101,102 @@ defmodule Precompiled.Device.MixInstallTest do
       end
     end
   end
+
+  describe "options/2" do
+    @defaults %{config: [], start?: true, verbose?: false}
+
+    test "splits Mix.install/2's options from install/2's own" do
+      assert MixInstall.options([], "1.20.3") == {:ok, @defaults, []}
+
+      assert MixInstall.options([dir: "/data/x", quiet: true, max_closure: 3], "1.20.3") ==
+               {:ok, @defaults, [dir: "/data/x", quiet: true, max_closure: 3]}
+    end
+
+    test "honours config:, start_applications: and verbose:" do
+      config = [demo: [key: 1], other: []]
+
+      assert MixInstall.options([config: config, start_applications: false], "1.20.3") ==
+               {:ok, %{@defaults | config: config, start?: false}, []}
+
+      # verbose: prints, whatever the firmware's quiet: says.
+      assert MixInstall.options([verbose: true], "1.20.3") ==
+               {:ok, %{@defaults | verbose?: true}, [quiet: false]}
+
+      assert MixInstall.options([verbose: true, quiet: true], "1.20.3") ==
+               {:error, {:mix_option, :quiet, true}}
+    end
+
+    test "honours elixir: as Mix.install/2 does" do
+      assert {:ok, _, []} = MixInstall.options([elixir: "~> 1.20"], "1.20.3")
+      assert {:ok, _, []} = MixInstall.options([elixir: nil], "1.20.3")
+
+      assert MixInstall.options([elixir: "~> 1.21"], "1.20.3") ==
+               {:error, {:elixir, "~> 1.21", "1.20.3"}}
+
+      assert MixInstall.options([elixir: "1.x"], "1.20.3") == {:error, {:bad_option, :elixir}}
+    end
+
+    test "ignores the options that change no build on a device" do
+      ignored = [
+        force: true,
+        consolidate_protocols: false,
+        compilers: [:elixir, :erlang],
+        stop_unused_applications: false,
+        runtime_config: [demo: [key: 1]],
+        system_env: [],
+        system_env: %{},
+        config_path: nil,
+        lockfile: nil
+      ]
+
+      for opt <- ignored do
+        assert MixInstall.options([opt], "1.20.3") == {:ok, @defaults, []}, inspect(opt)
+      end
+    end
+
+    test "refuses the options a device cannot honour" do
+      refused = [
+        config_path: "config/config.exs",
+        config_path: :hexpm,
+        lockfile: "mix.lock",
+        lockfile: :hexpm,
+        system_env: [{"XLA_TARGET", "cuda"}],
+        system_env: %{"XLA_TARGET" => "cuda"},
+        # install/2's own, with Mix.install/2's way instead: a plan is
+        # install/2's dry run, starting is start_applications:.
+        dry_run: true,
+        report: "/data/report.json",
+        start: false
+      ]
+
+      for {key, value} <- refused do
+        assert MixInstall.options([{key, value}], "1.20.3") ==
+                 {:error, {:mix_option, key, value}},
+               "#{key}"
+      end
+    end
+
+    test "a value of the wrong type is a bad option" do
+      bad = [
+        force: "yes",
+        verbose: 1,
+        start_applications: nil,
+        consolidate_protocols: :maybe,
+        stop_unused_applications: [],
+        compilers: :elixir,
+        runtime_config: :x,
+        system_env: "CC=clang",
+        config: [demo: :not_a_keyword],
+        config: :x
+      ]
+
+      for {key, value} <- bad do
+        assert MixInstall.options([{key, value}], "1.20.3") == {:error, {:bad_option, key}},
+               "#{key}: #{inspect(value)}"
+      end
+
+      assert MixInstall.options([:verbose], "1.20.3") == {:error, {:bad_option, [:verbose]}}
+      assert MixInstall.options(%{}, "1.20.3") == {:error, {:bad_option, %{}}}
+    end
+  end
 end

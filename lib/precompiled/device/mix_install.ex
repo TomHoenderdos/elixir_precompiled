@@ -99,4 +99,117 @@ defmodule Precompiled.Device.MixInstall do
     do: if(to_string(name) == Atom.to_string(app), do: :ok, else: :refused)
 
   defp dep_option(_app, _key, _value), do: :refused
+
+  ## Options
+
+  @type mix_opts :: %{config: keyword(), start?: boolean(), verbose?: boolean()}
+
+  @mix_keys [
+    :config,
+    :config_path,
+    :consolidate_protocols,
+    :compilers,
+    :elixir,
+    :force,
+    :lockfile,
+    :runtime_config,
+    :start_applications,
+    :stop_unused_applications,
+    :system_env,
+    :verbose
+  ]
+  # install/2's own, with a Mix.install/2 way instead: a plan is install/2's
+  # dry run, starting is start_applications:.
+  @install_only [:dry_run, :report, :start]
+
+  @doc false
+  # Mix.install/2's options, decided, and the rest: install/2's own options,
+  # for the call (which checks them). `elixir` is the running version.
+  @spec options(term(), String.t()) :: {:ok, mix_opts(), keyword()} | {:error, term()}
+  def options(opts, elixir) when is_list(opts) do
+    if Keyword.keyword?(opts) do
+      {mix, call} = Keyword.split(opts, @mix_keys)
+
+      with nil <- Enum.find_value(call, &install_only/1),
+           nil <- Enum.find_value(mix, &mix_option/1),
+           :ok <- elixir(mix[:elixir], elixir) do
+        verbose? = Keyword.get(mix, :verbose, false)
+
+        cond do
+          verbose? and call[:quiet] == true -> {:error, {:mix_option, :quiet, true}}
+          verbose? -> {:ok, mix_opts(mix), Keyword.put(call, :quiet, false)}
+          true -> {:ok, mix_opts(mix), call}
+        end
+      end
+    else
+      {:error, {:bad_option, opts}}
+    end
+  end
+
+  def options(opts, _elixir), do: {:error, {:bad_option, opts}}
+
+  defp mix_opts(mix) do
+    %{
+      config: Keyword.get(mix, :config, []),
+      start?: Keyword.get(mix, :start_applications, true),
+      verbose?: Keyword.get(mix, :verbose, false)
+    }
+  end
+
+  defp install_only({key, value}) when key in @install_only,
+    do: {:error, {:mix_option, key, value}}
+
+  defp install_only(_opt), do: nil
+
+  # nil when the option is honoured or ignored, else its error.
+  @booleans [:consolidate_protocols, :force, :start_applications, :stop_unused_applications]
+  defp mix_option({key, value}) when key in @booleans or key == :verbose,
+    do: if(is_boolean(value), do: nil, else: {:error, {:bad_option, key}})
+
+  defp mix_option({:config, config}) do
+    if Keyword.keyword?(config) and Enum.all?(config, fn {_app, kw} -> Keyword.keyword?(kw) end),
+      do: nil,
+      else: {:error, {:bad_option, :config}}
+  end
+
+  defp mix_option({:compilers, value}),
+    do: if(is_list(value) and Enum.all?(value, &is_atom/1), do: nil, else: bad(:compilers))
+
+  # Mix.install/2 checks it and never uses it.
+  defp mix_option({:runtime_config, value}),
+    do: if(Keyword.keyword?(value), do: nil, else: bad(:runtime_config))
+
+  defp mix_option({:elixir, value}),
+    do: if(is_nil(value) or is_binary(value), do: nil, else: bad(:elixir))
+
+  # A config file needs the env and target its config_env() would see,
+  # and runtime.exs beside it; a lock pins every dependency. A device has
+  # neither project: refused, never ignored.
+  defp mix_option({key, nil}) when key in [:config_path, :lockfile], do: nil
+  defp mix_option({key, value}) when key in [:config_path, :lockfile], do: refused(key, value)
+
+  # A device takes a build that read a variable unset because its
+  # firmware's compile had none (CompileInputs.device/3): a variable set
+  # for this compile breaks that, so only none is taken.
+  defp mix_option({:system_env, value}) when value in [[], %{}], do: nil
+
+  defp mix_option({:system_env, value}) when is_list(value) or is_map(value),
+    do: refused(:system_env, value)
+
+  defp mix_option({:system_env, _value}), do: bad(:system_env)
+
+  defp bad(key), do: {:error, {:bad_option, key}}
+  defp refused(key, value), do: {:error, {:mix_option, key, value}}
+
+  defp elixir(nil, _running), do: :ok
+
+  defp elixir(req, running) do
+    case Version.parse_requirement(req) do
+      {:ok, parsed} ->
+        if Version.match?(running, parsed), do: :ok, else: {:error, {:elixir, req, running}}
+
+      :error ->
+        {:error, {:bad_option, :elixir}}
+    end
+  end
 end
