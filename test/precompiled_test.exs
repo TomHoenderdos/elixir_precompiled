@@ -72,6 +72,20 @@ defmodule PrecompiledTest do
 
   defp last_line(out), do: out |> String.split("\n", trim: true) |> List.last()
 
+  # Every path under the store with its bytes (a dir or link by its type),
+  # but the names under `skip`.
+  defp store_tree(root, skip) do
+    for p <- Path.wildcard(Path.join(root, "**"), match_dot: true),
+        rel = Path.relative_to(p, root),
+        not Enum.any?(skip, &String.starts_with?(rel, &1)),
+        into: %{} do
+      case File.lstat!(p) do
+        %File.Stat{type: :regular} -> {rel, File.read!(p)}
+        %File.Stat{type: type} -> {rel, type}
+      end
+    end
+  end
+
   # `n` documents of 4 KB each in the store's document cache.
   defp seed_documents(opts, n) do
     :ok = Store.ensure_root(opts[:dir])
@@ -434,8 +448,32 @@ defmodule PrecompiledTest do
       assert Precompiled.install(:demo_a, plain ++ [clock_synchronized?: fn -> true end]) ==
                {:error, {:bad_option, :clock_synchronized?}}
 
+      # The seams for a full disk and for mix_install/2's lock.
+      stage = fn _, _, _, _, _ -> {:ok, %{}} end
+
+      assert Precompiled.install(:demo_a, plain ++ [stage: stage]) ==
+               {:error, {:bad_option, :stage}}
+
+      assert Precompiled.install(:demo_a, plain ++ [before_put: fn -> :ok end]) ==
+               {:error, {:bad_option, :before_put}}
+
+      assert_raise Precompiled.InstallError, fn ->
+        Precompiled.mix_install([:demo_a], plain ++ [stage: stage])
+      end
+
+      assert_raise Precompiled.InstallError, fn ->
+        Precompiled.mix_install([:demo_a], plain ++ [before_put: fn -> :ok end])
+      end
+
       # Nor through the firmware's config: those keys are not read from it.
-      put_device_env(env: opts[:env], clock_synchronized?: fn -> true end, home: "/tmp/x")
+      put_device_env(
+        env: opts[:env],
+        clock_synchronized?: fn -> true end,
+        home: "/tmp/x",
+        stage: stage,
+        before_put: fn -> :ok end
+      )
+
       assert Source.device_config() == []
       assert Fixture.requests() == []
     end
@@ -1455,6 +1493,58 @@ defmodule PrecompiledTest do
       assert_received {:staged, _}
       refute_received {:staged, _}
       assert documents(opts) == []
+    end
+
+    test "the full-disk retry removes only .documents and the failed staging", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      a = publish_app(f, dir, :demo_k1, "1.0.0")
+      b = publish_app(f, dir, :demo_k2, "1.0.0")
+      c = publish_app(f, dir, :demo_k3, "1.0.0")
+
+      Fixture.publish(f, %{
+        "demo_k1" => manifest(%{"1.0.0" => [a]}),
+        "demo_k2" => manifest(%{"1.0.0" => [b]}),
+        "demo_k3" => manifest(%{"1.0.0" => [c]})
+      })
+
+      # demo_k1 installed and loaded, demo_k2 in the store and not loaded.
+      assert {:ok, [_]} = Precompiled.install(:demo_k1, opts)
+      assert {:ok, [_]} = Precompiled.install(:demo_k2, opts)
+      assert :ok = Precompiled.uninstall(:demo_k2, store(opts))
+      docs = seed_documents(opts, 3)
+      root = opts[:dir]
+      before = store_tree(root, [".documents", ".staging", ".last-install.json"])
+      assert Map.has_key?(before, ".trust")
+      assert Enum.any?(Map.keys(before), &String.starts_with?(&1, "demo_k1-1.0.0/"))
+      assert Enum.any?(Map.keys(before), &String.starts_with?(&1, "demo_k2-1.0.0/"))
+      test = self()
+
+      full = fn config, app, entry, staging, o ->
+        send(test, {:staged, staging})
+
+        if match?({:ok, [_ | _]}, File.ls(docs)) do
+          File.write!(Path.join(staging, "partial"), "x")
+          {:fail, "install failed: no space left on device"}
+        else
+          Precompiled.Fetch.stage_verified(config, app, entry, staging, o)
+        end
+      end
+
+      assert {:ok, [%{app: :demo_k3}]} = Precompiled.install(:demo_k3, opts ++ [stage: full])
+      assert_received {:staged, first}
+      refute File.exists?(first)
+      after_ = store_tree(root, [".documents", ".staging", ".last-install.json", "demo_k3-1.0.0"])
+      trust? = &String.starts_with?(&1, ".trust")
+      # Every entry byte for byte as before; .trust keeps every name (its
+      # files may be rewritten with the same bytes on a 304).
+      assert Map.reject(after_, fn {k, _} -> trust?.(k) end) ==
+               Map.reject(before, fn {k, _} -> trust?.(k) end)
+
+      assert Enum.filter(Map.keys(after_), trust?) == Enum.filter(Map.keys(before), trust?)
+      assert Enum.sort(for(e <- Store.list(root), do: e.app)) == [:demo_k1, :demo_k2, :demo_k3]
     end
 
     test "the failed staging is removed before the second try", %{
