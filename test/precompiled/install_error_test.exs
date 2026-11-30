@@ -65,6 +65,12 @@ defmodule Precompiled.InstallErrorTest do
                "(compile_env differs: nx [:backend]); a device cannot recompile it"
   end
 
+  test "a version a requirement cannot be checked against says to give none" do
+    assert message({:version_unreadable, :ssl, "11.7.8.1", "~> 11.0"}) ==
+             ~s(ssl 11.7.8.1, which this device has, is no semantic version: the requirement ) <>
+               ~s("~> 11.0" cannot be checked against it; give :ssl without a requirement)
+  end
+
   test "a protected app in config: is named, with why" do
     assert message({:config_protected, :ssl, :otp}) ==
              "config: may not set :ssl: it is part of OTP, and a notebook may not reconfigure " <>

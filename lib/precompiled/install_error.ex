@@ -25,6 +25,9 @@ defmodule Precompiled.InstallError do
       firmware has at a version the requirement misses;
     * `{:installed_version, app, version, requirement}`, the same for an
       app installed earlier in this VM;
+    * `{:version_unreadable, app, version, requirement}`, an app the device
+      has at a version no requirement can be checked against (OTP's
+      four-part versions such as `11.7.8.1`);
     * `{:config_compile_env, app, version, :firmware | :installed, text}`,
       `config:` changes what an app the device has read at compile time;
     * `{:start_failed, app, why}`, an app that did not start.
@@ -70,6 +73,11 @@ defmodule Precompiled.InstallError do
     "the firmware has #{app} #{vsn}, which does not match #{inspect(req)}; a device never " <>
       "replaces an app its firmware has: change the requirement (to #{inspect("~> " <> vsn)}) " <>
       "or update the firmware"
+  end
+
+  def text({:version_unreadable, app, vsn, req}) do
+    "#{app} #{vsn}, which this device has, is no semantic version: the requirement " <>
+      "#{inspect(req)} cannot be checked against it; give #{inspect(app)} without a requirement"
   end
 
   def text({:installed_version, app, vsn, req}) do

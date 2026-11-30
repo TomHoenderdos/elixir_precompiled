@@ -232,8 +232,11 @@ defmodule Precompiled.Device.MixInstall do
   # install. An app this library loaded in this VM (`active`) is looked at
   # before the firmware's apps (Device.Env's `present`, which lists it too).
   # A version that misses is an error: nothing present is ever replaced.
-  # "Meets" is Version.match?/2, as Mix checks a dep it already has; a
-  # version Version cannot read meets no requirement.
+  # "Meets" is Version.match?/2, as Mix checks a dep it already has. OTP
+  # writes x.y.0 as x.y and x.0.0 as x, so those read padded; any other
+  # version Version cannot read (OTP's four parts, 11.7.8.1) is checked
+  # against no requirement: cut to three parts it would meet `<= 11.7.8`,
+  # which it does not.
   @spec present([dep()], %{atom() => String.t()}, %{atom() => map()}) ::
           {:ok, [dep()], [skipped()]} | {:error, term()}
   def present(deps, active, present) do
@@ -243,9 +246,11 @@ defmodule Precompiled.Device.MixInstall do
           {:cont, {:ok, absent ++ [dep], skipped}}
 
         {vsn, where} ->
-          if meets?(vsn, dep.req),
-            do: {:cont, {:ok, absent, skipped ++ [{dep, vsn, where}]}},
-            else: {:halt, {:error, {version_reason(where), dep.app, vsn, dep.req}}}
+          case meets(vsn, dep.req) do
+            true -> {:cont, {:ok, absent, skipped ++ [{dep, vsn, where}]}}
+            false -> {:halt, {:error, {version_reason(where), dep.app, vsn, dep.req}}}
+            :unreadable -> {:halt, {:error, {:version_unreadable, dep.app, vsn, dep.req}}}
+          end
       end
     end)
   end
@@ -261,14 +266,22 @@ defmodule Precompiled.Device.MixInstall do
   defp version_reason(:installed), do: :installed_version
   defp version_reason(:firmware), do: :firmware_version
 
-  defp meets?(_vsn, nil), do: true
+  defp meets(_vsn, nil), do: true
 
-  defp meets?(vsn, req) do
-    with {:ok, version} <- Version.parse(vsn),
+  defp meets(vsn, req) do
+    with {:ok, version} <- version(vsn),
          {:ok, requirement} <- Version.parse_requirement(req) do
       Version.match?(version, requirement)
     else
-      _ -> false
+      _ -> :unreadable
+    end
+  end
+
+  defp version(vsn) do
+    cond do
+      Regex.match?(~r/\A\d+\z/, vsn) -> Version.parse(vsn <> ".0.0")
+      Regex.match?(~r/\A\d+\.\d+\z/, vsn) -> Version.parse(vsn <> ".0")
+      true -> Version.parse(vsn)
     end
   end
 

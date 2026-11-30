@@ -232,10 +232,42 @@ defmodule Precompiled.Device.MixInstallTest do
 
       assert MixInstall.present([dep(:jason, "1.4.3")], %{}, @firmware) ==
                {:error, {:firmware_version, :jason, "1.4.4", "1.4.3"}}
+    end
 
-      # A version Version cannot read meets no requirement.
-      assert MixInstall.present([dep(:odd, "~> 2.0")], %{}, @firmware) ==
-               {:error, {:firmware_version, :odd, "2.1", "~> 2.0"}}
+    # The fresh review's R4: OTP's versions have two to four parts.
+    test "a version of one or two parts is read as OTP shortens it, x.y as x.y.0" do
+      present = %{kernel: %{vsn: "10.4", loaded?: true}, erts: %{vsn: "16", loaded?: true}}
+
+      assert {:ok, [], [_, _]} =
+               MixInstall.present(
+                 [dep(:kernel, "~> 10.4"), dep(:erts, ">= 16.0.0")],
+                 %{},
+                 present
+               )
+
+      assert MixInstall.present([dep(:kernel, "~> 10.5")], %{}, present) ==
+               {:error, {:firmware_version, :kernel, "10.4", "~> 10.5"}}
+    end
+
+    test "any other version Version cannot read is never skipped under a requirement" do
+      present = %{
+        ssl: %{vsn: "11.7.8.1", loaded?: true},
+        odd: %{vsn: "1.2-beta", loaded?: true}
+      }
+
+      # 11.7.8.1 meets ~> 11.0, but cut to 11.7.8 it would also meet
+      # <= 11.7.8, which it does not: no requirement is checked against it.
+      for req <- ["~> 11.0", "<= 11.7.8", "== 11.7.8"] do
+        assert MixInstall.present([dep(:ssl, req)], %{}, present) ==
+                 {:error, {:version_unreadable, :ssl, "11.7.8.1", req}}
+      end
+
+      assert MixInstall.present([dep(:odd, ">= 0.0.0")], %{}, present) ==
+               {:error, {:version_unreadable, :odd, "1.2-beta", ">= 0.0.0"}}
+
+      # With no requirement, any version is had.
+      assert {:ok, [], [{_, "11.7.8.1", :firmware}]} =
+               MixInstall.present([dep(:ssl)], %{}, present)
     end
 
     test "an app this library installed earlier is skipped or refused, before the firmware" do
