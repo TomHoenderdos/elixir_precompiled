@@ -63,12 +63,17 @@ defmodule Precompiled.Device.Loader do
   alias Precompiled.Device.Source
   alias Precompiled.Match
 
+  # matched_env: the compile_env items the activated build was matched on
+  # (opts[:matched_env]), set once the activation succeeded, for
+  # matched_env/1. A record only this VM wrote, from the signed build and
+  # its verified .app: never read back from the store's disk.
   @typep activation :: %{
            ebin: Path.t(),
            app?: boolean(),
            modules: [module()],
            started: [atom()],
-           env_loaded: [atom()]
+           env_loaded: [atom()],
+           matched_env: [map()] | nil
          }
 
   @doc "The config function for an install whose builds record no compile_env."
@@ -131,9 +136,25 @@ defmodule Precompiled.Device.Loader do
              :ok <- deferred_env(app, deferred, config_fun),
              :ok <- load_modules(beams, ebin),
              :ok <- start(app, opts) do
+          :ok = put_record(app, Map.put(record(app), :matched_env, opts[:matched_env]))
           {:ok, protocol_warnings(props[:modules])}
         end
       end)
+    end
+  end
+
+  @doc false
+  # The compile_env items `app` was matched on when this VM activated it,
+  # while it is still loaded from the ebin it was activated from; :unknown
+  # for an app this VM did not activate (or activated with none recorded).
+  @spec matched_env(atom()) :: {:ok, [map()]} | :unknown
+  def matched_env(app) do
+    with %{ebin: ebin, matched_env: items} when is_list(items) <- record(app),
+         dir when is_list(dir) <- :code.lib_dir(app),
+         true <- Path.join(List.to_string(dir), "ebin") == ebin do
+      {:ok, items}
+    else
+      _ -> :unknown
     end
   end
 
@@ -313,7 +334,14 @@ defmodule Precompiled.Device.Loader do
       {:error, {:code_path, ebin, :already_present}}
     else
       :ok =
-        put_record(app, %{ebin: ebin, app?: false, modules: modules, started: [], env_loaded: []})
+        put_record(app, %{
+          ebin: ebin,
+          app?: false,
+          modules: modules,
+          started: [],
+          env_loaded: [],
+          matched_env: nil
+        })
 
       :ok = hook(opts, :recorded)
 

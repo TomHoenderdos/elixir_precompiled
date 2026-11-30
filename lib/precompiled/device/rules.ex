@@ -418,10 +418,10 @@ defmodule Precompiled.Device.Rules do
 
   @doc false
   # Every compile_env item rule 9 compares for `build`: its manifest's, and
-  # its decidable config_order items as compile_env items. What the store
-  # keeps with an installed build, for Precompiled.mix_install/2's later
-  # config: (a skipped optional app's items included: refusing more is
-  # safe).
+  # its decidable config_order items as compile_env items. What this VM
+  # records when it activates the build (Device.Loader), for
+  # Precompiled.mix_install/2's later config: (a skipped optional app's
+  # items included: refusing more is safe).
   @spec recorded_env(map()) :: [map()]
   def recorded_env(build) do
     b = build["build"] || %{}

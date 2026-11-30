@@ -61,6 +61,10 @@ defmodule PrecompiledMixInstallTest do
   defp started?(app), do: List.keymember?(Application.started_applications(), app, 0)
   defp batches(), do: Fixture.requests_to("/precompiled/batch.json")
 
+  defp files_requested() do
+    for %{path: "/precompiled/files/" <> sha} <- Fixture.requests(), do: sha
+  end
+
   # The app env a test's config: put, removed again on exit.
   defp clean_env(app, key) do
     on_exit(fn -> Application.delete_env(app, key, persistent: true) end)
@@ -604,56 +608,122 @@ defmodule PrecompiledMixInstallTest do
       assert Application.fetch_env(:demo_tr, :mode) == :error
     end
 
-    test "an installed app whose recorded reads are not known refuses config: for that app", %{
+    # Round 3: the reads an installed app was matched on are recorded in
+    # this VM when it is activated, never read back from the store, which
+    # is on a writable disk and not signed.
+    defp demo_tr(f, dir, app) do
+      clean_env(app, :mode)
+      build = publish_app(f, dir, app, "1.0.0")
+      items = Precompiled.Match.compile_env_items(compile_env: [{app, [:mode], :error}])
+      publish(f, [{"#{app}", "1.0.0", put_in(build, ["build", "compile_env"], items)}])
+      items
+    end
+
+    test "the store's files on disk no longer change the decision", %{
       fixture: f,
       opts: opts,
       tmp_dir: dir
     } do
-      clean_env(:demo_old, :mode)
+      demo_tr(f, dir, :demo_disk)
       clean_env(:demo_other, :mode)
-      publish(f, [{"demo_old", "1.0.0", publish_app(f, dir, :demo_old, "1.0.0")}])
-      assert Precompiled.mix_install([:demo_old], opts) == :ok
+      assert Precompiled.mix_install([:demo_disk], opts) == :ok
+      entry = Path.join(opts[:dir], "demo_disk-1.0.0")
 
-      # An entry an older client committed: its provenance has no reads.
-      prov_path = Path.join([opts[:dir], "demo_old-1.0.0", ".precompiled.json"])
-      prov = prov_path |> File.read!() |> :json.decode() |> Map.delete("compile_env")
+      # A provenance that says the build read nothing, and a .app that does
+      # not read.
+      prov_path = Path.join(entry, ".precompiled.json")
+      prov = prov_path |> File.read!() |> :json.decode() |> Map.put("compile_env", [])
       File.write!(prov_path, :json.encode(prov))
+      app_file = Path.join([entry, "ebin", "demo_disk.app"])
+      File.chmod!(app_file, 0o644)
+      File.write!(app_file, "{application, demo_disk, [{description, \"caf\xe9\"}]}.\n")
 
       e =
         assert_raise InstallError, fn ->
-          Precompiled.mix_install([:demo_old], opts ++ [config: [demo_old: [mode: :fast]]])
+          Precompiled.mix_install([:demo_disk], opts ++ [config: [demo_disk: [mode: :fast]]])
         end
 
-      assert e.reason == {:config_unchecked, :demo_old, "1.0.0", :installed}
-      assert e.message =~ "Precompiled.uninstall(:demo_old, remove: true)"
-      assert Application.fetch_env(:demo_old, :mode) == :error
+      assert e.reason ==
+               {:config_compile_env, :demo_disk, "1.0.0", :installed,
+                "compile_env differs: demo_disk [:mode]"}
 
-      # config: for another app is not this one's to refuse.
-      assert Precompiled.mix_install([:demo_old], opts ++ [config: [demo_other: [mode: :x]]]) ==
+      # The provenance without any reads at all: the same.
+      File.write!(prov_path, :json.encode(Map.delete(prov, "compile_env")))
+
+      assert %{reason: {:config_compile_env, :demo_disk, _, :installed, _}} =
+               assert_raise(InstallError, fn ->
+                 Precompiled.mix_install(
+                   [:demo_disk],
+                   opts ++ [config: [demo_disk: [mode: :fast]]]
+                 )
+               end)
+
+      assert Application.fetch_env(:demo_disk, :mode) == :error
+
+      assert Precompiled.mix_install([:demo_disk], opts ++ [config: [demo_other: [mode: :x]]]) ==
                :ok
     end
 
-    # The Opus review's S2: unreadable means changed, for an installed app.
-    test "an installed app whose .app no longer reads refuses config: for that app", %{
+    test "an entry reused after a restart records its reads again when it is activated", %{
       fixture: f,
       opts: opts,
       tmp_dir: dir
     } do
-      clean_env(:demo_un, :mode)
-      publish(f, [{"demo_un", "1.0.0", publish_app(f, dir, :demo_un, "1.0.0")}])
-      assert Precompiled.mix_install([:demo_un], opts) == :ok
+      items = demo_tr(f, dir, :demo_rb)
+      assert Precompiled.mix_install([:demo_rb], opts) == :ok
+      assert {:ok, recorded} = Precompiled.Device.Loader.matched_env(:demo_rb)
+      assert Enum.all?(items, &(&1 in recorded))
 
-      app_file = Path.join([opts[:dir], "demo_un-1.0.0", "ebin", "demo_un.app"])
-      File.chmod!(app_file, 0o644)
-      File.write!(app_file, "{application, demo_un, [{description, \"caf\xe9\"}]}.\n")
+      # A restart: nothing installed is loaded, the entry stays as a cache.
+      store = Keyword.take(opts, [:dir, :quiet])
+      assert Precompiled.uninstall(:demo_rb, store) == :ok
+      assert Precompiled.Device.Loader.matched_env(:demo_rb) == :unknown
+      assert [%{app: :demo_rb, loaded?: false}] = Precompiled.list(store)
+
+      Fixture.clear_requests()
+      assert Precompiled.mix_install([:demo_rb], opts) == :ok
+      assert files_requested() == []
+      assert {:ok, ^recorded} = Precompiled.Device.Loader.matched_env(:demo_rb)
+
+      assert %{reason: {:config_compile_env, :demo_rb, "1.0.0", :installed, _}} =
+               assert_raise(InstallError, fn ->
+                 Precompiled.mix_install([:demo_rb], opts ++ [config: [demo_rb: [mode: :fast]]])
+               end)
+    end
+
+    test "an app loaded from the store with no activation record refuses config: for it", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      demo_tr(f, dir, :demo_nr)
+      clean_env(:demo_other, :mode)
+      assert Precompiled.mix_install([:demo_nr], opts) == :ok
+
+      # A record of another ebin than the one the app runs from is no record
+      # of it.
+      key = {Precompiled.Device.Loader, :demo_nr}
+      rec = :persistent_term.get(key)
+      assert {:ok, _} = Precompiled.Device.Loader.matched_env(:demo_nr)
+      :persistent_term.put(key, %{rec | ebin: rec.ebin <> "-elsewhere"})
+      assert Precompiled.Device.Loader.matched_env(:demo_nr) == :unknown
+      :persistent_term.put(key, rec)
+
+      # As if something else had loaded it: the loader's record names no reads.
+      :persistent_term.put(key, Map.delete(rec, :matched_env))
 
       e =
         assert_raise InstallError, fn ->
-          Precompiled.mix_install([:demo_un], opts ++ [config: [demo_un: [mode: :fast]]])
+          Precompiled.mix_install([:demo_nr], opts ++ [config: [demo_nr: [mode: :unset_too]]])
         end
 
-      assert e.reason == {:config_unchecked, :demo_un, "1.0.0", :installed}
-      assert Application.fetch_env(:demo_un, :mode) == :error
+      assert e.reason == {:config_unchecked, :demo_nr, "1.0.0", :installed}
+      assert e.message =~ "reboot"
+      assert Application.fetch_env(:demo_nr, :mode) == :error
+
+      # config: for another app is not this one's to refuse.
+      assert Precompiled.mix_install([:demo_nr], opts ++ [config: [demo_other: [mode: :x]]]) ==
+               :ok
     end
 
     # The Opus review's S3 (M3b): through mix_install/2 and the real reader.

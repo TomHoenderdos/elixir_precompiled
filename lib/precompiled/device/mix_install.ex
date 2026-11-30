@@ -296,8 +296,9 @@ defmodule Precompiled.Device.MixInstall do
   # (the firmware's, and those installed earlier) each compile_env item it
   # read must have read the value `config` sets, or the call is refused:
   # its compiled code would not match the config it then runs with. An
-  # installed app's items are those its build was matched on (the store
-  # keeps them) and its .app's; a firmware app's are its .app's, which Mix
+  # installed app's items are those its build was matched on, manifest and
+  # .app, which this VM recorded when it activated it (Loader.matched_env/1);
+  # a firmware app's are its .app's, which Mix
   # writes for the compile_env/3 reads of Application only. A key `config`
   # leaves at its current value (`current`, CompileEnv.lookup/2) changes
   # nothing and is not compared. An app whose items are not known
@@ -335,32 +336,19 @@ defmodule Precompiled.Device.MixInstall do
   defp item?(_item), do: false
 
   @doc false
-  # A present app's compile_env items, as config_conflict/3 takes them:
-  # from its .app's properties (read_app/1), plus, for an installed one,
-  # those its store entry recorded (`recorded`, nil when the entry has
-  # none). Either missing, or a .app compile_env that is not a list, is
-  # :unknown.
-  @spec app_items({:ok, keyword()} | :error, [map()] | nil | :firmware) ::
-          {:ok, [map()]} | :unknown
-  def app_items({:ok, props}, recorded) do
+  # A firmware app's compile_env items, as config_conflict/3 takes them,
+  # from its .app's properties (read_app/1): :unknown when the .app does
+  # not read or its compile_env is no list of {app, path, value}.
+  @spec app_items({:ok, keyword()} | :error) :: {:ok, [map()]} | :unknown
+  def app_items({:ok, props}) do
     own = Keyword.get(props, :compile_env, [])
 
-    cond do
-      not (is_list(own) and Enum.all?(own, &match?({app, _, _} when is_atom(app), &1))) ->
-        :unknown
-
-      recorded == :firmware ->
-        {:ok, Match.compile_env_items(props)}
-
-      is_list(recorded) ->
-        {:ok, recorded ++ Match.compile_env_items(props)}
-
-      true ->
-        :unknown
-    end
+    if is_list(own) and Enum.all?(own, &match?({app, _, _} when is_atom(app), &1)),
+      do: {:ok, Match.compile_env_items(props)},
+      else: :unknown
   end
 
-  def app_items(:error, _recorded), do: :unknown
+  def app_items(:error), do: :unknown
 
   # The first item whose value `config` changes to another than the one
   # recorded, as Match's compile_env text.

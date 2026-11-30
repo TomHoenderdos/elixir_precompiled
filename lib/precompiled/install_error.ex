@@ -34,8 +34,8 @@ defmodule Precompiled.InstallError do
       `config:` changes what an app the device has read at compile time;
     * `{:config_unchecked, app, version, :firmware | :installed}`,
       `config:` for an app the device has whose compile-time reads cannot
-      be told (a `.app` that does not read, or a store entry an older
-      client wrote);
+      be told (a firmware `.app` that does not read, or an app loaded from
+      the store that this client did not activate in this VM);
     * `{:start_failed, app, why}`, an app that did not start.
 
   `message` says it in words.
@@ -108,9 +108,9 @@ defmodule Precompiled.InstallError do
   end
 
   def text({:config_unchecked, app, vsn, :installed}) do
-    "config: sets keys of #{app} #{vsn}, installed earlier, whose compile-time reads this " <>
-      "client cannot tell (an older client installed it, or its .app no longer reads): " <>
-      "run Precompiled.uninstall(#{inspect(app)}, remove: true) and then this again"
+    "config: sets keys of #{app} #{vsn}, loaded from the store, which this client did not " <>
+      "activate in this VM, so it cannot tell what #{app} read at compile time: reboot, " <>
+      "then run this again"
   end
 
   def text({:config_unchecked, app, vsn, :firmware}) do

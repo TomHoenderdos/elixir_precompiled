@@ -436,18 +436,18 @@ defmodule Precompiled do
       MixInstall.config_conflict(config, present_apps(entries, active, env), &CompileEnv.lookup/2)
 
   # Each app the device has with its compile_env items: an installed one's
-  # (the reads its build was matched on, kept in its entry, and its .app's),
-  # then the firmware's (its .app's).
+  # as this VM recorded them when it activated the build (Loader), then the
+  # firmware's (its .app's).
   defp present_apps(entries, active, env) do
     installed =
-      for e <- entries, loaded?(e), uniq: true do
-        recorded = e.provenance["compile_env"]
-        {e.app, e.version, :installed, MixInstall.app_items(MixInstall.read_app(e.app), recorded)}
-      end
+      for e <- entries,
+          loaded?(e),
+          uniq: true,
+          do: {e.app, e.version, :installed, Loader.matched_env(e.app)}
 
     firmware =
       for {app, %{vsn: vsn}} <- env.present, not Map.has_key?(active, app) do
-        {app, vsn, :firmware, MixInstall.app_items(MixInstall.read_app(app), :firmware)}
+        {app, vsn, :firmware, MixInstall.app_items(MixInstall.read_app(app))}
       end
 
     installed ++ firmware
@@ -1348,16 +1348,13 @@ defmodule Precompiled do
   # An offline document's sequence is its own counter, never a batch's:
   # the provenance says which vouched for the build.
   defp provenance(install, batch) do
-    # "compile_env": the reads the build was matched on, which a later
-    # mix_install/2's config: is compared with (its .app's are on disk).
     base = %{
       "files_sha256" => Match.files_hash(install.build),
       "files" => (install.build["ebin"] || []) ++ (install.build["priv"] || []),
       "manifest_sha256" => install.manifest.sha,
       "manifest_path" => install.manifest.path,
       "target" => install.target,
-      "role" => Atom.to_string(install.role),
-      "compile_env" => Rules.recorded_env(install.build)
+      "role" => Atom.to_string(install.role)
     }
 
     if batch[:offline],
@@ -1404,7 +1401,9 @@ defmodule Precompiled do
     # before anything loads.
     files = (install.build["ebin"] || []) ++ (install.build["priv"] || [])
 
-    with {:ok, app_items} <- app_compile_env(install, path),
+    # matched_env: what a later mix_install/2's config: is compared with,
+    # recorded in this VM once the activation succeeded.
+    with {:ok, app_items, all_items} <- app_compile_env(install, path),
          {:ok, warnings} <-
            Loader.activate(
              install.app,
@@ -1412,7 +1411,8 @@ defmodule Precompiled do
              install.deferred_env ++ app_items,
              &CompileEnv.lookup/2,
              files: files,
-             start: state.opts[:start]
+             start: state.opts[:start],
+             matched_env: Rules.recorded_env(install.build) ++ all_items
            ) do
       for w <- warnings, do: say(state.opts, Output.line(name_vsn(install), "WARN", w))
       detail = if from_cache?, do: "#{path} (cached)", else: path
@@ -1436,7 +1436,7 @@ defmodule Precompiled do
   # The compile_env the .app itself records, as the host checks it after
   # the download: read from bytes checked against the build, for the app
   # itself and for apps already loaded (the others were judged from the
-  # manifest while planning).
+  # manifest while planning), and all of it.
   defp app_compile_env(install, path) do
     name = Atom.to_string(install.app)
     rel = "ebin/#{name}.app"
@@ -1447,8 +1447,8 @@ defmodule Precompiled do
          {:ok, bytes} <- File.read(Path.join(path, rel)),
          true <- byte_size(bytes) == size and sha256(bytes) == sha,
          {:ok, props} <- Source.parse_app(bytes, name) do
-      {:ok,
-       for(%{"app" => a} = i <- Match.compile_env_items(props), a == name or a in loaded, do: i)}
+      all = Match.compile_env_items(props)
+      {:ok, for(%{"app" => a} = i <- all, a == name or a in loaded, do: i), all}
     else
       _ -> {:error, {:fetch, name, "sha256 mismatch (#{rel})"}}
     end

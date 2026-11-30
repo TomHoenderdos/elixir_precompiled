@@ -74,9 +74,9 @@ defmodule Precompiled.InstallErrorTest do
 
   test "an app whose compile-time reads are not known says what to do" do
     assert message({:config_unchecked, :demo, "1.0.0", :installed}) ==
-             "config: sets keys of demo 1.0.0, installed earlier, whose compile-time reads this " <>
-               "client cannot tell (an older client installed it, or its .app no longer reads): " <>
-               "run Precompiled.uninstall(:demo, remove: true) and then this again"
+             "config: sets keys of demo 1.0.0, loaded from the store, which this client did not " <>
+               "activate in this VM, so it cannot tell what demo read at compile time: reboot, " <>
+               "then run this again"
 
     assert message({:config_unchecked, :demo, "1.0.0", :firmware}) ==
              "config: sets keys of demo 1.0.0, in the firmware, whose .app this client cannot " <>
