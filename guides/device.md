@@ -190,10 +190,13 @@ as it is and returns `{:error, :mix_defined}`. Nothing calls it on its
 own. The `Mix` it defines has three functions:
 
 - `install/2`, which is `Precompiled.mix_install/2`;
-- `install_project_dir/0`, which returns `nil`. Livebook's runtime calls
-  it after each evaluation while a `Mix` module is loaded, and keeps
-  nothing for `nil`: only Elixir's Mix reads that directory, in a later
-  runtime;
+- `install_project_dir/0`, which returns a path, as Elixir's does: the
+  cache home `Precompiled.Config` names (`config :precompiled, home:`,
+  `PRECOMPILED_HOME`, else the user cache dir), or `/data/precompiled`
+  when there is none. It never raises, so code that joins a path onto it
+  works. Livebook's runtime calls it after an evaluation while a `Mix`
+  module is loaded and keeps it for a later runtime, where only Elixir's
+  Mix reads it;
 - `installed?/0`, which says whether a `Precompiled.mix_install/2` call
   in this VM returned `:ok`, as Elixir's `Mix.installed?/0` says whether
   `Mix.install/2` ran.

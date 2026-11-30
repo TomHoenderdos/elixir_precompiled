@@ -21,10 +21,13 @@ defmodule Precompiled.MixShim do
     * `install(deps, opts \\\\ [])` is `Precompiled.mix_install/2`: it
       takes the deps and options that function takes, returns `:ok` or
       raises `Precompiled.InstallError`;
-    * `install_project_dir/0` returns `nil`. Livebook's runtime calls it
-      after each evaluation while a `Mix` module is loaded, and keeps
-      nothing for `nil`: a later runtime starts `Mix.install/2` from that
-      directory, which only Elixir's Mix reads;
+    * `install_project_dir/0` returns a path, as Elixir's does: the cache
+      home `Precompiled.Config` names (`config :precompiled, home:`,
+      `PRECOMPILED_HOME`, else the user cache dir), or `/data/precompiled`
+      when there is none. It never raises. Livebook's runtime calls it
+      after an evaluation while a `Mix` module is loaded and keeps it for
+      a later runtime, whose `Mix.install/2` starts from it only when
+      that is Elixir's Mix;
     * `installed?/0` says whether a `Precompiled.mix_install/2` call in
       this VM returned `:ok`, as `Mix.installed?/0` says whether
       `Mix.install/2` ran.
@@ -61,6 +64,25 @@ defmodule Precompiled.MixShim do
   def define() do
     # Two calls at once define it once: the second sees the first's.
     :global.trans({{__MODULE__, :define}, self()}, &locked_define/0, [node()])
+  end
+
+  @doc false
+  # Mix.install_project_dir/0 of the shim. Elixir's always returns a path
+  # and code joins onto it, so this does too, and never raises: the cache
+  # home Precompiled.Config.load/1 names (`config :precompiled, home:`,
+  # PRECOMPILED_HOME, else the user cache dir), else the device store's
+  # default dir. Livebook keeps it for a later runtime's Mix.install/2,
+  # which only Elixir's Mix reads.
+  @spec project_dir() :: Path.t()
+  def project_dir() do
+    case Precompiled.Config.configured_home() do
+      home when is_binary(home) and home != "" -> home
+      _ -> Precompiled.Device.Source.default_dir()
+    end
+  rescue
+    _ -> Precompiled.Device.Source.default_dir()
+  catch
+    _, _ -> Precompiled.Device.Source.default_dir()
   end
 
   @doc false
@@ -106,9 +128,9 @@ defmodule Precompiled.MixShim do
       @spec install([term()], keyword()) :: :ok
       def install(deps, opts \\ []), do: Precompiled.mix_install(deps, opts)
 
-      @doc "`nil`: there is no Mix project directory to keep."
-      @spec install_project_dir() :: nil
-      def install_project_dir(), do: nil
+      @doc "This library's cache home, as a path: there is no Mix project."
+      @spec install_project_dir() :: Path.t()
+      def install_project_dir(), do: Precompiled.MixShim.project_dir()
 
       @doc "Whether a `Precompiled.mix_install/2` call in this VM returned `:ok`."
       @spec installed?() :: boolean()

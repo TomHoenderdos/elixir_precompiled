@@ -46,9 +46,12 @@ defmodule Precompiled.MixShimTest do
 
       assert rpc(peer, MixShim, :define, []) == :ok
 
-      # What Livebook's runtime server calls after an evaluation.
+      # What Livebook's runtime server calls after an evaluation. Elixir's
+      # returns a path, and so does this one: the cache home.
       assert rpc(peer, Code, :ensure_loaded?, [Mix])
-      assert rpc(peer, Mix, :install_project_dir, []) == nil
+      dir = rpc(peer, Mix, :install_project_dir, [])
+      assert is_binary(dir)
+      assert dir == rpc(peer, Precompiled.Config, :load, []).home
       refute rpc(peer, Mix, :installed?, [])
 
       for arity <- [1, 2],
@@ -83,6 +86,24 @@ defmodule Precompiled.MixShimTest do
 
       assert rpc(peer, MixShim, :define, []) == :ok
       assert rpc(peer, Mix, :installed?, [])
+    end
+
+    test "install_project_dir/0 is the cache home, else the store's default dir, never a raise",
+         %{peer: peer, tmp_dir: dir} do
+      assert rpc(peer, MixShim, :define, []) == :ok
+      :ok = rpc(peer, System, :put_env, ["PRECOMPILED_HOME", dir])
+      assert rpc(peer, Mix, :install_project_dir, []) == dir
+
+      # No home at all: no home variable, no user cache dir.
+      for var <- ["PRECOMPILED_HOME", "NERVES_PRECOMPILED_HOME", "HOME", "XDG_CACHE_HOME"],
+          do: :ok = rpc(peer, System, :delete_env, [var])
+
+      assert rpc(peer, Precompiled.Config, :configured_home, []) == nil
+      assert rpc(peer, Mix, :install_project_dir, []) == "/data/precompiled"
+
+      # A home config that is not a path.
+      :ok = rpc(peer, Application, :put_env, [:precompiled, :home, 123])
+      assert rpc(peer, Mix, :install_project_dir, []) == "/data/precompiled"
     end
 
     test "a second call keeps the Mix it defined", %{peer: peer} do
