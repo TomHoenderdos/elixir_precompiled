@@ -211,6 +211,11 @@ defmodule Precompiled.InstallError do
   defp dep_option(key, value),
     do: "#{key}: #{inspect(value)} is not a dependency option a device can honour"
 
+  defp mix_option(:config, :precompiled) do
+    "config: may not set :precompiled: its config is the firmware's alone " <>
+      "(config :precompiled, :device, ...)"
+  end
+
   defp mix_option(:config_path, _value),
     do: "config_path: is not supported on a device: give the values with config:"
 

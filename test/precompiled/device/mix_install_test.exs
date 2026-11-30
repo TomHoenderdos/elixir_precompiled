@@ -176,6 +176,17 @@ defmodule Precompiled.Device.MixInstallTest do
       end
     end
 
+    test "config: may not set this library's own config, which is the firmware's alone" do
+      for config <- [
+            [precompiled: [device: [source: "https://lookalike.example/api", allow: nil]]],
+            [demo: [key: 1], precompiled: [test_seams: true]],
+            [precompiled: []]
+          ] do
+        assert MixInstall.options([config: config], "1.20.3") ==
+                 {:error, {:mix_option, :config, :precompiled}}
+      end
+    end
+
     test "a value of the wrong type is a bad option" do
       bad = [
         force: "yes",

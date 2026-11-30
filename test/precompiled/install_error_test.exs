@@ -173,6 +173,7 @@ defmodule Precompiled.InstallErrorTest do
     end
 
     mix_options = [
+      config: :precompiled,
       config_path: "c",
       lockfile: "l",
       system_env: [{"A", "1"}],

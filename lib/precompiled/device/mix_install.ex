@@ -170,12 +170,21 @@ defmodule Precompiled.Device.MixInstall do
     do: if(is_boolean(value), do: nil, else: {:error, {:bad_option, key}})
 
   # Application.put_all_env/2's shape, with no app or key twice (it raises
-  # on either).
+  # on either). This library's own config is the firmware's alone: its
+  # :device config names the source, the trust root and the allow list,
+  # which no call may set (Precompiled's config_only/1), config: included.
   defp mix_option({:config, config}) do
-    if Keyword.keyword?(config) and unique_keys?(config) and
-         Enum.all?(config, fn {_app, kw} -> Keyword.keyword?(kw) and unique_keys?(kw) end),
-       do: nil,
-       else: {:error, {:bad_option, :config}}
+    cond do
+      not (Keyword.keyword?(config) and unique_keys?(config) and
+               Enum.all?(config, fn {_app, kw} -> Keyword.keyword?(kw) and unique_keys?(kw) end)) ->
+        {:error, {:bad_option, :config}}
+
+      Keyword.has_key?(config, :precompiled) ->
+        refused(:config, :precompiled)
+
+      true ->
+        nil
+    end
   end
 
   defp mix_option({:compilers, value}),
