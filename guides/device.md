@@ -181,20 +181,23 @@ raises `Precompiled.InstallError`, whose message says why in words:
     notebook, call `Logger.configure/1` at runtime instead.
   - A device cannot recompile what it already has, so `config:` that
     changes a key which an app on the device read at compile time raises
-    and changes nothing. For an app installed earlier those reads are the
-    ones its build was matched on, manifest and `.app`, which this VM
-    records when it activates the build: nothing on the store's disk
-    changes them, and a cached build loaded again after a reboot records
-    them again. For a firmware app they are only its `.app`'s, which Mix
-    writes for `Application.compile_env/3` and nothing else (see
-    [Known limitations](limitations.md#on-a-device)). An app whose reads
-    cannot be told (a firmware `.app` that does not read, an app loaded
-    from the store that this VM did not activate) refuses `config:` for
-    it.
+    and changes nothing. For an app installed earlier, from any store
+    dir, those reads are the ones its build was matched on, manifest and
+    `.app`, which this VM records when it activates the build: nothing on
+    the store's disk changes them, and a cached build loaded again after a
+    reboot records them again. For a firmware app they are only its
+    `.app`'s, which Mix writes for `Application.compile_env/3` and nothing
+    else (see [Known limitations](limitations.md#on-a-device)).
+  - While any app on the device has reads that cannot be told (a firmware
+    `.app` that does not read, an app loaded from a store that this VM did
+    not activate), every `config:` is refused, naming that app: what it
+    read may be any app's keys. For an installed one, reboot or uninstall
+    it; for a firmware one, drop `config:` or update the firmware.
   - The checks, the put and the install run under the store's lock, as
-    one step: a refused call puts nothing, and two notebooks at once
-    cannot interleave. When the install itself then fails, the config
-    stays put, as with `Mix.install/2`.
+    one step: a refused call puts nothing (a disabled install, a bad
+    source, a missing network app, an unsafe store), and two notebooks at
+    once cannot interleave. When the install itself then fails (no build
+    matches, a download), the config stays put, as with `Mix.install/2`.
 
 It refuses, naming the dep and the option, what a device cannot honour:
 `path:`, `git:`, `github:` and the other git options, `organization:`,

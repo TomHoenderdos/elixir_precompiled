@@ -17,13 +17,14 @@
   changing nothing, for an app of OTP or Elixir, `:precompiled`, its runtime closure and the apps
   it reads for trust, transport and device facts (`castore`, `nerves_runtime`, `nerves_time`),
   whose env would change how every later install in the VM verifies and connects; and when it
-  changes a key an app on the device read at compile time: for an app installed earlier, every
-  read its build was matched on, which this VM records when it activates the build (never read
-  back from the store's disk), for a firmware app only its `.app`'s, which Mix writes for
-  `Application.compile_env/3` only (see Known limitations). An app whose reads cannot be told (a
-  firmware `.app` that does not read, an app loaded from the store that this VM did not activate)
-  refuses `config:` for it. The checks, the put and the install run as one step under the store's
-  lock, so a refused call puts nothing and two notebooks at once cannot interleave. A
+  changes a key an app on the device read at compile time: for an app installed earlier from any
+  store dir, every read its build was matched on, which this VM records when it activates the
+  build (never read back from the store's disk), for a firmware app only its `.app`'s, which Mix
+  writes for `Application.compile_env/3` only (see Known limitations). While any app on the device
+  has reads that cannot be told (a firmware `.app` that does not read, an app loaded from a store
+  that this VM did not activate), every `config:` is refused, naming that app. The checks, the put
+  and the install run as one step under the store's lock, so a refused call (an unsafe store
+  included) puts nothing and two notebooks at once cannot interleave. A
   dependency or `Mix.install/2` option that a device cannot honour raises, naming it: `path:`,
   `git:` and the other git options, `organization:`, another `repo:` or `hex:` package, `env:`
   other than `:prod`, `compile:`, `manager:`, a non-empty `system_env:`, `app: false`, `only:`,
