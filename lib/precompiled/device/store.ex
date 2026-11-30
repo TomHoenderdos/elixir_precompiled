@@ -61,6 +61,7 @@ defmodule Precompiled.Device.Store do
   @staging ".staging"
   @trust ".trust"
   @outcome ".last-install.json"
+  @documents ".documents"
   @max_outcome 1_048_576
   @replaced ".replaced."
   @discard ".discard."
@@ -199,6 +200,11 @@ defmodule Precompiled.Device.Store do
   end
 
   defp marked(dir), do: if(store?(dir), do: :ok, else: unsafe(:no_marker))
+
+  @doc false
+  # The document cache's dir (Device.Documents).
+  @spec documents_dir(Path.t()) :: Path.t()
+  def documents_dir(dir), do: Path.join(root(dir), @documents)
 
   ## Staging and commit
 
