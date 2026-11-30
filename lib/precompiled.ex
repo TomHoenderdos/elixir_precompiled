@@ -1013,27 +1013,33 @@ defmodule Precompiled do
       record(config.dir, opts, facts)
     end
 
-    with :ok <- not_present(requests, env, active) |> refused_early(opts),
-         {:ok, batch} <-
-           config |> Source.batch() |> clock_refusal(config, opts) |> refused(requests, record) do
-      config = Source.with_batch(config, batch)
-      ctx = ctx(env, config, batch, entries, active, memo, opts)
-      listed = listed(batch)
-      record = fn facts -> record.(Map.update(facts, :listed, listed, &(listed ++ &1))) end
+    with :ok <- not_present(requests, env, active) |> refused_early(opts) do
+      result =
+        with {:ok, batch} <-
+               config
+               |> Source.batch()
+               |> clock_refusal(config, opts)
+               |> refused(requests, record) do
+          config = Source.with_batch(config, batch)
+          ctx = ctx(env, config, batch, entries, active, memo, opts)
+          listed = listed(batch)
+          record = fn facts -> record.(Map.update(facts, :listed, listed, &(listed ++ &1))) end
 
-      state = %{
-        env: env,
-        config: config,
-        batch: batch,
-        active: active,
-        opts: opts,
-        memo: memo,
-        lib_roots: ctx.lib_roots
-      }
+          state = %{
+            env: env,
+            config: config,
+            batch: batch,
+            active: active,
+            opts: opts,
+            memo: memo,
+            lib_roots: ctx.lib_roots
+          }
 
-      result = planned(requests, ctx, state, record)
-      # What the call fetched and what the store gave it instead, once
-      # everything is fetched; a bundle counts nothing.
+          planned(requests, ctx, state, record)
+        end
+
+      # What the call fetched and what the store gave it instead, once the
+      # source was asked, whatever it answered; a bundle counts nothing.
       if config.transfer, do: say(opts, Output.transfer(Transfer.totals(config.transfer)))
       result
     end

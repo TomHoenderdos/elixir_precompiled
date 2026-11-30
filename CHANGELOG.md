@@ -47,12 +47,13 @@
   full, the call empties the document cache, keeps no documents itself and stages once more, and
   says so in one line. A dry run only reads the cache, a `file://` bundle install never reads or
   writes it (but empties it on a full disk), and `clean/1` empties it with the rest (its line
-  names how many documents went). With the source unreachable and the
-  cached batch still valid, a call now plans from the kept documents, so a build in the store
-  installs again with no network, where it missed before. Each network install now ends with
-  one line, `precompiled: downloaded 1.1 MB (documents 912 KB, files 199 KB), reused 0 KB from the
-  cache (documents 0 KB, files 0 KB)`, and a dry run's `Precompiled.Plan` has the same numbers in
-  its new `transfer` field.
+  names how many documents went). With the source unreachable and the cached batch still valid,
+  a call now plans from the kept documents, so a build in the store installs again with no
+  network, where it missed before; an expired or stale cached batch is refused as before. Each
+  network install that asks the source for the batch now ends with one line, whatever the answer,
+  `precompiled: downloaded 1.1 MB (documents 912 KB, files 199 KB), reused 0 KB from the cache
+  (documents 0 KB, files 0 KB)`, and a dry run's `Precompiled.Plan` has the same numbers in its
+  new `transfer` field.
 
 ## v0.10.4 - 2026-11-30
 
