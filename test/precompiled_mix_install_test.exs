@@ -251,6 +251,21 @@ defmodule PrecompiledMixInstallTest do
   end
 
   describe "config:" do
+    test "may not set this library's own config: the source and root are the firmware's", %{
+      opts: opts
+    } do
+      before = Application.get_all_env(:precompiled)
+      evil = [precompiled: [device: [source: "https://lookalike.example/api", root: "/tmp/r"]]]
+
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install([:logger], opts ++ [config: evil])
+        end
+
+      assert e.reason == {:mix_option, :config, :precompiled}
+      assert Application.get_all_env(:precompiled) == before
+    end
+
     test "is in the env the builds are compared with: a build that read the key unset is refused",
          %{fixture: f, opts: opts, tmp_dir: dir} do
       clean_env(:demo_cu, :mode)
