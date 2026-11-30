@@ -5,6 +5,8 @@
 defmodule Precompiled.InstallError do
   @moduledoc """
   Raised by `Precompiled.mix_install/2` when it installs nothing.
+  `raise Precompiled.InstallError, "text"` and `message: "text"` work too,
+  with `reason` nil.
 
   `reason` is the term: one of `Precompiled.install/2`'s error reasons
   (listed in `Precompiled`), or one of `mix_install/2`'s own:
@@ -46,9 +48,18 @@ defmodule Precompiled.InstallError do
   @type t :: %__MODULE__{reason: term(), message: String.t()}
 
   @impl true
-  def exception(opts) do
-    reason = Keyword.fetch!(opts, :reason)
-    %__MODULE__{reason: reason, message: Keyword.get_lazy(opts, :message, fn -> text(reason) end)}
+  def exception(message) when is_binary(message), do: %__MODULE__{message: message}
+
+  def exception(opts) when is_list(opts) do
+    reason = Keyword.get(opts, :reason)
+    %__MODULE__{reason: reason, message: Keyword.get_lazy(opts, :message, fn -> say(reason) end)}
+  end
+
+  # A reason holding a term its clause does not expect is still a message.
+  defp say(reason) do
+    text(reason)
+  rescue
+    _ -> "install failed: #{inspect(reason)}"
   end
 
   @hex_only "it installs only signed builds of Hex packages"
@@ -121,7 +132,9 @@ defmodule Precompiled.InstallError do
   def text({:bad_source, source}), do: "#{inspect(source)} is not a source this library reads"
 
   def text({:source_not_allowed, source}) do
-    "a call names only a file:// bundle as its source, not #{source}: a network source is set " <>
+    shown = if is_binary(source), do: source, else: inspect(source)
+
+    "a call names only a file:// bundle as its source, not #{shown}: a network source is set " <>
       "in the firmware's config (config :precompiled, :device, source: ...)"
   end
 

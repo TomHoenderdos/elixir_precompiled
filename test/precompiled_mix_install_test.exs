@@ -237,6 +237,88 @@ defmodule PrecompiledMixInstallTest do
     assert Fixture.requests() == []
   end
 
+  # The Opus review's S1: a per-call source: that is no string raised
+  # Protocol.UndefinedError. Every option with every odd value: :ok, or
+  # InstallError, never another exception.
+  @odd [
+    nil,
+    1,
+    -1,
+    1.5,
+    :x,
+    "x",
+    ~c"x",
+    {:local, "/media/usb"},
+    %{},
+    %{a: 1},
+    [1],
+    [a: 1],
+    <<255>>,
+    [{"A", 1}],
+    [x: [y: :z]]
+  ]
+  @mix_keys [
+    :config,
+    :config_path,
+    :consolidate_protocols,
+    :compilers,
+    :elixir,
+    :force,
+    :lockfile,
+    :runtime_config,
+    :start_applications,
+    :stop_unused_applications,
+    :system_env,
+    :verbose
+  ]
+  @install_keys [
+    :source,
+    :content,
+    :cacerts_path,
+    :deadline_seconds,
+    :start,
+    :closure,
+    :max_closure,
+    :max_bytes,
+    :dry_run,
+    :report,
+    :fetch_retry_waits_ms,
+    :dir,
+    :quiet,
+    :lock_retries,
+    :env,
+    :clock_synchronized?,
+    :root,
+    :lib_roots,
+    :before_put,
+    :no_such_option
+  ]
+
+  for seams <- [true, false] do
+    test "every option with an odd value raises InstallError or works (test seams: #{seams})", %{
+      opts: opts
+    } do
+      seams = unquote(seams)
+      Application.put_env(:precompiled, :test_seams, seams)
+      on_exit(fn -> Application.put_env(:precompiled, :test_seams, true) end)
+      base = if seams, do: opts, else: Keyword.take(opts, [:dir, :quiet])
+      odd = @odd ++ [self(), make_ref(), fn -> :ok end]
+
+      for key <- @mix_keys ++ @install_keys, value <- odd do
+        call = Keyword.put(base, key, value)
+
+        try do
+          assert Precompiled.mix_install([:logger], call) == :ok
+        rescue
+          _e in InstallError -> :ok
+          e -> flunk("#{key}: #{inspect(value)} raised #{inspect(e)}")
+        catch
+          kind, why -> flunk("#{key}: #{inspect(value)}: #{inspect({kind, why})}")
+        end
+      end
+    end
+  end
+
   test "elixir: that this Elixir misses raises as Mix.install/2 does", %{opts: opts} do
     e =
       assert_raise InstallError, fn ->

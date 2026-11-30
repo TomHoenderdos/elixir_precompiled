@@ -219,6 +219,57 @@ defmodule Precompiled.InstallErrorTest do
     end
   end
 
+  # The Opus review's N3, as raise/2 is used.
+  test "takes a message alone, as raise/2 passes it" do
+    assert_raise InstallError, "boom", fn -> raise InstallError, "boom" end
+    assert_raise InstallError, "boom", fn -> raise InstallError, message: "boom" end
+    assert %InstallError{reason: nil} = InstallError.exception("boom")
+  end
+
+  # The Opus review's S1: a reason holding a term of a type a clause does
+  # not expect still gives a message.
+  test "every reason with odd terms in it is still a message" do
+    odd = [nil, 1, {:local, "/x"}, %{a: 1}, [1, 2], self(), <<255>>, :x]
+
+    shapes = [
+      &{:source_not_allowed, &1},
+      &{:bad_source, &1},
+      &{:content_not_allowed, &1},
+      &{:batch, &1},
+      &{:no_build, &1, &1},
+      &{:needs, &1},
+      &{:conflict, :a, &1},
+      &{:too_big, &1, &1},
+      &{:too_many, &1, &1},
+      &{:enospc, &1},
+      &{:unsafe_store, &1},
+      &{:rename, &1},
+      &{:fetch, &1, &1},
+      &{:elf, &1},
+      &{:libs, :a, &1},
+      &{:start_failed, :a, &1},
+      &{:internal, &1},
+      &{:bad_dep, &1},
+      &{:bad_requirement, &1, &1},
+      &{:dep_option, &1, &1, &1},
+      &{:mix_option, &1, &1},
+      &{:elixir, &1, &1},
+      &{:firmware_version, &1, &1, &1},
+      &{:version_unreadable, &1, &1, &1},
+      &{:config_protected, &1, &1},
+      &{:config_compile_env, &1, &1, &1, &1},
+      &{:config_unchecked, &1, &1, &1}
+    ]
+
+    for shape <- shapes, value <- odd do
+      text = message(shape.(value))
+      assert is_binary(text) and text != "", inspect(shape.(value))
+    end
+
+    assert message({:source_not_allowed, {:local, "/media/usb"}}) =~
+             ~r/\Aa call names only a file:\/\/ bundle as its source, not \{:local/
+  end
+
   test "a reason it does not know is still a message" do
     assert message({:something, :new}) == "install failed: {:something, :new}"
   end
