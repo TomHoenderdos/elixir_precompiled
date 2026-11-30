@@ -20,11 +20,14 @@ defmodule Precompiled.Device.Documents do
   # be read are removed, and the caller fetches the document.
   #
   # Writes. A call queues what it verified (put/3) and writes it once its
-  # install's own work is done (flush/1), so a document never takes room
-  # that staging needs on a nearly full /data. Each copy is written and
-  # synced under a temporary name in this dir, then renamed into place: a
-  # reader finds a whole copy or none. Every call that writes runs under
-  # the store's lock.
+  # install's own work is done (flush/1), so the documents a call fetches
+  # never take room its own staging needs. Those earlier calls kept can:
+  # the cache counts apart from the store's max_bytes, so the store takes
+  # up to max_bytes plus this bound. A staging that finds the disk full
+  # empties the cache (free/2) and tries once more. Each copy is written
+  # and synced under a fresh temporary name in this dir, then renamed into
+  # place: a reader finds a whole copy or none. Every call that writes
+  # runs under the store's lock.
   #
   # Bound. At most max_bytes of copies, a bound of its own beside the
   # store's max_bytes: the least recently used copies (mtime, set on every
@@ -218,6 +221,23 @@ defmodule Precompiled.Device.Documents do
           [File.lstat(path, time: :posix)],
         do: %{name: name, path: path, size: size, mtime: mtime}
   end
+
+  @doc false
+  # Frees what the cache takes on disk, for a staging that ran out of
+  # space: removes every copy (Store's dir, whether or not this call
+  # opened the cache) and forgets what the call queued, so it keeps
+  # nothing either. The bytes freed.
+  @spec free(t() | nil, Path.t()) :: non_neg_integer()
+  def free(cache, dir) do
+    forget(cache)
+    {_copies, bytes} = clean(dir)
+    bytes
+  rescue
+    _ -> 0
+  end
+
+  defp forget(%{pending: pending}) when pending != nil, do: :ets.delete_all_objects(pending)
+  defp forget(_cache), do: true
 
   @doc false
   # Run by Store.sweep/1 at the start of every call, under the lock:

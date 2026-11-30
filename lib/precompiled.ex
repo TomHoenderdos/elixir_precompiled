@@ -49,9 +49,12 @@ defmodule Precompiled do
   what the source would send, and any other copy is removed and the
   document downloaded. The batch and the root are never kept there.
   `max_document_bytes` bounds it, apart from `max_bytes`, least recently
-  used first. A dry run only reads it; a `file://` bundle install never
-  uses it. Each network install prints one line with what it downloaded
-  and what the store gave it instead, documents and files apart.
+  used first, so the store can take up to both (96 MB by default). When
+  staging finds the disk full, the call empties the document cache and
+  stages once more. A dry run only reads it; a `file://` bundle install
+  never reads or writes it. Each network install that asked the source
+  for the batch prints one line with what it downloaded and what the
+  store gave it instead, documents and files apart.
 
   ## Options
 
@@ -64,7 +67,7 @@ defmodule Precompiled do
   | `:start` | `true` | Start the installed apps (`:temporary`) after loading them. |
   | `:closure` | `true` | Install absent runtime dependencies. An optional one (in the `.app`'s `optional_applications` or marked optional in the build's `declared`) is installed only when it is in the request, as in `install([:axon, :kino])`; otherwise the build installs without it and a line names it, and a build locked without it is preferred. `false` refuses with `{:needs, [...]}` instead. |
   | `:max_closure`, `:max_bytes` | 25, 64 MB | Bounds on the apps of one call and on the store's size. |
-  | `:max_document_bytes` | 32 MB | Bound on the store's document cache (see Cache), counted apart from `:max_bytes`; `0` keeps no documents. |
+  | `:max_document_bytes` | 32 MB | Bound on the store's document cache (see Cache), counted apart from `:max_bytes`, so the store can take both; `0` keeps no documents. |
   | `:dry_run` | `false` | Select and plan, verify the trust chain, fetch the manifests and `.app` files only. Returns the plan, whose `transfer` says what it fetched and reused. It writes no entry, staging dir, document or eviction: only the trust state in `DIR/.trust`, and the store dir and its marker when they do not exist yet. |
   | `:report` | none | With `dry_run: true`, write the device facts and the plan as JSON to this path (for `mix precompiled.bundle --device-report`). |
   | `:quiet` | `false` | Print nothing. |
@@ -222,7 +225,8 @@ defmodule Precompiled do
   # are looked up.
   # :before_put is called by mix_install/2 between its checks and its put
   # of config: (tests of the store's lock).
-  @seam_keys [:env, :clock_synchronized?, :root, :lib_roots, :before_put]
+  # :stage replaces Fetch.stage_verified/5 (tests of a full disk).
+  @seam_keys [:env, :clock_synchronized?, :root, :lib_roots, :before_put, :stage]
   @uninstall_keys @common_keys ++ [:force, :cascade, :remove]
   @network_apps [:ssl, :inets, :public_key]
 
@@ -867,7 +871,8 @@ defmodule Precompiled do
     :env,
     :lib_roots,
     :fetch_retry_waits_ms,
-    :before_put
+    :before_put,
+    :stage
   ]
 
   defp valid_opts(opts) do
@@ -887,6 +892,7 @@ defmodule Precompiled do
 
   defp ok?(:report, v), do: is_binary(v)
   defp ok?(key, v) when key in [:clock_synchronized?, :before_put], do: is_function(v, 0)
+  defp ok?(:stage, v), do: is_function(v, 5)
   defp ok?(:allow, v), do: is_nil(v) or (is_list(v) and Enum.all?(v, &is_atom/1))
   defp ok?(:env, v), do: is_struct(v, Env)
   defp ok?(:lib_roots, v), do: is_list(v) and Enum.all?(v, &is_binary/1)
@@ -974,7 +980,7 @@ defmodule Precompiled do
         for {{:staging, path}, _} <- :ets.tab2list(memo), do: File.rm_rf(path)
         :ets.delete(memo)
         # The documents this call fetched, written only now, after the
-        # install: they never take room that staging needed.
+        # install: they never take room this call's staging needed.
         Documents.flush(config.documents)
       end
     end
@@ -1304,22 +1310,50 @@ defmodule Precompiled do
         {:cont, {:ok, acc ++ [{install, {:cached, path}}]}}
 
       {install, :miss}, {:ok, acc} ->
-        case stage(install, state) do
+        case stage_with_room(install, state) do
           {:ok, staging} -> {:cont, {:ok, acc ++ [{install, {:staged, staging}}]}}
           error -> {:halt, error}
         end
     end)
   end
 
-  defp stage(install, %{config: config, memo: memo}) do
+  # The document cache counts apart from max_bytes, so on a small /data the
+  # documents kept by earlier calls can take the room a staging needs: on a
+  # full disk the call empties the cache, keeps no documents itself, and
+  # stages once more. With nothing to free the error stands at once.
+  defp stage_with_room(install, %{config: config} = state) do
+    case stage(install, state) do
+      {:error, {:enospc, _}} = full ->
+        case Documents.free(config.documents, Store.documents_dir(config.dir)) do
+          0 ->
+            full
+
+          freed ->
+            say(state.opts, Output.freed_documents(freed))
+            stage(install, state)
+        end
+
+      other ->
+        other
+    end
+  end
+
+  # A failed staging is removed at once: on a full disk its partial files
+  # hold the room a second try needs.
+  defp stage(install, %{config: config, memo: memo, opts: opts}) do
     staging = Store.staging(config.dir, install.app, install.version)
     :ets.insert(memo, {{:staging, staging}, true})
     name = Atom.to_string(install.app)
     verify_app = &verify_app(&1, name, install.version)
+    stage_verified = Keyword.get(opts, :stage, &Fetch.stage_verified/5)
 
-    case Fetch.stage_verified(config, install.app, install.build, staging, verify_app: verify_app) do
-      {:ok, _stats} -> {:ok, staging}
-      {:fail, why} -> {:error, stage_reason(name, why, staging)}
+    case stage_verified.(config, install.app, install.build, staging, verify_app: verify_app) do
+      {:ok, _stats} ->
+        {:ok, staging}
+
+      {:fail, why} ->
+        File.rm_rf(staging)
+        {:error, stage_reason(name, why, staging)}
     end
   rescue
     e in File.Error -> {:error, stage_reason(Atom.to_string(install.app), e, config.dir)}

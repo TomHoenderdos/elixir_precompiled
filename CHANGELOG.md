@@ -40,11 +40,14 @@
   is used only when its bytes hash to the sha256 the verified batch names, the check a download
   gets, so it is byte for byte what the source would send; a copy that does not hash, cannot be
   read or is not a plain file is removed and the document downloaded. The batch and the root are
-  never kept there. The cache is written after the install (also after one that failed), so it
-  never takes room a download needs, and has its own bound, `max_document_bytes` (32 MB, a call
-  option and a `:device` config key; `0` keeps none), apart from `max_bytes`, least recently used
-  first. A dry run only reads it, a `file://` bundle install never uses it, and `clean/1` empties
-  it with the rest (its line names how many documents went). With the source unreachable and the
+  never kept there. The cache is written after the install (also after one that failed) and has
+  its own bound, `max_document_bytes` (32 MB, a call option and a `:device` config key; `0` keeps
+  none), apart from `max_bytes`, least recently used first, so the store can take up to
+  `max_bytes` plus `max_document_bytes` on `/data` (96 MB by default). When staging finds the disk
+  full, the call empties the document cache, keeps no documents itself and stages once more, and
+  says so in one line. A dry run only reads the cache, a `file://` bundle install never reads or
+  writes it (but empties it on a full disk), and `clean/1` empties it with the rest (its line
+  names how many documents went). With the source unreachable and the
   cached batch still valid, a call now plans from the kept documents, so a build in the store
   installs again with no network, where it missed before. Each network install now ends with
   one line, `precompiled: downloaded 1.1 MB (documents 912 KB, files 199 KB), reused 0 KB from the

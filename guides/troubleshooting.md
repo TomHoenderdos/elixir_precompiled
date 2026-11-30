@@ -223,7 +223,7 @@ See [Trust](trust.md#batch-checks) for every batch check.
 
 | Line | Meaning | What to do |
 | --- | --- | --- |
-| `source unreachable (<why>); using the cached batch` | The network failed; a cached batch that still passes every check stood in. | Nothing. Files that are not in the cache miss straight away; the source is not asked again in that run. |
+| `source unreachable (<why>); using the cached batch` | The network failed; a cached batch that still passes every check stood in. | Nothing. Files that are not in the cache miss straight away; the source is not asked again in that run. On a device, manifests kept in the store's document cache still plan, so a build in the store installs. |
 | `batch unavailable: offline, no cached batch` | `PRECOMPILED_OFFLINE=1` is set and this machine has no batch yet. | Run once online to fill the cache. |
 | `no fresh batch (<why>); N installed builds kept, not rechecked` | Earlier installs stay as they are. | Nothing; they are rechecked once a batch is available again. |
 
@@ -241,6 +241,7 @@ See [Trust](trust.md#batch-checks) for every batch check.
 | --- | --- | --- |
 | `cache dir ... is not writable; using ...` | The run used a fresh cache under `_build`. | Fix the permissions, or set `PRECOMPILED_HOME`. |
 | `FAIL  cache refused (... remove it)` | A cache entry is a symlink or not a plain file; it is never followed. | Remove the path the line names. |
+| `no space left while staging; emptied the document cache (<size>) and trying once more` | On a device: `/data` was full while staging an install; the documents earlier calls kept were removed to make room. | Nothing. If it repeats, set `max_document_bytes: 0` in the firmware's `config :precompiled, :device`, or a smaller `max_bytes` (see [The cache](device.md#the-cache)). |
 
 ## A dependency misses
 

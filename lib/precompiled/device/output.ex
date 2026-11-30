@@ -58,6 +58,15 @@ defmodule Precompiled.Device.Output do
   end
 
   @doc false
+  # A staging ran out of space and the call emptied the document cache
+  # (`freed` bytes) to try once more.
+  @spec freed_documents(non_neg_integer()) :: String.t()
+  def freed_documents(freed),
+    do:
+      "precompiled: no space left while staging; emptied the document cache " <>
+        "(#{size(freed)}) and trying once more"
+
+  @doc false
   @spec kb(non_neg_integer()) :: String.t()
   def kb(bytes), do: "#{round(bytes / 1024)} KB"
 

@@ -47,7 +47,7 @@ config :precompiled, :device, enabled: false
 | `source` | the official API | Another source: an `https://` API root, or a `file://` bundle dir. The only place a network source can be set. |
 | `dir` | `/data/precompiled` | Where installs are stored. |
 | `max_bytes` | 64 MB | The size bound of that store. |
-| `max_document_bytes` | 32 MB | The size bound of the store's document cache, apart from `max_bytes` (see [The cache](#the-cache)). `0` keeps no documents. |
+| `max_document_bytes` | 32 MB | The size bound of the store's document cache, apart from `max_bytes`, so the store can take both (96 MB by default; see [The cache](#the-cache)). `0` keeps no documents. |
 | `cacerts_path` | none | A PEM CA bundle to verify the source with. |
 | `root` | the shipped `root.json` | Another trust anchor. Set here only: a call cannot pass it. |
 | `content` | the batch's | Mirror or CDN origins (`https://`) to fetch files from. Set here only: a call cannot pass it. |
@@ -126,7 +126,7 @@ The options of `install/2`:
 | `:closure` | `true` | Install absent runtime dependencies. `false` refuses with `{:needs, [{app, vsn}]}` instead. |
 | `:max_closure` | 25 | The most apps one call installs. |
 | `:max_bytes` | 64 MB | The size bound of the store. |
-| `:max_document_bytes` | 32 MB | The size bound of the document cache; `0` keeps none. |
+| `:max_document_bytes` | 32 MB | The size bound of the document cache, apart from `max_bytes`; `0` keeps none. |
 | `:dry_run` | `false` | Plan only, as above. |
 | `:report` | none | With `dry_run: true`, also write the device facts and the plan as JSON to this path, for `mix precompiled.bundle --device-report`. |
 | `:quiet` | `false` | Print nothing. |
@@ -335,10 +335,10 @@ loaded at boot: after a reboot `list/0` shows them as cached, not loaded.
 Installing the same build again loads it from the store with no download,
 after checking every cached file against the signed hashes of the current
 batch; a cached build the batch no longer names, or one whose files
-changed, is downloaded again and never loaded. The store is bounded by
-`max_bytes`, and the least recently used builds that are not loaded are
-evicted to make room, before anything is downloaded, so a stale cache never
-fills `/data` under a new install. `Precompiled.clean/0` empties it.
+changed, is downloaded again and never loaded. The builds in the store
+are bounded by `max_bytes`: the least recently used builds that are not
+loaded are evicted to make room before anything is downloaded.
+`Precompiled.clean/0` empties the store.
 
 A network install also keeps the documents it fetches by their sha256,
 each manifest and the batch's systems table, in the store's document
@@ -350,16 +350,28 @@ its bytes hash to the sha256 the verified batch names, the same check a
 download gets, so it is byte for byte what the source would send; any
 other copy is removed and the document downloaded again. The batch and
 the root are never kept there: every call asks for the batch (a
-conditional request), so a new batch is seen at once. The document cache has its own bound,
-`max_document_bytes` (32 MB), apart from `max_bytes`, and drops the least
-recently used documents first. It is written after the install, so it
-never takes room that a download needs, and also after an install that
-failed. A dry run reads it but never writes it, a `file://` bundle install
-never uses it, and `Precompiled.clean/0` empties it with the rest. When
-the source cannot be reached and the batch kept in `.trust` still passes
-its checks, a call plans from the kept documents, so a build that is in
-the store installs again with no network; one that is not still needs
-its files downloaded.
+conditional request), so a new batch is seen at once.
+
+The document cache has its own bound, `max_document_bytes` (32 MB),
+apart from `max_bytes`, and drops the least recently used documents
+first. So the store can take up to `max_bytes` plus `max_document_bytes`
+on `/data`, 96 MB by default. A call writes the documents it fetched
+after its install, also after one that failed. When staging finds the
+disk full, the call empties the document cache, keeps no documents
+itself, and stages once more; with no documents to free, or when the
+disk is still full, it fails with `{:enospc, path}`. On a small `/data`,
+set `max_document_bytes: 0` in the `:device` config, or call
+`Precompiled.clean/0`. A dry run reads the document cache but never
+writes it. A `file://` bundle install neither reads nor writes it, but
+empties it like any install when the disk is full. `Precompiled.clean/0`
+empties it with the rest.
+
+When the source cannot be reached and the batch kept in `.trust` still
+passes its checks, a call plans from the kept documents, so a build that
+is in the store installs again with no network; one that is not still
+needs its files downloaded. A kept batch that has expired, or that is
+more than 24 hours old, is refused as it is online, kept documents or
+not.
 
 The store dir is created `0700`, and must not be writable by group or
 others and must be owned by the VM's user. One call at a time changes it.

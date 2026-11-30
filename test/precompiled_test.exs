@@ -72,6 +72,19 @@ defmodule PrecompiledTest do
 
   defp last_line(out), do: out |> String.split("\n", trim: true) |> List.last()
 
+  # `n` documents of 4 KB each in the store's document cache.
+  defp seed_documents(opts, n) do
+    :ok = Store.ensure_root(opts[:dir])
+    docs = Store.documents_dir(opts[:dir])
+    File.mkdir_p!(docs)
+
+    for i <- 1..n,
+        doc = :binary.copy(<<i>>, 4096),
+        do: File.write!(Path.join(docs, Fixture.sha(doc)), doc)
+
+    docs
+  end
+
   # The names in the store's document cache.
   defp documents(opts) do
     case File.ls(Store.documents_dir(opts[:dir])) do
@@ -1375,6 +1388,99 @@ defmodule PrecompiledTest do
 
       assert {:error, {:fetch, "demo_fk", _}} = Precompiled.install(:demo_fk, opts)
       assert documents(opts) == [manifest_sha("demo_fk")]
+    end
+
+    test "a staging that runs out of space empties the document cache and tries once more", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      build = publish_app(f, dir, :demo_ns, "1.0.0")
+      Fixture.publish(f, %{"demo_ns" => manifest(%{"1.0.0" => [build]})})
+      docs = seed_documents(opts, 3)
+      test = self()
+
+      # A /data that the kept documents fill: staging has no room while
+      # any document is left, and writes a partial file first.
+      full = fn config, app, entry, staging, o ->
+        send(test, {:staged, staging})
+
+        if match?({:ok, [_ | _]}, File.ls(docs)) do
+          File.write!(Path.join(staging, "partial"), "x")
+          {:fail, "install failed: no space left on device"}
+        else
+          Precompiled.Fetch.stage_verified(config, app, entry, staging, o)
+        end
+      end
+
+      out =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert {:ok, [%{app: :demo_ns}]} =
+                   Precompiled.install(:demo_ns, Keyword.merge(opts, stage: full, quiet: false))
+        end)
+
+      assert_received {:staged, first}
+      assert_received {:staged, second}
+      refute_received {:staged, _}
+      assert first != second
+      assert out =~ "precompiled: no space left while staging; emptied the document cache (12 KB)"
+      # The disk is tight: this call keeps no documents either.
+      assert documents(opts) == []
+    end
+
+    test "a full disk with no documents to free fails at once, as before", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      build = publish_app(f, dir, :demo_nf, "1.0.0")
+      Fixture.publish(f, %{"demo_nf" => manifest(%{"1.0.0" => [build]})})
+      test = self()
+
+      full = fn _config, _app, _entry, staging, _o ->
+        send(test, {:staged, staging})
+        {:fail, "install failed: no space left on device"}
+      end
+
+      assert {:error, {:enospc, _}} =
+               Precompiled.install(:demo_nf, opts ++ [stage: full, max_document_bytes: 0])
+
+      assert_received {:staged, _}
+      refute_received {:staged, _}
+
+      # Documents freed but still no room: one more try, then the error.
+      seed_documents(opts, 1)
+      assert {:error, {:enospc, _}} = Precompiled.install(:demo_nf, opts ++ [stage: full])
+      assert_received {:staged, _}
+      assert_received {:staged, _}
+      refute_received {:staged, _}
+      assert documents(opts) == []
+    end
+
+    test "the failed staging is removed before the second try", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      build = publish_app(f, dir, :demo_nr, "1.0.0")
+      Fixture.publish(f, %{"demo_nr" => manifest(%{"1.0.0" => [build]})})
+      docs = seed_documents(opts, 1)
+
+      # The stage runs in this process: the process dictionary carries
+      # the first try's staging dir to the second.
+      full = fn config, app, entry, staging, o ->
+        if match?({:ok, [_ | _]}, File.ls(docs)) do
+          File.write!(Path.join(staging, "partial"), "x")
+          Process.put(:first_staging, staging)
+          {:fail, "install failed: no space left on device"}
+        else
+          Process.put(:first_left?, File.exists?(Process.get(:first_staging)))
+          Precompiled.Fetch.stage_verified(config, app, entry, staging, o)
+        end
+      end
+
+      assert {:ok, [_]} = Precompiled.install(:demo_nr, opts ++ [stage: full])
+      assert Process.get(:first_left?) == false
     end
 
     test "a tampered copy of a manifest is never used: it is fetched and replaced", %{
