@@ -214,13 +214,16 @@ never kept there.
 The trust state (`.trust` in the store: the cached batch, its ETag and
 the sequence floor) is on the device's writable partition, as on a host
 it is in the user's cache. Someone who can write that partition can put
-back an older batch this device saw, with its ETag and a lower floor:
-the source then answers 304, and the device takes that batch, online or
-offline, kept documents or not, while it passes the batch checks above.
-The 24 hour staleness rule bounds that window: a batch issued more than
-24 hours ago is refused however it arrives. This is not new with the
-document cache, which holds only documents a verified batch names by
-sha256.
+back an older batch this device saw, paired with the ETag the source
+serves now and with a lower floor: the source then answers 304, and the
+device takes that batch, online or offline, kept documents or not, while
+it passes the batch checks above. For a batch from the network source
+the 24 hour staleness rule bounds that window: one issued more than 24
+hours ago is refused. A `file://` bundle's batch is exempt from that
+rule: its own expiry decides (see
+[Bundles](device.md#bundles-installing-with-no-network)).
+This is not new with the document cache, which holds only documents a
+verified batch names by sha256.
 
 Nothing unsigned is ever loaded, nothing is compiled, and no fallback
 skips a check. An online batch must pass the batch checks above, judged
