@@ -101,6 +101,24 @@ defmodule Precompiled.Device.DocumentsTest do
       assert File.read!(elsewhere) == bytes
     end
 
+    test "a link swapped in after the lstat is never read, even to the right bytes", %{
+      docs: docs,
+      tmp_dir: dir
+    } do
+      name = seed(docs, "the signed bytes")
+      path = Path.join(docs, name)
+      seen = File.lstat!(path, time: :posix)
+      elsewhere = Path.join(dir, "elsewhere")
+      File.write!(elsewhere, "the signed bytes")
+      File.rm!(path)
+      File.ln_s!(elsewhere, path)
+      cache = Documents.open(docs, @max, true)
+
+      assert Documents.read_seen(cache, path, name, @max, seen) == :absent
+      assert {:error, :enoent} = File.lstat(path)
+      assert File.read!(elsewhere) == "the signed bytes"
+    end
+
     test "only a 64-hex name is read", %{docs: docs} do
       bytes = "doc"
       name = seed(docs, bytes)
@@ -203,6 +221,28 @@ defmodule Precompiled.Device.DocumentsTest do
 
       assert Documents.open(docs, 0, true) == nil
       assert File.ls!(docs) == []
+    end
+  end
+
+  describe "free/2, for a full disk" do
+    test "removes every copy, says how many bytes, and the call keeps none", %{docs: docs} do
+      seed(docs, "aaaa")
+      seed(docs, "bbbbbb")
+      cache = Documents.open(docs, @max, true)
+      :ok = Documents.put(cache, sha("queued"), "queued")
+
+      assert Documents.free(cache, docs) == 10
+      refute File.exists?(docs)
+      # Even with the dir back, what the call queued is not written.
+      File.mkdir_p!(docs)
+      :ok = Documents.flush(cache)
+      assert File.ls!(docs) == []
+    end
+
+    test "frees a cache this call did not open, and nothing when there is none", %{docs: docs} do
+      seed(docs, "aaaa")
+      assert Documents.free(nil, docs) == 4
+      assert Documents.free(nil, docs) == 0
     end
   end
 

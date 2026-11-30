@@ -96,18 +96,29 @@ defmodule Precompiled.Device.Documents do
 
   def read(_cache, _sha, _max), do: :absent
 
-  # Read through FileUtil.read_regular/3: the file the lstat saw and no
-  # other, at most `max` bytes, so a link swapped in after the lstat is
-  # neither followed nor read.
   defp read_copy(cache, path, sha, max) do
-    with {:ok, %File.Stat{type: :regular, size: size} = stat} when size <= max <-
-           File.lstat(path, time: :posix),
-         {:ok, bytes, _mtime} <- FileUtil.read_regular(path, stat, max),
+    case File.lstat(path, time: :posix) do
+      {:error, :enoent} -> :absent
+      {:ok, stat} -> read_seen(cache, path, sha, max, stat)
+      {:error, _} -> refused(cache, path)
+    end
+  end
+
+  @doc false
+  # The copy at `path` as its lstat `seen` describes it: read through
+  # FileUtil.read_regular/3, so only that file and no other is read, at
+  # most `max` bytes, and a link swapped in after the lstat is neither
+  # followed nor read. Anything else under the name is removed (a dry run
+  # only refuses it).
+  @spec read_seen(t(), Path.t(), String.t(), non_neg_integer(), File.Stat.t()) ::
+          {:ok, binary()} | :absent
+  def read_seen(cache, path, sha, max, seen) do
+    with %File.Stat{type: :regular, size: size} when size <= max <- seen,
+         {:ok, bytes, _mtime} <- FileUtil.read_regular(path, seen, max),
          ^sha <- sha256(bytes) do
       if cache.write?, do: FileUtil.mark_used(path)
       {:ok, bytes}
     else
-      {:error, :enoent} -> :absent
       _ -> refused(cache, path)
     end
   end
