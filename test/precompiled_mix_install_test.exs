@@ -284,6 +284,7 @@ defmodule PrecompiledMixInstallTest do
     :closure,
     :max_closure,
     :max_bytes,
+    :max_document_bytes,
     :dry_run,
     :report,
     :fetch_retry_waits_ms,
@@ -1108,5 +1109,54 @@ defmodule PrecompiledMixInstallTest do
     assert Precompiled.mix_install([:demo_rerun], opts) == :ok
     assert Fixture.requests_to("/precompiled/v2/manifests/demo_rerun.json") == 1
     assert started?(:demo_rerun)
+  end
+
+  test "each run prints what it downloaded and what the store gave it", %{
+    fixture: f,
+    opts: opts,
+    tmp_dir: dir
+  } do
+    publish(f, [{"demo_dlm", "1.0.0", publish_app(f, dir, :demo_dlm, "1.0.0")}])
+    loud = Keyword.delete(opts, :quiet)
+
+    out = capture_io(fn -> assert Precompiled.mix_install([:demo_dlm], loud) == :ok end)
+
+    assert out =~
+             ~r/precompiled: downloaded \d+ KB \(documents [1-9]\d* KB, files \d+ KB\), reused 0 KB/
+
+    assert :ok = Precompiled.uninstall(:demo_dlm, Keyword.take(opts, [:dir, :quiet]))
+    out = capture_io(fn -> assert Precompiled.mix_install([:demo_dlm], loud) == :ok end)
+    assert out =~ ~r/precompiled: downloaded 0 KB \(documents 0 KB, files 0 KB\), reused [1-9]/
+  end
+
+  test "the documents a run keeps are written inside its locked section", %{
+    fixture: f,
+    opts: opts,
+    tmp_dir: dir
+  } do
+    publish(f, [{"demo_dlk", "1.0.0", publish_app(f, dir, :demo_dlk, "1.0.0")}])
+    sha = Fixture.sha(Fixture.get(:manifests_v2)["demo_dlk"])
+    docs = Precompiled.Device.Store.documents_dir(opts[:dir])
+    test = self()
+
+    pause = fn ->
+      send(test, :a_locked)
+      receive do: (:go -> :ok)
+    end
+
+    a = Task.async(fn -> Precompiled.mix_install([:demo_dlk], opts ++ [before_put: pause]) end)
+    assert_receive :a_locked, 5_000
+
+    # Waits for the store's lock, which A holds from its checks to the end
+    # of its install: whatever A keeps is on disk when the lock is free.
+    reader =
+      Task.async(fn ->
+        Precompiled.Device.Store.with_lock(fn -> File.ls(docs) end, :infinity)
+      end)
+
+    refute Task.yield(reader, 200)
+    send(a.pid, :go)
+    assert Task.await(a, 30_000) == :ok
+    assert Task.await(reader, 30_000) == {:ok, [sha]}
   end
 end
