@@ -13,6 +13,7 @@ defmodule Precompiled.Fetch do
   """
 
   alias Precompiled.{FileUtil, ForeignPriv, ForeignPrivFiles, Manifest, Relocate}
+  alias Precompiled.Device.Documents
 
   @typep reason :: Precompiled.Reason.t()
 
@@ -343,8 +344,9 @@ defmodule Precompiled.Fetch do
   for a format-1 document, "v2/manifests" for a format-2 one. Either comes
   back as format 2 (see `Precompiled.Manifest`).
 
-  Looked up, in order: the cache (`<home>/manifests/<sha>.json`, re-hashed
-  on every read); where by-sha paths exist, `<origin>/<path>/by-sha/<sha>.json`
+  Looked up, in order: the cache (`<home>/manifests/<sha>.json`, or on a
+  device the store's document cache, re-hashed on every read); where
+  by-sha paths exist, `<origin>/<path>/by-sha/<sha>.json`
   for each content origin and then the source; and last the source's
   `<path>/<name>.json`, whose answer decides the result. Whatever bytes come
   back are used only if they hash to `expected_sha`.
@@ -429,8 +431,9 @@ defmodule Precompiled.Fetch do
   `{"format": 1, "systems": {...}}` document, which says what each release
   of a Nerves system ships (its OTP, toolchain and libraries).
 
-  Looked up, in order: the cache (`<home>/systems/<sha>.json`, re-hashed on
-  every read), then `<origin>/systems/by-sha/<sha>.json` for each content
+  Looked up, in order: the cache (`<home>/systems/<sha>.json`, or on a
+  device the store's document cache, re-hashed on every read), then
+  `<origin>/systems/by-sha/<sha>.json` for each content
   origin and last the source. Bytes are used only when they hash to `sha`,
   are at most 4 MiB and decode to that shape; only then are they cached.
   JSON `null` (a release's `"libs"` or `"otp"`) comes back as `nil`.
@@ -448,6 +451,14 @@ defmodule Precompiled.Fetch do
     else
       :absent -> uncached_systems(config, sha)
       _ -> :none
+    end
+  end
+
+  # On a device the store's document cache; a copy whose bytes hash right
+  # but do not decode is :none, as the same bytes fetched would be.
+  defp cached_systems(%{documents: %{}} = config, sha) do
+    with {:ok, bytes} <- documents_read(config, sha, @max_systems_bytes) do
+      decode_systems(bytes)
     end
   end
 
@@ -487,7 +498,7 @@ defmodule Precompiled.Fetch do
     with {:ok, bytes} <- get_body(url, [max_bytes: @max_systems_bytes] ++ content_opts(config)),
          ^sha <- sha256(bytes),
          {:ok, table} <- decode_systems(bytes) do
-      if cache?(config), do: _ = FileUtil.write_atomic(systems_cache_path(config, sha), bytes)
+      _ = cache_systems(config, sha, bytes)
       {:ok, table}
     else
       _ -> nil
@@ -506,6 +517,15 @@ defmodule Precompiled.Fetch do
     end
   rescue
     _ -> :none
+  end
+
+  defp cache_systems(%{documents: %{} = documents}, sha, bytes),
+    do: Documents.put(documents, sha, bytes)
+
+  defp cache_systems(config, sha, bytes) do
+    if cache?(config),
+      do: FileUtil.write_atomic(systems_cache_path(config, sha), bytes),
+      else: :ok
   end
 
   defp systems_cache_path(config, sha), do: Path.join([config.home, "systems", sha <> ".json"])
@@ -603,9 +623,17 @@ defmodule Precompiled.Fetch do
 
   defp decode_manifest(bytes), do: with({:ok, map} <- decode(bytes), do: Manifest.normalize(map))
 
+  defp cached_manifest(%{documents: %{}} = config, sha),
+    do: documents_read(config, sha, @max_manifest_bytes)
+
   defp cached_manifest(config, sha) do
     if cache?(config), do: read_cached_manifest(config, sha), else: :absent
   end
+
+  # A device's document cache (Device.Documents, config.documents, set
+  # only for a network install): a copy is read only when its bytes hash
+  # to `sha`, and anything else there is removed.
+  defp documents_read(config, sha, max), do: Documents.read(config.documents, sha, max)
 
   defp read_cached_manifest(config, sha) do
     path = manifest_cache_path(config, sha)
@@ -637,14 +665,18 @@ defmodule Precompiled.Fetch do
   end
 
   # A cache write that fails costs only the next run a download.
+  defp cache_manifest(%{documents: %{} = documents}, sha, bytes),
+    do: Documents.put(documents, sha, bytes)
+
   defp cache_manifest(config, sha, bytes) do
     if cache?(config),
       do: Precompiled.FileUtil.write_atomic(manifest_cache_path(config, sha), bytes),
       else: :ok
   end
 
-  # `cache: false` (a device, which keeps verified files in its own store):
-  # the home's files and manifests are neither read, written nor created.
+  # `cache: false` (a device, which keeps verified files in its own store,
+  # and documents in the store's document cache): the home's files and
+  # manifests are neither read, written nor created.
   defp cache?(config), do: Map.get(config, :cache, true) != false
 
   defp manifest_cache_path(config, sha), do: Path.join([config.home, "manifests", sha <> ".json"])

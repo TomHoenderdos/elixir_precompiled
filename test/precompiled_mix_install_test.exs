@@ -1093,4 +1093,20 @@ defmodule PrecompiledMixInstallTest do
     assert e.reason == :disabled
     assert Application.fetch_env(:demo_off, :mode) == :error
   end
+
+  test "a notebook run again in a new VM reads its manifests from the store", %{
+    fixture: f,
+    opts: opts,
+    tmp_dir: dir
+  } do
+    publish(f, [{"demo_rerun", "1.0.0", publish_app(f, dir, :demo_rerun, "1.0.0")}])
+    assert Precompiled.mix_install([:demo_rerun], opts) == :ok
+    assert Fixture.requests_to("/precompiled/v2/manifests/demo_rerun.json") == 1
+
+    # A reboot: nothing loaded, the store kept.
+    assert :ok = Precompiled.uninstall(:demo_rerun, Keyword.take(opts, [:dir, :quiet]))
+    assert Precompiled.mix_install([:demo_rerun], opts) == :ok
+    assert Fixture.requests_to("/precompiled/v2/manifests/demo_rerun.json") == 1
+    assert started?(:demo_rerun)
+  end
 end

@@ -157,6 +157,7 @@ defmodule Precompiled do
   alias Precompiled.Check
   alias Precompiled.CompileEnv
   alias Precompiled.Device.Elf
+  alias Precompiled.Device.Documents
   alias Precompiled.Device.Env
   alias Precompiled.Device.Libs
   alias Precompiled.Device.Loader
@@ -176,6 +177,7 @@ defmodule Precompiled do
     closure: true,
     max_closure: 25,
     max_bytes: 64 * 1_048_576,
+    max_document_bytes: Documents.default_max_bytes(),
     dry_run: false,
     quiet: false,
     lock_retries: 60
@@ -192,6 +194,7 @@ defmodule Precompiled do
                     :closure,
                     :max_closure,
                     :max_bytes,
+                    :max_document_bytes,
                     :dry_run,
                     :report,
                     :fetch_retry_waits_ms
@@ -833,7 +836,17 @@ defmodule Precompiled do
     end
   end
 
-  @required [:dir, :start, :closure, :dry_run, :quiet, :max_closure, :max_bytes, :lock_retries]
+  @required [
+    :dir,
+    :start,
+    :closure,
+    :dry_run,
+    :quiet,
+    :max_closure,
+    :max_bytes,
+    :max_document_bytes,
+    :lock_retries
+  ]
   @optional [
     :report,
     :clock_synchronized?,
@@ -855,7 +868,10 @@ defmodule Precompiled do
   defp ok?(key, v) when key in [:start, :closure, :dry_run, :quiet], do: is_boolean(v)
   defp ok?(:dir, v), do: is_binary(v)
   defp ok?(:max_closure, v), do: is_integer(v) and v > 0
-  defp ok?(key, v) when key in [:max_bytes, :lock_retries], do: is_integer(v) and v >= 0
+
+  defp ok?(key, v) when key in [:max_bytes, :max_document_bytes, :lock_retries],
+    do: is_integer(v) and v >= 0
+
   defp ok?(:report, v), do: is_binary(v)
   defp ok?(key, v) when key in [:clock_synchronized?, :before_put], do: is_function(v, 0)
   defp ok?(:allow, v), do: is_nil(v) or (is_list(v) and Enum.all?(v, &is_atom/1))
@@ -932,6 +948,7 @@ defmodule Precompiled do
 
     with :ok <- Store.ensure_root(config.dir) do
       if not opts[:dry_run], do: Store.sweep(config.dir)
+      config = with_documents(config, opts)
       env = Keyword.get_lazy(opts, :env, &Env.load/0)
       say(opts, Output.env_line(env))
       memo = :ets.new(__MODULE__, [:set, :private])
@@ -943,8 +960,22 @@ defmodule Precompiled do
         # away, anything left is removed, whatever ended the call.
         for {{:staging, path}, _} <- :ets.tab2list(memo), do: File.rm_rf(path)
         :ets.delete(memo)
+        # The documents this call fetched, written only now, after the
+        # install: they never take room that staging needed.
+        Documents.flush(config.documents)
       end
     end
+  end
+
+  # A network install keeps the documents it fetches by sha256 (the
+  # manifests and the systems table) in the store's document cache, and
+  # reads them from there on the next call; a dry run only reads it. A
+  # bundle is on local storage already: its calls leave the cache alone.
+  defp with_documents(%{bundle: true} = config, _opts), do: config
+
+  defp with_documents(config, opts) do
+    dir = Store.documents_dir(config.dir)
+    %{config | documents: Documents.open(dir, opts[:max_document_bytes], not opts[:dry_run])}
   end
 
   defp plan_and_install(requests, env, config, opts, memo) do

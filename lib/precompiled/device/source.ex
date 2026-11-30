@@ -58,6 +58,7 @@ defmodule Precompiled.Device.Source do
     :deadline_seconds,
     :dir,
     :max_bytes,
+    :max_document_bytes,
     :max_closure,
     :start,
     :closure,
@@ -94,6 +95,9 @@ defmodule Precompiled.Device.Source do
          dir: dir,
          state_key: "device",
          cache: false,
+         # The store's document cache (Device.Documents), opened under the
+         # lock for a network install; nil for a bundle.
+         documents: nil,
          offline: false,
          bundle: bundle?,
          # A bundle's root.json is not the network source's: reading it

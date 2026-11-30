@@ -57,6 +57,32 @@ defmodule PrecompiledTest do
     for %{path: "/precompiled/files/" <> sha} <- Fixture.requests(), do: sha
   end
 
+  # The names in the store's document cache.
+  defp documents(opts) do
+    case File.ls(Store.documents_dir(opts[:dir])) do
+      {:ok, names} -> Enum.sort(names)
+      {:error, _} -> []
+    end
+  end
+
+  defp documents_requested() do
+    for %{path: p} <- Fixture.requests(),
+        String.contains?(p, "/manifests/") or String.contains?(p, "/systems/"),
+        do: p
+  end
+
+  defp manifest_sha(name), do: Fixture.sha(Fixture.get(:manifests_v2)[name])
+
+  # A systems table naming nerves_system_rpi4 1.0.0, served by its sha.
+  defp rpi4_systems() do
+    table = %{"nerves_system_rpi4" => %{"1.0.0" => %{"libs" => :null, "otp" => :null}}}
+    doc = %{"format" => 1, "systems" => table} |> :json.encode() |> IO.iodata_to_binary()
+    {Fixture.systems(doc), doc}
+  end
+
+  defp on_rpi4(opts),
+    do: Keyword.put(opts, :env, %{opts[:env] | system: {"nerves_system_rpi4", "1.0.0"}})
+
   defp app_sha(build),
     do: Enum.find(build["ebin"], &String.ends_with?(&1["path"], ".app"))["sha256"]
 
@@ -139,8 +165,9 @@ defmodule PrecompiledTest do
   end
 
   # The code path, the loaded apps and every name in the store but the
-  # trust state, the (empty) staging dir and the record of the last
-  # install (which every install writes, for Precompiled.report/1).
+  # trust state, the (empty) staging dir, the record of the last install
+  # (which every install writes, for Precompiled.report/1) and the
+  # document cache (which keeps what a call verified, failed or not).
   defp snapshot(opts) do
     dir = opts[:dir]
 
@@ -148,6 +175,7 @@ defmodule PrecompiledTest do
       for p <- Path.wildcard(Path.join(dir, "**"), match_dot: true),
           rel = Path.relative_to(p, dir),
           not String.starts_with?(rel, ".trust"),
+          not String.starts_with?(rel, ".documents"),
           rel != ".staging",
           rel != ".last-install.json",
           do: rel
@@ -563,11 +591,12 @@ defmodule PrecompiledTest do
   end
 
   describe "online installs" do
-    test "a systems table the batch names is fetched and never cached in the store", %{
-      fixture: f,
-      opts: opts,
-      tmp_dir: dir
-    } do
+    test "a systems table the batch names is fetched on a Nerves system, kept by its sha only",
+         %{
+           fixture: f,
+           opts: opts,
+           tmp_dir: dir
+         } do
       table = %{"nerves_system_rpi4" => %{"1.0.0" => %{"libs" => :null, "otp" => :null}}}
       doc = %{"format" => 1, "systems" => table} |> :json.encode() |> IO.iodata_to_binary()
       sha = Fixture.systems(doc)
@@ -594,6 +623,7 @@ defmodule PrecompiledTest do
                for(%{path: "/precompiled/systems/" <> _ = p} <- Fixture.requests(), do: p)
 
       assert Path.wildcard(Path.join([opts[:dir], "**", "systems"]), match_dot: true) == []
+      assert File.read!(Path.join(Store.documents_dir(opts[:dir]), sha)) == doc
     end
 
     test "installs, loads and starts a pure app; a second call is idempotent", %{
@@ -1273,6 +1303,293 @@ defmodule PrecompiledTest do
 
       out = ExUnit.CaptureIO.capture_io(fn -> Precompiled.clean(dir: opts[:dir]) end)
       assert out == "precompiled: cache cleaned, 0 removed (0 KB)\n"
+    end
+
+    test "a call keeps the manifests and the systems table; the next reads them from the store",
+         %{fixture: f, opts: opts, tmp_dir: dir} do
+      {systems, _doc} = rpi4_systems()
+      build = publish_app(f, dir, :demo_dc, "1.0.0")
+
+      # "content": [] signs by-sha paths in, as the portal does.
+      Fixture.publish(f, %{"demo_dc" => manifest(%{"1.0.0" => [build]})},
+        batch_extra: %{"systems" => systems, "content" => []}
+      )
+
+      opts = on_rpi4(opts)
+      sha = manifest_sha("demo_dc")
+
+      assert {:ok, [%{from_cache?: false}]} = Precompiled.install(:demo_dc, opts)
+
+      assert documents_requested() == [
+               "/precompiled/systems/by-sha/#{systems}.json",
+               "/precompiled/v2/manifests/by-sha/#{sha}.json"
+             ]
+
+      assert documents(opts) == Enum.sort([sha, systems])
+      assert :ok = Precompiled.uninstall(:demo_dc, store(opts))
+      Fixture.clear_requests()
+
+      assert {:ok, [%{from_cache?: true}]} = Precompiled.install(:demo_dc, opts)
+      assert documents_requested() == []
+      assert files_requested() == []
+      assert apply(DemoDc, :hello, []) == :hello
+    end
+
+    test "a manifest fetched by its name is kept by the sha the batch names", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      build = publish_app(f, dir, :demo_dn, "1.0.0")
+      Fixture.publish(f, %{"demo_dn" => manifest(%{"1.0.0" => [build]})})
+
+      assert {:ok, [_]} = Precompiled.install(:demo_dn, opts)
+      assert documents_requested() == ["/precompiled/v2/manifests/demo_dn.json"]
+      assert documents(opts) == [manifest_sha("demo_dn")]
+    end
+
+    test "a failed install keeps the documents it verified", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      build = publish_app(f, dir, :demo_fk, "1.0.0")
+      [beam | _] = Enum.filter(build["ebin"], &String.ends_with?(&1["path"], ".beam"))
+      Fixture.put_in_map(:files, beam["sha256"], "tampered")
+      Fixture.publish(f, %{"demo_fk" => manifest(%{"1.0.0" => [build]})})
+
+      assert {:error, {:fetch, "demo_fk", _}} = Precompiled.install(:demo_fk, opts)
+      assert documents(opts) == [manifest_sha("demo_fk")]
+    end
+
+    test "a tampered copy of a manifest is never used: it is fetched and replaced", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      real = publish_app(f, dir, :demo_tm, "1.0.0")
+      evil = publish_app(f, dir, :demo_tm, "6.6.6")
+      Fixture.publish(f, %{"demo_tm" => manifest(%{"1.0.0" => [real]})})
+      sha = manifest_sha("demo_tm")
+      true_bytes = Fixture.get(:manifests_v2)["demo_tm"]
+
+      tampered =
+        %{"format" => 2}
+        |> Map.merge(manifest(%{"6.6.6" => [evil]}))
+        |> :json.encode()
+        |> IO.iodata_to_binary()
+
+      :ok = Store.ensure_root(opts[:dir])
+      File.mkdir_p!(Store.documents_dir(opts[:dir]))
+      File.write!(Path.join(Store.documents_dir(opts[:dir]), sha), tampered)
+
+      assert {:ok, [%{app: :demo_tm, version: "1.0.0"}]} = Precompiled.install(:demo_tm, opts)
+      assert documents_requested() == ["/precompiled/v2/manifests/demo_tm.json"]
+      assert File.read!(Path.join(Store.documents_dir(opts[:dir]), sha)) == true_bytes
+    end
+
+    test "a corrupt, unreadable or linked copy is removed and fetched again", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      {systems, doc} = rpi4_systems()
+      a = publish_app(f, dir, :demo_ca, "1.0.0")
+      b = publish_app(f, dir, :demo_cb, "1.0.0")
+
+      Fixture.publish(
+        f,
+        %{"demo_ca" => manifest(%{"1.0.0" => [a]}), "demo_cb" => manifest(%{"1.0.0" => [b]})},
+        batch_extra: %{"systems" => systems}
+      )
+
+      opts = on_rpi4(opts)
+      :ok = Store.ensure_root(opts[:dir])
+      docs = Store.documents_dir(opts[:dir])
+      File.mkdir_p!(docs)
+      # Cut short, a directory, and a link to a file with the right bytes.
+      File.write!(Path.join(docs, systems), binary_part(doc, 0, 10))
+      File.mkdir_p!(Path.join([docs, manifest_sha("demo_ca"), "x"]))
+      elsewhere = Path.join(dir, "elsewhere.json")
+      File.write!(elsewhere, Fixture.get(:manifests_v2)["demo_cb"])
+      File.ln_s!(elsewhere, Path.join(docs, manifest_sha("demo_cb")))
+
+      assert {:ok, [_, _]} = Precompiled.install([:demo_ca, :demo_cb], opts)
+      assert length(documents_requested()) == 3
+
+      for name <- [systems, manifest_sha("demo_ca"), manifest_sha("demo_cb")] do
+        path = Path.join(docs, name)
+        assert {:ok, %File.Stat{type: :regular}} = File.lstat(path)
+        assert Fixture.sha(File.read!(path)) == name
+      end
+
+      assert File.read!(elsewhere) == Fixture.get(:manifests_v2)["demo_cb"]
+    end
+
+    test "only a file named by its sha256 is read; any other name is swept", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      build = publish_app(f, dir, :demo_wn, "1.0.0")
+      Fixture.publish(f, %{"demo_wn" => manifest(%{"1.0.0" => [build]})})
+      sha = manifest_sha("demo_wn")
+      bytes = Fixture.get(:manifests_v2)["demo_wn"]
+      :ok = Store.ensure_root(opts[:dir])
+      docs = Store.documents_dir(opts[:dir])
+      File.mkdir_p!(docs)
+
+      for name <- [String.upcase(sha), sha <> ".json", "demo_wn"],
+          do: File.write!(Path.join(docs, name), bytes)
+
+      assert {:ok, [_]} = Precompiled.install(:demo_wn, opts)
+      assert documents_requested() == ["/precompiled/v2/manifests/demo_wn.json"]
+      assert documents(opts) == [sha]
+    end
+
+    test "the cache keeps max_document_bytes, least recently used first; 0 keeps none", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      a = publish_app(f, dir, :demo_ea, "1.0.0")
+      b = publish_app(f, dir, :demo_eb, "1.0.0")
+
+      Fixture.publish(f, %{
+        "demo_ea" => manifest(%{"1.0.0" => [a]}),
+        "demo_eb" => manifest(%{"1.0.0" => [b]})
+      })
+
+      size = &byte_size(Fixture.get(:manifests_v2)[&1])
+      bound = max(size.("demo_ea"), size.("demo_eb"))
+      opts = Keyword.put(opts, :max_document_bytes, bound)
+
+      assert {:ok, [_]} = Precompiled.install(:demo_ea, opts)
+      assert documents(opts) == [manifest_sha("demo_ea")]
+      # One second apart: the cache orders by mtime.
+      File.touch!(
+        Path.join(Store.documents_dir(opts[:dir]), manifest_sha("demo_ea")),
+        System.os_time(:second) - 60
+      )
+
+      assert {:ok, [_]} = Precompiled.install(:demo_eb, opts)
+      assert documents(opts) == [manifest_sha("demo_eb")]
+
+      assert :ok = Precompiled.uninstall(:demo_eb, store(opts))
+      Fixture.clear_requests()
+      assert {:ok, [_]} = Precompiled.install(:demo_eb, Keyword.put(opts, :max_document_bytes, 0))
+      assert documents_requested() == ["/precompiled/v2/manifests/demo_eb.json"]
+      assert documents(opts) == []
+    end
+
+    test "max_document_bytes is a size, also from the firmware's :device config", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      for bad <- [-1, 1.5, "32"] do
+        assert {:error, {:bad_option, :max_document_bytes}} =
+                 Precompiled.install(:demo_x, Keyword.put(opts, :max_document_bytes, bad))
+      end
+
+      build = publish_app(f, dir, :demo_dk, "1.0.0")
+      Fixture.publish(f, %{"demo_dk" => manifest(%{"1.0.0" => [build]})})
+      Application.put_env(:precompiled, :device, max_document_bytes: 0)
+      on_exit(fn -> Application.delete_env(:precompiled, :device) end)
+
+      assert {:ok, [_]} = Precompiled.install(:demo_dk, opts)
+      assert documents(opts) == []
+    end
+
+    test "concurrent calls: the second reads what the first kept, whole", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      {systems, _doc} = rpi4_systems()
+      a = publish_app(f, dir, :demo_c1, "1.0.0")
+      b = publish_app(f, dir, :demo_c2, "1.0.0")
+
+      Fixture.publish(
+        f,
+        %{"demo_c1" => manifest(%{"1.0.0" => [a]}), "demo_c2" => manifest(%{"1.0.0" => [b]})},
+        batch_extra: %{"systems" => systems}
+      )
+
+      opts = on_rpi4(opts)
+
+      results =
+        Task.await_many(
+          [
+            Task.async(fn -> Precompiled.install(:demo_c1, opts) end),
+            Task.async(fn -> Precompiled.install(:demo_c2, opts) end)
+          ],
+          30_000
+        )
+
+      assert [{:ok, [_]}, {:ok, [_]}] = results
+      assert Fixture.requests_to("/precompiled/systems/by-sha/#{systems}.json") == 1
+
+      assert documents(opts) ==
+               Enum.sort([systems, manifest_sha("demo_c1"), manifest_sha("demo_c2")])
+
+      for name <- documents(opts),
+          do:
+            assert(
+              Fixture.sha(File.read!(Path.join(Store.documents_dir(opts[:dir]), name))) == name
+            )
+    end
+
+    test "a dry run reads the cache and writes nothing to it", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      build = publish_app(f, dir, :demo_dd, "1.0.0")
+      Fixture.publish(f, %{"demo_dd" => manifest(%{"1.0.0" => [build]})})
+      dry = Keyword.put(opts, :dry_run, true)
+
+      assert {:ok, %Precompiled.Plan{}} = Precompiled.install(:demo_dd, dry)
+      assert documents_requested() == ["/precompiled/v2/manifests/demo_dd.json"]
+      refute File.exists?(Store.documents_dir(opts[:dir]))
+
+      assert {:ok, [_]} = Precompiled.install(:demo_dd, opts)
+      assert :ok = Precompiled.uninstall(:demo_dd, store(opts))
+      copy = Path.join(Store.documents_dir(opts[:dir]), manifest_sha("demo_dd"))
+      File.touch!(copy, 1_000_000_000)
+      Fixture.clear_requests()
+
+      assert {:ok, %Precompiled.Plan{installs: [_]}} = Precompiled.install(:demo_dd, dry)
+      assert documents_requested() == []
+      assert File.lstat!(copy, time: :posix).mtime == 1_000_000_000
+    end
+
+    test "a bundle install neither reads nor writes the cache", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      build = publish_app(f, dir, :demo_bo, "1.0.0")
+
+      bundle =
+        write_bundle!(f, dir, %{"demo_bo" => manifest(%{"1.0.0" => [build]})}, offline: true)
+
+      sha = manifest_sha("demo_bo")
+      :ok = Store.ensure_root(opts[:dir])
+      docs = Store.documents_dir(opts[:dir])
+      File.mkdir_p!(docs)
+      # A copy the bundle install must not read, nor remove.
+      File.write!(Path.join(docs, sha), "not the manifest")
+      opts = Keyword.put(opts, :source, "file://" <> bundle)
+
+      assert {:ok, [%{app: :demo_bo}]} = Precompiled.install(:demo_bo, opts)
+      assert Fixture.requests() == []
+      assert File.read!(Path.join(docs, sha)) == "not the manifest"
+
+      File.rm_rf!(docs)
+      assert :ok = Precompiled.uninstall(:demo_bo, store(opts))
+      assert {:ok, [_]} = Precompiled.install(:demo_bo, opts)
+      refute File.exists?(docs)
     end
   end
 
