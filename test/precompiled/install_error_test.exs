@@ -71,6 +71,18 @@ defmodule Precompiled.InstallErrorTest do
                ~s("~> 11.0" cannot be checked against it; give :ssl without a requirement)
   end
 
+  test "an app whose compile-time reads are not known says what to do" do
+    assert message({:config_unchecked, :demo, "1.0.0", :installed}) ==
+             "config: sets keys of demo 1.0.0, installed earlier, whose compile-time reads this " <>
+               "client cannot tell (an older client installed it, or its .app no longer reads): " <>
+               "run Precompiled.uninstall(:demo, remove: true) and then this again"
+
+    assert message({:config_unchecked, :demo, "1.0.0", :firmware}) ==
+             "config: sets keys of demo 1.0.0, in the firmware, whose .app this client cannot " <>
+               "read, so it cannot tell what demo read at compile time; a device cannot " <>
+               "recompile it"
+  end
+
   test "a protected app in config: is named, with why" do
     assert message({:config_protected, :ssl, :otp}) ==
              "config: may not set :ssl: it is part of OTP, and a notebook may not reconfigure " <>

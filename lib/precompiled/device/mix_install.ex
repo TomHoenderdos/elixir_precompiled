@@ -287,37 +287,80 @@ defmodule Precompiled.Device.MixInstall do
 
   ## config: against what the device has
 
-  @type present_app :: {atom(), String.t(), :installed | :firmware}
+  @type present_app ::
+          {atom(), String.t(), :installed | :firmware, {:ok, [map()]} | :unknown}
 
   @doc false
   # Mix.install/2 compiles every dep with `config` in the application env.
-  # A device cannot recompile what it already has, so every present app
-  # (the firmware's, and those installed earlier) whose .app recorded a
-  # compile_env read of a key `config` sets must have read the value
-  # `config` sets, or the call is refused: its compiled code would not
-  # match the config it then runs with. A key `config` leaves at its
-  # current value (`current`, CompileEnv.lookup/2) changes nothing and is
-  # not compared. `read` gives an app's .app properties, or :error when
-  # it cannot be read: such an app is not compared.
+  # A device cannot recompile what it already has, so for every present app
+  # (the firmware's, and those installed earlier) each compile_env item it
+  # read must have read the value `config` sets, or the call is refused:
+  # its compiled code would not match the config it then runs with. An
+  # installed app's items are those its build was matched on (the store
+  # keeps them) and its .app's; a firmware app's are its .app's, which Mix
+  # writes for the compile_env/3 reads of Application only. A key `config`
+  # leaves at its current value (`current`, CompileEnv.lookup/2) changes
+  # nothing and is not compared. An app whose items are not known
+  # (:unknown, or not well formed) refuses any `config` for that app.
   @spec config_conflict(
           keyword(),
           [present_app()],
-          (atom() -> {:ok, keyword()} | :error),
           (String.t(), [String.t()] -> {:ok, term()} | :error)
         ) :: :ok | {:error, term()}
-  def config_conflict([], _apps, _read, _current), do: :ok
+  def config_conflict([], _apps, _current), do: :ok
 
-  def config_conflict(config, apps, read, current) do
-    Enum.find_value(apps, :ok, fn {app, vsn, where} ->
-      with {:ok, props} <- read.(app),
-           true <- is_list(props[:compile_env] || []),
-           text when is_binary(text) <- changed(Match.compile_env_items(props), config, current) do
-        {:error, {:config_compile_env, app, vsn, where, text}}
-      else
-        _ -> nil
+  def config_conflict(config, apps, current) do
+    Enum.find_value(apps, :ok, fn {app, vsn, where, items} ->
+      cond do
+        not known?(items) ->
+          if Keyword.has_key?(config, app),
+            do: {:error, {:config_unchecked, app, vsn, where}}
+
+        text = changed(elem(items, 1), config, current) ->
+          {:error, {:config_compile_env, app, vsn, where, text}}
+
+        true ->
+          nil
       end
     end)
   end
+
+  defp known?({:ok, items}) when is_list(items), do: Enum.all?(items, &item?/1)
+  defp known?(_items), do: false
+
+  defp item?(%{"app" => app, "path" => [_ | _] = path, "value" => value})
+       when is_binary(app) and is_binary(value),
+       do: Enum.all?(path, &is_binary/1)
+
+  defp item?(_item), do: false
+
+  @doc false
+  # A present app's compile_env items, as config_conflict/3 takes them:
+  # from its .app's properties (read_app/1), plus, for an installed one,
+  # those its store entry recorded (`recorded`, nil when the entry has
+  # none). Either missing, or a .app compile_env that is not a list, is
+  # :unknown.
+  @spec app_items({:ok, keyword()} | :error, [map()] | nil | :firmware) ::
+          {:ok, [map()]} | :unknown
+  def app_items({:ok, props}, recorded) do
+    own = Keyword.get(props, :compile_env, [])
+
+    cond do
+      not (is_list(own) and Enum.all?(own, &match?({app, _, _} when is_atom(app), &1))) ->
+        :unknown
+
+      recorded == :firmware ->
+        {:ok, Match.compile_env_items(props)}
+
+      is_list(recorded) ->
+        {:ok, recorded ++ Match.compile_env_items(props)}
+
+      true ->
+        :unknown
+    end
+  end
+
+  def app_items(:error, _recorded), do: :unknown
 
   # The first item whose value `config` changes to another than the one
   # recorded, as Match's compile_env text.
@@ -343,8 +386,6 @@ defmodule Precompiled.Device.MixInstall do
       _ -> :untouched
     end
   end
-
-  defp configured(_config, _app, []), do: :untouched
 
   ## config: for the apps the installer stands on
 

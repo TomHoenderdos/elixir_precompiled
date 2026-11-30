@@ -416,6 +416,20 @@ defmodule Precompiled.Device.Rules do
     end
   end
 
+  @doc false
+  # Every compile_env item rule 9 compares for `build`: its manifest's, and
+  # its decidable config_order items as compile_env items. What the store
+  # keeps with an installed build, for Precompiled.mix_install/2's later
+  # config: (a skipped optional app's items included: refusing more is
+  # safe).
+  @spec recorded_env(map()) :: [map()]
+  def recorded_env(build) do
+    b = build["build"] || %{}
+
+    List.wrap(b["compile_env"]) ++
+      CompileInputs.as_compile_env(b["compile_inputs"], &order_decidable?/1)
+  end
+
   # What the device knows of its firmware's compile, for the build's
   # compile_inputs (CompileInputs.device/3): whether it runs a Nerves system
   # (os-release names one), whether the build is for that system at exactly

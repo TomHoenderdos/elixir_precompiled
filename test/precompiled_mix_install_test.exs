@@ -403,6 +403,167 @@ defmodule PrecompiledMixInstallTest do
     end
   end
 
+  # A firmware app: in the device's present apps and on the code path, as a
+  # release's lib dir puts it, with `props` added to its .app (or the .app
+  # replaced by `raw` bytes).
+  defp firmware_app(opts, dir, app, vsn, extra \\ []) do
+    root =
+      compile_app(
+        Path.join(dir, "fw"),
+        app,
+        vsn,
+        ["defmodule #{Macro.camelize("#{app}")} do\nend"],
+        mod: extra[:mod]
+      )
+
+    app_file = Path.join([root, "ebin", "#{app}.app"])
+    {:ok, [{:application, ^app, props}]} = :file.consult(String.to_charlist(app_file))
+    props = Keyword.merge(props, Keyword.get(extra, :props, []))
+    File.write!(app_file, extra[:raw] || :io_lib.format(~c"~p.~n", [{:application, app, props}]))
+
+    ebin = Path.join(root, "ebin")
+    true = Code.prepend_path(ebin)
+
+    on_exit(fn ->
+      Application.stop(app)
+      Application.unload(app)
+      Code.delete_path(ebin)
+    end)
+
+    env = opts[:env]
+    present = Map.put(env.present, app, %{vsn: vsn, loaded?: false})
+    Keyword.put(opts, :env, %{env | present: present})
+  end
+
+  describe "config: against what the device has" do
+    # The Opus review's B2: the build's manifest records a read its .app
+    # does not (a module body's Application.get_env, traced on the portal).
+    test "an installed app is compared on the reads its build was matched on", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      clean_env(:demo_tr, :mode)
+      build = publish_app(f, dir, :demo_tr, "1.0.0")
+      items = Precompiled.Match.compile_env_items(compile_env: [{:demo_tr, [:mode], :error}])
+      build = put_in(build, ["build", "compile_env"], items)
+      publish(f, [{"demo_tr", "1.0.0", build}])
+
+      # On a fresh device the build is refused under the config: it read mode unset.
+      assert %{reason: {:no_build, "demo_tr", _}} =
+               assert_raise(InstallError, fn ->
+                 Precompiled.mix_install([:demo_tr], opts ++ [config: [demo_tr: [mode: :fast]]])
+               end)
+
+      # A failed install leaves config: put, as Mix.install/2 does.
+      Application.delete_env(:demo_tr, :mode, persistent: true)
+      assert Precompiled.mix_install([:demo_tr], opts) == :ok
+
+      # A re-run that sets mode: the same refusal, never a quiet :ok.
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install([:demo_tr], opts ++ [config: [demo_tr: [mode: :fast]]])
+        end
+
+      assert e.reason ==
+               {:config_compile_env, :demo_tr, "1.0.0", :installed,
+                "compile_env differs: demo_tr [:mode]"}
+
+      assert Application.fetch_env(:demo_tr, :mode) == :error
+    end
+
+    test "an installed app whose recorded reads are not known refuses config: for that app", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      clean_env(:demo_old, :mode)
+      clean_env(:demo_other, :mode)
+      publish(f, [{"demo_old", "1.0.0", publish_app(f, dir, :demo_old, "1.0.0")}])
+      assert Precompiled.mix_install([:demo_old], opts) == :ok
+
+      # An entry an older client committed: its provenance has no reads.
+      prov_path = Path.join([opts[:dir], "demo_old-1.0.0", ".precompiled.json"])
+      prov = prov_path |> File.read!() |> :json.decode() |> Map.delete("compile_env")
+      File.write!(prov_path, :json.encode(prov))
+
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install([:demo_old], opts ++ [config: [demo_old: [mode: :fast]]])
+        end
+
+      assert e.reason == {:config_unchecked, :demo_old, "1.0.0", :installed}
+      assert e.message =~ "Precompiled.uninstall(:demo_old, remove: true)"
+      assert Application.fetch_env(:demo_old, :mode) == :error
+
+      # config: for another app is not this one's to refuse.
+      assert Precompiled.mix_install([:demo_old], opts ++ [config: [demo_other: [mode: :x]]]) ==
+               :ok
+    end
+
+    # The Opus review's S2: unreadable means changed, for an installed app.
+    test "an installed app whose .app no longer reads refuses config: for that app", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      clean_env(:demo_un, :mode)
+      publish(f, [{"demo_un", "1.0.0", publish_app(f, dir, :demo_un, "1.0.0")}])
+      assert Precompiled.mix_install([:demo_un], opts) == :ok
+
+      app_file = Path.join([opts[:dir], "demo_un-1.0.0", "ebin", "demo_un.app"])
+      File.chmod!(app_file, 0o644)
+      File.write!(app_file, "{application, demo_un, [{description, \"caf\xe9\"}]}.\n")
+
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install([:demo_un], opts ++ [config: [demo_un: [mode: :fast]]])
+        end
+
+      assert e.reason == {:config_unchecked, :demo_un, "1.0.0", :installed}
+      assert Application.fetch_env(:demo_un, :mode) == :error
+    end
+
+    # The Opus review's S3 (M3b): through mix_install/2 and the real reader.
+    test "a firmware app's .app read is compared", %{opts: opts, tmp_dir: dir} do
+      clean_env(:demo_fwc, :mode)
+
+      opts =
+        firmware_app(opts, dir, :demo_fwc, "1.0.0",
+          props: [compile_env: [{:demo_fwc, [:mode], {:ok, :fast}}]]
+        )
+
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install([], opts ++ [config: [demo_fwc: [mode: :slow]]])
+        end
+
+      assert e.reason ==
+               {:config_compile_env, :demo_fwc, "1.0.0", :firmware,
+                "compile_env differs: demo_fwc [:mode]"}
+
+      assert Application.fetch_env(:demo_fwc, :mode) == :error
+      assert Precompiled.mix_install([], opts ++ [config: [demo_fwc: [mode: :fast]]]) == :ok
+    end
+
+    test "a firmware app whose .app does not read refuses config: for that app", %{
+      opts: opts,
+      tmp_dir: dir
+    } do
+      clean_env(:demo_fwl, :mode)
+      latin1 = "{application, demo_fwl, [{description, \"caf\xe9\"}, {vsn, \"1.0.0\"}]}.\n"
+      opts = firmware_app(opts, dir, :demo_fwl, "1.0.0", raw: latin1)
+
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install([], opts ++ [config: [demo_fwl: [mode: :slow]]])
+        end
+
+      assert e.reason == {:config_unchecked, :demo_fwl, "1.0.0", :firmware}
+      assert Application.fetch_env(:demo_fwl, :mode) == :error
+    end
+  end
+
   describe "the store's lock" do
     # The fresh review's R3: config: was put before the lock was taken, so a
     # call that never got the lock still changed the env.

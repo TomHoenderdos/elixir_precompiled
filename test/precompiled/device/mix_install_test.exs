@@ -282,16 +282,9 @@ defmodule Precompiled.Device.MixInstallTest do
     end
   end
 
-  describe "config_conflict/4" do
-    # The .app compile_env entries Elixir records: {app, path, {:ok, v} | :error}.
-    defp reader(by_app) do
-      fn app ->
-        case by_app[app] do
-          nil -> :error
-          compile_env -> {:ok, [vsn: ~c"1.0.0", modules: [], compile_env: compile_env]}
-        end
-      end
-    end
+  describe "config_conflict/3" do
+    # A present app's compile-time reads as items: {app, path, {:ok, v} | :error}.
+    defp items(reads), do: {:ok, Precompiled.Match.compile_env_items(compile_env: reads)}
 
     # The running application env before the call.
     defp current(env) do
@@ -303,30 +296,32 @@ defmodule Precompiled.Device.MixInstallTest do
       end
     end
 
-    @apps [{:demo_nx, "0.9.0", :firmware}, {:demo_kino, "0.14.2", :installed}]
+    defp apps(nx, kino) do
+      [{:demo_nx, "0.9.0", :firmware, nx}, {:demo_kino, "0.14.2", :installed, kino}]
+    end
 
     test "config: that changes a key a present app read at compile time is refused" do
-      read = reader(%{demo_nx: [{:demo_nx, [:backend], {:ok, :binary}}]})
+      apps = apps(items([{:demo_nx, [:backend], {:ok, :binary}}]), items([]))
 
-      assert MixInstall.config_conflict([demo_nx: [backend: :exla]], @apps, read, current(%{})) ==
+      assert MixInstall.config_conflict([demo_nx: [backend: :exla]], apps, current(%{})) ==
                {:error,
                 {:config_compile_env, :demo_nx, "0.9.0", :firmware,
                  "compile_env differs: demo_nx [:backend]"}}
 
       # The same for an app installed earlier, and for a key read unset.
-      read = reader(%{demo_kino: [{:demo_kino, [:mode], :error}]})
+      apps = apps(items([]), items([{:demo_kino, [:mode], :error}]))
 
-      assert MixInstall.config_conflict([demo_kino: [mode: :x]], @apps, read, current(%{})) ==
+      assert MixInstall.config_conflict([demo_kino: [mode: :x]], apps, current(%{})) ==
                {:error,
                 {:config_compile_env, :demo_kino, "0.14.2", :installed,
                  "compile_env differs: demo_kino [:mode]"}}
     end
 
     test "a nested read compares the value under its path" do
-      read = reader(%{demo_nx: [{:demo_nx, [:opts, :level], {:ok, 1}}]})
+      apps = apps(items([{:demo_nx, [:opts, :level], {:ok, 1}}]), items([]))
       # The firmware runs with the value its demo_nx read.
       env = current(%{{"demo_nx", ["opts", "level"]} => 1})
-      check = &MixInstall.config_conflict(&1, @apps, read, env)
+      check = &MixInstall.config_conflict(&1, apps, env)
 
       assert check.(demo_nx: [opts: [level: 1, other: 2]]) == :ok
 
@@ -337,13 +332,13 @@ defmodule Precompiled.Device.MixInstallTest do
     end
 
     test "config: that sets the value read, or another key, or another app, passes" do
-      read =
-        reader(%{
-          demo_nx: [{:demo_nx, [:backend], {:ok, :binary}}, {:other_app, [:k], :error}],
-          demo_kino: [{:demo_kino, [:mode], {:ok, :fast}}]
-        })
+      apps =
+        apps(
+          items([{:demo_nx, [:backend], {:ok, :binary}}, {:other_app, [:k], :error}]),
+          items([{:demo_kino, [:mode], {:ok, :fast}}])
+        )
 
-      check = &MixInstall.config_conflict(&1, @apps, read, current(%{}))
+      check = &MixInstall.config_conflict(&1, apps, current(%{}))
 
       assert check.(demo_nx: [backend: :binary]) == :ok
       assert check.(demo_nx: [unread_key: 1]) == :ok
@@ -354,23 +349,36 @@ defmodule Precompiled.Device.MixInstallTest do
     test "a key config: leaves at its current value changes nothing" do
       # The firmware's own env already differs from what demo_nx read: not
       # this call's doing, so not refused.
-      read = reader(%{demo_nx: [{:demo_nx, [:backend], {:ok, :binary}}]})
+      apps = apps(items([{:demo_nx, [:backend], {:ok, :binary}}]), items([]))
       env = current(%{{"demo_nx", ["backend"]} => :exla})
 
-      assert MixInstall.config_conflict([demo_nx: [backend: :exla]], @apps, read, env) == :ok
-
-      assert {:error, _} =
-               MixInstall.config_conflict([demo_nx: [backend: :torch]], @apps, read, env)
+      assert MixInstall.config_conflict([demo_nx: [backend: :exla]], apps, env) == :ok
+      assert {:error, _} = MixInstall.config_conflict([demo_nx: [backend: :torch]], apps, env)
     end
 
-    test "an app whose .app cannot be read is not compared" do
-      assert MixInstall.config_conflict(
-               [demo_nx: [backend: :exla]],
-               @apps,
-               reader(%{}),
-               current(%{})
-             ) ==
-               :ok
+    test "an app whose reads are not known refuses config: for that app, and only that app" do
+      apps = apps(:unknown, items([]))
+
+      assert MixInstall.config_conflict([demo_nx: [backend: :exla]], apps, current(%{})) ==
+               {:error, {:config_unchecked, :demo_nx, "0.9.0", :firmware}}
+
+      assert MixInstall.config_conflict([demo_kino: [mode: :x]], apps, current(%{})) == :ok
+    end
+
+    test "reads that are not well formed are not known" do
+      for bad <- [
+            [%{"app" => "demo_nx", "path" => "backend", "value" => "x"}],
+            [%{"app" => :demo_nx, "path" => ["backend"], "value" => "x"}],
+            [%{"path" => ["backend"]}],
+            [:nope],
+            :nope
+          ] do
+        apps = apps({:ok, bad}, items([]))
+
+        assert MixInstall.config_conflict([demo_nx: [backend: :exla]], apps, current(%{})) ==
+                 {:error, {:config_unchecked, :demo_nx, "0.9.0", :firmware}},
+               inspect(bad)
+      end
     end
   end
 

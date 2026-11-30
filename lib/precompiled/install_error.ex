@@ -30,6 +30,10 @@ defmodule Precompiled.InstallError do
       four-part versions such as `11.7.8.1`);
     * `{:config_compile_env, app, version, :firmware | :installed, text}`,
       `config:` changes what an app the device has read at compile time;
+    * `{:config_unchecked, app, version, :firmware | :installed}`,
+      `config:` for an app the device has whose compile-time reads cannot
+      be told (a `.app` that does not read, or a store entry an older
+      client wrote);
     * `{:start_failed, app, why}`, an app that did not start.
 
   `message` says it in words.
@@ -89,6 +93,17 @@ defmodule Precompiled.InstallError do
   def text({:config_protected, app, kind}) do
     "config: may not set #{inspect(app)}: #{protected(kind)}, and a notebook may not " <>
       "reconfigure it on a device"
+  end
+
+  def text({:config_unchecked, app, vsn, :installed}) do
+    "config: sets keys of #{app} #{vsn}, installed earlier, whose compile-time reads this " <>
+      "client cannot tell (an older client installed it, or its .app no longer reads): " <>
+      "run Precompiled.uninstall(#{inspect(app)}, remove: true) and then this again"
+  end
+
+  def text({:config_unchecked, app, vsn, :firmware}) do
+    "config: sets keys of #{app} #{vsn}, in the firmware, whose .app this client cannot " <>
+      "read, so it cannot tell what #{app} read at compile time; a device cannot recompile it"
   end
 
   def text({:config_compile_env, app, vsn, where, why}) do

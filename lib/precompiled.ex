@@ -164,6 +164,7 @@ defmodule Precompiled do
   alias Precompiled.Device.Outcome
   alias Precompiled.Device.Output
   alias Precompiled.Device.Plan
+  alias Precompiled.Device.Rules
   alias Precompiled.Device.Source
   alias Precompiled.Device.Store
   alias Precompiled.Fetch
@@ -347,16 +348,11 @@ defmodule Precompiled do
   # install that it is for. Nothing is put when the call is refused here.
   defp mix_locked(deps, mix, merged) do
     env = Keyword.get_lazy(merged, :env, &Env.load/0)
-    active = active(store_entries(merged[:dir]))
+    entries = store_entries(merged[:dir])
+    active = active(entries)
 
     with {:ok, absent, skipped} <- MixInstall.present(deps, active, env.present),
-         :ok <-
-           MixInstall.config_conflict(
-             mix.config,
-             present_apps(active, env),
-             &MixInstall.read_app/1,
-             &CompileEnv.lookup/2
-           ),
+         :ok <- config_ok(mix.config, entries, active, env),
          {:ok, config} <- install_config(absent, merged) do
       if is_function(merged[:before_put], 0), do: merged[:before_put].()
       if mix.config != [], do: Application.put_all_env(mix.config, persistent: true)
@@ -431,11 +427,28 @@ defmodule Precompiled do
     if Store.check_root(dir) == :ok, do: Store.list(dir), else: []
   end
 
-  defp present_apps(active, env) do
-    Enum.map(active, fn {app, vsn} -> {app, vsn, :installed} end) ++
-      for {app, %{vsn: vsn}} <- env.present,
-          not Map.has_key?(active, app),
-          do: {app, vsn, :firmware}
+  defp config_ok([], _entries, _active, _env), do: :ok
+
+  defp config_ok(config, entries, active, env),
+    do:
+      MixInstall.config_conflict(config, present_apps(entries, active, env), &CompileEnv.lookup/2)
+
+  # Each app the device has with its compile_env items: an installed one's
+  # (the reads its build was matched on, kept in its entry, and its .app's),
+  # then the firmware's (its .app's).
+  defp present_apps(entries, active, env) do
+    installed =
+      for e <- entries, loaded?(e), uniq: true do
+        recorded = e.provenance["compile_env"]
+        {e.app, e.version, :installed, MixInstall.app_items(MixInstall.read_app(e.app), recorded)}
+      end
+
+    firmware =
+      for {app, %{vsn: vsn}} <- env.present, not Map.has_key?(active, app) do
+        {app, vsn, :firmware, MixInstall.app_items(MixInstall.read_app(app), :firmware)}
+      end
+
+    installed ++ firmware
   end
 
   defp protected_config([]), do: :ok
@@ -1333,13 +1346,16 @@ defmodule Precompiled do
   # An offline document's sequence is its own counter, never a batch's:
   # the provenance says which vouched for the build.
   defp provenance(install, batch) do
+    # "compile_env": the reads the build was matched on, which a later
+    # mix_install/2's config: is compared with (its .app's are on disk).
     base = %{
       "files_sha256" => Match.files_hash(install.build),
       "files" => (install.build["ebin"] || []) ++ (install.build["priv"] || []),
       "manifest_sha256" => install.manifest.sha,
       "manifest_path" => install.manifest.path,
       "target" => install.target,
-      "role" => Atom.to_string(install.role)
+      "role" => Atom.to_string(install.role),
+      "compile_env" => Rules.recorded_env(install.build)
     }
 
     if batch[:offline],
