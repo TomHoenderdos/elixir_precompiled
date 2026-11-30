@@ -25,13 +25,13 @@
   that this VM did not activate), every `config:` is refused, naming that app. The checks, the put
   and the install run as one step under the store's lock, so a refused call (an unsafe store
   included, also when every dep is present) puts nothing and two notebooks at once cannot
-  interleave. A
-  dependency or `Mix.install/2` option that a device cannot honour raises, naming it: `path:`,
-  `git:` and the other git options, `organization:`, another `repo:` or `hex:` package, `env:`
-  other than `:prod`, `compile:`, `manager:`, a non-empty `system_env:`, `app: false`, `only:`,
-  `targets:`, `config_path:` and `lockfile:`. `runtime: false`, `start_applications:`, `elixir:`
-  and `verbose:` are honoured; `override:`, `optional:`, `force:`, `consolidate_protocols:` and
-  the rest that change no build are ignored. `install/2` itself is unchanged.
+  interleave. A dependency or `Mix.install/2` option that a device cannot honour raises, naming
+  it: `path:`, `git:` and the other git options, `organization:`, another `repo:` or `hex:`
+  package, `env:` other than `:prod`, `compile:`, `manager:`, a non-empty `system_env:`,
+  `app: false`, `only:`, `targets:`, `config_path:` and `lockfile:`. `runtime: false`,
+  `start_applications:`, `elixir:` and `verbose:` are honoured; `override:`, `optional:`,
+  `force:`, `consolidate_protocols:` and the rest that change no build are ignored. `install/2`
+  itself is unchanged.
 * On a device, a network install keeps the documents it fetches by sha256, each manifest and the
   batch's systems table, in the store's document cache (`<dir>/.documents`, one file per sha256),
   and the next call reads them from there instead of downloading them again. These documents were
@@ -54,6 +54,11 @@
   `precompiled: downloaded 1.1 MB (documents 912 KB, files 199 KB), reused 0 KB from the cache
   (documents 0 KB, files 0 KB)`, and a dry run's `Precompiled.Plan` has the same numbers in its
   new `transfer` field.
+* On a device, every file the store writes (a build's provenance, the last install's record, a
+  kept document) is created new, under a random temporary name, and renamed into place: a link or
+  file left under that name is never written through, and a file a power loss left behind never
+  makes a later write fail. A kept document is read only from the file its `lstat` saw, at most
+  its size bound, so a link swapped in between is neither followed nor read.
 
 ## v0.10.4 - 2026-11-30
 
