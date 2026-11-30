@@ -719,11 +719,95 @@ defmodule PrecompiledMixInstallTest do
 
       assert e.reason == {:config_unchecked, :demo_nr, "1.0.0", :installed}
       assert e.message =~ "reboot"
+      assert e.message =~ "Precompiled.uninstall(:demo_nr)"
       assert Application.fetch_env(:demo_nr, :mode) == :error
 
-      # config: for another app is not this one's to refuse.
-      assert Precompiled.mix_install([:demo_nr], opts ++ [config: [demo_other: [mode: :x]]]) ==
-               :ok
+      # Round 4 (S4, R7): its reads may be of any app's keys, so config:
+      # for another app is refused too.
+      assert %{reason: {:config_unchecked, :demo_nr, "1.0.0", :installed}} =
+               assert_raise(InstallError, fn ->
+                 Precompiled.mix_install([:demo_nr], opts ++ [config: [demo_other: [mode: :x]]])
+               end)
+
+      assert Application.fetch_env(:demo_other, :mode) == :error
+      assert Precompiled.mix_install([:demo_nr], opts) == :ok
+    end
+
+    # The re-review's S4: an app with no record whose .app names a read of
+    # another app's key.
+    test "an installed app with no record refuses config: for the apps it may have read", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      clean_env(:demo_cfg2, :k)
+      build = publish_app(f, dir, :demo_ux, "1.0.0", compile_env: [{:demo_cfg2, [:k], :error}])
+      publish(f, [{"demo_ux", "1.0.0", build}])
+      assert Precompiled.mix_install([:demo_ux], opts) == :ok
+
+      assert %{reason: {:config_compile_env, :demo_ux, "1.0.0", :installed, _}} =
+               assert_raise(InstallError, fn ->
+                 Precompiled.mix_install([], opts ++ [config: [demo_cfg2: [k: 1]]])
+               end)
+
+      key = {Precompiled.Device.Loader, :demo_ux}
+      rec = :persistent_term.get(key)
+      :persistent_term.put(key, Map.delete(rec, :matched_env))
+
+      try do
+        e =
+          assert_raise InstallError, fn ->
+            Precompiled.mix_install([], opts ++ [config: [demo_cfg2: [k: 1]]])
+          end
+
+        assert e.reason == {:config_unchecked, :demo_ux, "1.0.0", :installed}
+        assert Application.fetch_env(:demo_cfg2, :k) == :error
+
+        # No record at all, the app still loaded from its store entry.
+        :persistent_term.erase(key)
+
+        assert %{reason: {:config_unchecked, :demo_ux, "1.0.0", :installed}} =
+                 assert_raise(InstallError, fn ->
+                   Precompiled.mix_install([], opts ++ [config: [demo_cfg2: [k: 1]]])
+                 end)
+      after
+        :persistent_term.put(key, rec)
+      end
+    end
+
+    # The re-review's B3: the VM record decides, whatever store dir: the
+    # app was installed from.
+    test "an app installed from another store dir is compared on its record", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      clean_env(:demo_dd, :mode)
+      other = Keyword.put(opts, :dir, Path.join(dir, "other_store"))
+      on_exit(fn -> unload_all(other) end)
+      demo_tr(f, dir, :demo_dd)
+      assert {:ok, [_]} = Precompiled.install(:demo_dd, other)
+
+      for call <- [opts, other] do
+        e =
+          assert_raise InstallError, fn ->
+            Precompiled.mix_install([], call ++ [config: [demo_dd: [mode: :fast]]])
+          end
+
+        assert e.reason ==
+                 {:config_compile_env, :demo_dd, "1.0.0", :installed,
+                  "compile_env differs: demo_dd [:mode]"}
+      end
+
+      assert Application.fetch_env(:demo_dd, :mode) == :error
+
+      # And it is named as installed, not as the firmware's.
+      assert %{reason: {:installed_version, :demo_dd, "1.0.0", "~> 2.0"}} =
+               assert_raise(InstallError, fn ->
+                 Precompiled.mix_install([{:demo_dd, "~> 2.0"}], opts)
+               end)
+
+      assert Precompiled.mix_install([:demo_dd], opts) == :ok
     end
 
     # The Opus review's S3 (M3b): through mix_install/2 and the real reader.
@@ -763,6 +847,14 @@ defmodule PrecompiledMixInstallTest do
 
       assert e.reason == {:config_unchecked, :demo_fwl, "1.0.0", :firmware}
       assert Application.fetch_env(:demo_fwl, :mode) == :error
+
+      # Round 4: config: for any app is refused while one's reads are unknown.
+      assert %{reason: {:config_unchecked, :demo_fwl, "1.0.0", :firmware}} =
+               assert_raise(InstallError, fn ->
+                 Precompiled.mix_install([], opts ++ [config: [demo_other_fw: [k: 1]]])
+               end)
+
+      assert Precompiled.mix_install([], opts) == :ok
     end
   end
 
@@ -931,6 +1023,24 @@ defmodule PrecompiledMixInstallTest do
              end)
 
     assert Precompiled.Device.Outcome.read(opts[:dir]) == {:error, :no_install}
+  end
+
+  # The re-review's N6: an unsafe store is a refusal of the call, found
+  # before the put.
+  test "config: is not put when the store is unsafe", %{opts: opts} do
+    clean_env(:demo_n6, :mode)
+    File.mkdir_p!(opts[:dir])
+    File.chmod!(opts[:dir], 0o777)
+    on_exit(fn -> File.chmod(opts[:dir], 0o700) end)
+
+    e =
+      assert_raise InstallError, fn ->
+        Precompiled.mix_install([:demo_n6_absent], opts ++ [config: [demo_n6: [mode: :fast]]])
+      end
+
+    assert e.reason == {:unsafe_store, :writable_by_others}
+    assert Application.fetch_env(:demo_n6, :mode) == :error
+    assert Fixture.requests() == []
   end
 
   # The Opus review's N1: a refusal of the call puts nothing.

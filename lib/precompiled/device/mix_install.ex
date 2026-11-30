@@ -302,7 +302,8 @@ defmodule Precompiled.Device.MixInstall do
   # writes for the compile_env/3 reads of Application only. A key `config`
   # leaves at its current value (`current`, CompileEnv.lookup/2) changes
   # nothing and is not compared. An app whose items are not known
-  # (:unknown, or not well formed) refuses any `config` for that app.
+  # (:unknown, or not well formed) refuses every `config`, naming it: what
+  # it read may be any app's keys.
   @spec config_conflict(
           keyword(),
           [present_app()],
@@ -311,19 +312,16 @@ defmodule Precompiled.Device.MixInstall do
   def config_conflict([], _apps, _current), do: :ok
 
   def config_conflict(config, apps, current) do
-    Enum.find_value(apps, :ok, fn {app, vsn, where, items} ->
-      cond do
-        not known?(items) ->
-          if Keyword.has_key?(config, app),
-            do: {:error, {:config_unchecked, app, vsn, where}}
+    case Enum.find(apps, fn {_app, _vsn, _where, items} -> not known?(items) end) do
+      {app, vsn, where, _items} ->
+        {:error, {:config_unchecked, app, vsn, where}}
 
-        text = changed(elem(items, 1), config, current) ->
-          {:error, {:config_compile_env, app, vsn, where, text}}
-
-        true ->
-          nil
-      end
-    end)
+      nil ->
+        Enum.find_value(apps, :ok, fn {app, vsn, where, {:ok, items}} ->
+          if text = changed(items, config, current),
+            do: {:error, {:config_compile_env, app, vsn, where, text}}
+        end)
+    end
   end
 
   defp known?({:ok, items}) when is_list(items), do: Enum.all?(items, &item?/1)

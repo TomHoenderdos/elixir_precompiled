@@ -356,13 +356,24 @@ defmodule Precompiled.Device.MixInstallTest do
       assert {:error, _} = MixInstall.config_conflict([demo_nx: [backend: :torch]], apps, env)
     end
 
-    test "an app whose reads are not known refuses config: for that app, and only that app" do
-      apps = apps(:unknown, items([]))
+    # The fresh review's R7 and the re-review's S4: unknown reads may be of
+    # any app's keys.
+    test "an app whose reads are not known refuses every config:, naming that app" do
+      apps = apps(items([]), :unknown)
+
+      for config <- [[demo_kino: [mode: :x]], [demo_nx: [backend: :exla]], [demo_b: [k: 1]]] do
+        assert MixInstall.config_conflict(config, apps, current(%{})) ==
+                 {:error, {:config_unchecked, :demo_kino, "0.14.2", :installed}},
+               inspect(config)
+      end
+
+      # Named before a known app's conflict.
+      apps = apps(items([{:demo_nx, [:backend], {:ok, :binary}}]), :unknown)
 
       assert MixInstall.config_conflict([demo_nx: [backend: :exla]], apps, current(%{})) ==
-               {:error, {:config_unchecked, :demo_nx, "0.9.0", :firmware}}
+               {:error, {:config_unchecked, :demo_kino, "0.14.2", :installed}}
 
-      assert MixInstall.config_conflict([demo_kino: [mode: :x]], apps, current(%{})) == :ok
+      assert MixInstall.config_conflict([], apps, current(%{})) == :ok
     end
 
     test "reads that are not well formed are not known" do

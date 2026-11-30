@@ -32,10 +32,10 @@ defmodule Precompiled.InstallError do
       four-part versions such as `11.7.8.1`);
     * `{:config_compile_env, app, version, :firmware | :installed, text}`,
       `config:` changes what an app the device has read at compile time;
-    * `{:config_unchecked, app, version, :firmware | :installed}`,
-      `config:` for an app the device has whose compile-time reads cannot
-      be told (a firmware `.app` that does not read, or an app loaded from
-      the store that this client did not activate in this VM);
+    * `{:config_unchecked, app, version, :firmware | :installed}`, any
+      `config:` while an app the device has has compile-time reads that
+      cannot be told (a firmware `.app` that does not read, or an app
+      loaded from a store that this client did not activate in this VM);
     * `{:start_failed, app, why}`, an app that did not start.
 
   `message` says it in words.
@@ -108,14 +108,15 @@ defmodule Precompiled.InstallError do
   end
 
   def text({:config_unchecked, app, vsn, :installed}) do
-    "config: sets keys of #{app} #{vsn}, loaded from the store, which this client did not " <>
-      "activate in this VM, so it cannot tell what #{app} read at compile time: reboot, " <>
-      "then run this again"
+    "config: cannot be checked: #{app} #{vsn}, loaded from the store, was not activated " <>
+      "by this client in this VM, so what it read at compile time, of any app, is not " <>
+      "known: reboot, or run Precompiled.uninstall(#{inspect(app)}), then run this again"
   end
 
   def text({:config_unchecked, app, vsn, :firmware}) do
-    "config: sets keys of #{app} #{vsn}, in the firmware, whose .app this client cannot " <>
-      "read, so it cannot tell what #{app} read at compile time; a device cannot recompile it"
+    "config: cannot be checked: #{app} #{vsn}, in the firmware, has a .app this client " <>
+      "cannot read, so what it read at compile time, of any app, is not known, and a " <>
+      "device cannot recompile it: drop config:, or update the firmware"
   end
 
   def text({:config_compile_env, app, vsn, where, why}) do

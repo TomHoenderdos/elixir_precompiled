@@ -96,6 +96,12 @@ defmodule Precompiled.Device.Store do
   end
 
   @doc false
+  # Whether `path` is a store entry's dir: it holds the entry's provenance
+  # file, whatever store it is in.
+  @spec entry_dir?(Path.t()) :: boolean()
+  def entry_dir?(path), do: File.regular?(Path.join(path, @provenance))
+
+  @doc false
   # ensure_root/1 without creating anything: :absent when there is no
   # store yet, else the same ownership, mode and marker checks.
   @spec check_root(Path.t()) :: :ok | :absent | {:error, {:unsafe_store, term()}}

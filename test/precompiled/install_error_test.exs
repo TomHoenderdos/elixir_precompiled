@@ -74,14 +74,14 @@ defmodule Precompiled.InstallErrorTest do
 
   test "an app whose compile-time reads are not known says what to do" do
     assert message({:config_unchecked, :demo, "1.0.0", :installed}) ==
-             "config: sets keys of demo 1.0.0, loaded from the store, which this client did not " <>
-               "activate in this VM, so it cannot tell what demo read at compile time: reboot, " <>
-               "then run this again"
+             "config: cannot be checked: demo 1.0.0, loaded from the store, was not activated " <>
+               "by this client in this VM, so what it read at compile time, of any app, is not " <>
+               "known: reboot, or run Precompiled.uninstall(:demo), then run this again"
 
     assert message({:config_unchecked, :demo, "1.0.0", :firmware}) ==
-             "config: sets keys of demo 1.0.0, in the firmware, whose .app this client cannot " <>
-               "read, so it cannot tell what demo read at compile time; a device cannot " <>
-               "recompile it"
+             "config: cannot be checked: demo 1.0.0, in the firmware, has a .app this client " <>
+               "cannot read, so what it read at compile time, of any app, is not known, and a " <>
+               "device cannot recompile it: drop config:, or update the firmware"
   end
 
   test "a protected app in config: is named, with why" do

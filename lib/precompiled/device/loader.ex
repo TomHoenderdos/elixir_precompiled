@@ -144,6 +144,11 @@ defmodule Precompiled.Device.Loader do
   end
 
   @doc false
+  # Whether this VM's loader activated `app` (and has not torn it down).
+  @spec activated?(atom()) :: boolean()
+  def activated?(app), do: record(app) != nil
+
+  @doc false
   # The compile_env items `app` was matched on when this VM activated it,
   # while it is still loaded from the ebin it was activated from; :unknown
   # for an app this VM did not activate (or activated with none recorded).

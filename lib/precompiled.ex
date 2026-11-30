@@ -294,7 +294,7 @@ defmodule Precompiled do
 
   | Option | Here |
   | --- | --- |
-  | `:config` | Put into the application env (`persistent: true`) before anything is planned, as `Mix.install/2` does before it compiles: builds are compared with these values. It raises, changing nothing, when it names an app of OTP or Elixir, or one this library runs on or reads (itself, its runtime closure, `castore`, `nerves_runtime`, `nerves_time`): those decide how this call and every later one verifies, connects and reads the device. It raises too when it changes a key that an app the device has read at compile time, as far as that is known: for an app installed earlier, every read its build was matched on, which this VM records when it activates the build; for a firmware app, only its `.app`'s, which Mix writes for the `compile_env/3` reads of `Application` only. An app whose reads cannot be told refuses `config:` for it. The checks, the put and the install run under the store's lock; nothing is put when the call is refused. It stays put when the install then fails. |
+  | `:config` | Put into the application env (`persistent: true`) before anything is planned, as `Mix.install/2` does before it compiles: builds are compared with these values. It raises, changing nothing, when it names an app of OTP or Elixir, or one this library runs on or reads (itself, its runtime closure, `castore`, `nerves_runtime`, `nerves_time`): those decide how this call and every later one verifies, connects and reads the device. It raises too when it changes a key that an app the device has read at compile time, as far as that is known: for an app installed earlier, from any store dir, every read its build was matched on, which this VM records when it activates the build; for a firmware app, only its `.app`'s, which Mix writes for the `compile_env/3` reads of `Application` only. While any app the device has has reads that cannot be told, every `config:` is refused, naming that app: its reads may be of any app's keys. The checks, the put and the install run under the store's lock; nothing is put when the call is refused, an unsafe store included. It stays put when the install then fails. |
   | `:start_applications` | `false` loads without starting. |
   | `:elixir` | Raises when this Elixir misses it. |
   | `:verbose` | `true` prints `install/2`'s lines whatever the firmware's `quiet` says, and one line per dep skipped. |
@@ -350,11 +350,10 @@ defmodule Precompiled do
   # install that it is for. Nothing is put when the call is refused here.
   defp mix_locked(deps, mix, merged) do
     env = Keyword.get_lazy(merged, :env, &Env.load/0)
-    entries = store_entries(merged[:dir])
-    active = active(entries)
+    installed = installed_apps()
 
-    with {:ok, absent, skipped} <- MixInstall.present(deps, active, env.present),
-         :ok <- config_ok(mix.config, entries, active, env),
+    with {:ok, absent, skipped} <- MixInstall.present(deps, installed, env.present),
+         :ok <- config_ok(mix.config, installed, env),
          {:ok, config} <- install_config(absent, merged) do
       if is_function(merged[:before_put], 0), do: merged[:before_put].()
       if mix.config != [], do: Application.put_all_env(mix.config, persistent: true)
@@ -376,14 +375,23 @@ defmodule Precompiled do
   end
 
   # The checks install/2 makes before its lock, when there is something to
-  # install.
+  # install, and the store's own check its install makes first: every
+  # refusal found before config: is put.
   defp install_config([], _merged), do: {:ok, nil}
 
   defp install_config(_absent, merged) do
     with :ok <- enabled(),
          {:ok, config} <- Source.config(merged),
-         :ok <- network_apps(config) do
+         :ok <- network_apps(config),
+         :ok <- store_safe(config.dir) do
       {:ok, config}
+    end
+  end
+
+  defp store_safe(dir) do
+    case Store.check_root(dir) do
+      :absent -> :ok
+      result -> result
     end
   end
 
@@ -422,35 +430,40 @@ defmodule Precompiled do
     Output.line("#{dep.app} #{vsn}", "OK", detail)
   end
 
-  # The store's entries, none when there is no store (yet) or it is unsafe:
-  # the install refuses an unsafe one itself.
-  defp store_entries(dir) do
-    dir = Path.expand(dir)
-    if Store.check_root(dir) == :ok, do: Store.list(dir), else: []
+  # The apps loaded in this VM from a store, whatever its dir: those this
+  # VM's loader activated, and any other loaded from a store entry (its lib
+  # dir holds the entry's provenance file). app => version.
+  defp installed_apps() do
+    for {app, _desc, vsn} <- Application.loaded_applications(),
+        Loader.activated?(app) or store_entry?(app),
+        into: %{},
+        do: {app, to_string(vsn)}
   end
 
-  defp config_ok([], _entries, _active, _env), do: :ok
+  defp store_entry?(app) do
+    case :code.lib_dir(app) do
+      dir when is_list(dir) -> Store.entry_dir?(List.to_string(dir))
+      _ -> false
+    end
+  end
 
-  defp config_ok(config, entries, active, env),
-    do:
-      MixInstall.config_conflict(config, present_apps(entries, active, env), &CompileEnv.lookup/2)
+  defp config_ok([], _installed, _env), do: :ok
+
+  defp config_ok(config, installed, env),
+    do: MixInstall.config_conflict(config, present_apps(installed, env), &CompileEnv.lookup/2)
 
   # Each app the device has with its compile_env items: an installed one's
-  # as this VM recorded them when it activated the build (Loader), then the
-  # firmware's (its .app's).
-  defp present_apps(entries, active, env) do
-    installed =
-      for e <- entries,
-          loaded?(e),
-          uniq: true,
-          do: {e.app, e.version, :installed, Loader.matched_env(e.app)}
+  # as this VM recorded them when it activated the build (Loader; :unknown
+  # without that record), then the firmware's (its .app's).
+  defp present_apps(installed, env) do
+    ours = for {app, vsn} <- installed, do: {app, vsn, :installed, Loader.matched_env(app)}
 
     firmware =
-      for {app, %{vsn: vsn}} <- env.present, not Map.has_key?(active, app) do
+      for {app, %{vsn: vsn}} <- env.present, not Map.has_key?(installed, app) do
         {app, vsn, :firmware, MixInstall.app_items(MixInstall.read_app(app))}
       end
 
-    installed ++ firmware
+    ours ++ firmware
   end
 
   defp protected_config([]), do: :ok
