@@ -36,7 +36,9 @@ defmodule Precompiled.FileUtil do
   # the open blocks the open until a writer comes (Erlang has neither
   # O_NONBLOCK nor O_NOFOLLOW for files). It needs someone who can already
   # write the caller's own dir; a swap to a symlink or another file is
-  # caught by the inode check after the open.
+  # caught by the inode check after the open, unless the new file reuses
+  # the removed one's inode number (Linux does): then the bytes read are
+  # the new file's, and only the caller's sha256 check refuses them.
   @spec read_regular(Path.t(), File.Stat.t(), non_neg_integer()) ::
           {:ok, binary(), integer()} | :absent | {:fail, String.t()}
   def read_regular(path, lstat, max) do

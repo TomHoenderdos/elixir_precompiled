@@ -68,6 +68,10 @@ defmodule Precompiled.FileUtilTest do
       path = Path.join(dir, "doc")
       File.write!(path, "signed")
       stat = File.lstat!(path, time: :posix)
+      # Keep the original inode allocated: on Linux a file created after the
+      # original is removed may otherwise get its inode number back, and the
+      # inode check cannot tell the two apart (the caller's sha256 check can).
+      File.ln!(path, Path.join(dir, "keep"))
       big = Path.join(dir, "big")
       File.write!(big, :binary.copy("x", 1000))
       File.rm!(path)
