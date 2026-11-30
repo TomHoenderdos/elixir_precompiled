@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.10.4 - 2026-11-30
 
 * On a device, a Nerves system build the portal's firmware judge checked can now install
   (circuits_gpio 2.3.1 and circuits_i2c 2.1.1 on nerves_system_rpi, rpi2, rpi3 and rpi3a 2.2.4).
