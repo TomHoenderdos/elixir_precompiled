@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.10.6 - 2026-11-30
 
 * `Precompiled.MixShim.define/0` defines the `Mix` module a runtime with no Mix, such as Nerves
   Livebook's, needs for a notebook's `Mix.install/2`, in place of one the firmware defines itself
