@@ -29,12 +29,21 @@ defmodule Precompiled.Plan do
           deferred_env: [map()]
         }
 
+  @typedoc """
+  What a dry run moved, in bytes: `fetched` from the network, `reused`
+  from the store.
+  """
+  @type transfer :: %{
+          documents: %{fetched: non_neg_integer(), reused: non_neg_integer()},
+          files: %{fetched: non_neg_integer(), reused: non_neg_integer()}
+        }
+
   @type t :: %__MODULE__{
           installs: [install()],
           present: [{atom(), String.t()}],
           warnings: [String.t()],
           skipped: [{atom(), atom()}],
           bytes: non_neg_integer(),
-          transfer: Precompiled.Device.Transfer.totals() | nil
+          transfer: transfer() | nil
         }
 end

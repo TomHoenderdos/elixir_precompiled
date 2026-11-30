@@ -9,8 +9,13 @@ defmodule Precompiled.Device.Transfer do
   # the batch, manifests and the systems table; the .app files read while
   # planning and the files staged), whatever it then verified to; and
   # reused, what the store gave instead (the document cache, a cached
-  # build's files and its .app read while planning). Counters, so the
-  # tasks that stage files count into the same totals. No Mix, no Hex.
+  # build's files and its .app read while planning). A build's .app is
+  # read twice, while planning and with the build: a first call fetches
+  # it twice, and a call that finds the build in the store reuses it
+  # twice, so reused is what the call would have fetched without the
+  # store (the tests pin a second call's reused to the first's fetched).
+  # Counters, so the tasks that stage files count into the same totals.
+  # No Mix, no Hex.
 
   @slots %{
     {:documents, :fetched} => 1,
@@ -19,8 +24,8 @@ defmodule Precompiled.Device.Transfer do
     {:files, :reused} => 4
   }
 
-  @type counts :: %{fetched: non_neg_integer(), reused: non_neg_integer()}
-  @type totals :: %{documents: counts(), files: counts()}
+  # The shape is Precompiled.Plan's public transfer type.
+  @type totals :: Precompiled.Plan.transfer()
 
   @doc false
   @spec new() :: :counters.counters_ref()
