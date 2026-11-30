@@ -32,7 +32,8 @@ defmodule Precompiled.Device.Outcome do
           optional(:lock) => [map()],
           optional(:systems) => map() | nil,
           optional(:targets) => [String.t()],
-          optional(:listed) => [String.t()]
+          optional(:listed) => [String.t()],
+          optional(:transfer) => Precompiled.Device.Transfer.totals() | nil
         }
 
   ## Lines
@@ -177,7 +178,13 @@ defmodule Precompiled.Device.Outcome do
       "lines" => Enum.map(facts.lines, &recorded(&1, listed)),
       "lock" => Map.get(facts, :lock, [])
     }
+    |> put_transfer(Map.get(facts, :transfer))
   end
+
+  # What a network install fetched and reused (Device.Transfer), kept on
+  # the device: payload/2 never sends it.
+  defp put_transfer(doc, nil), do: doc
+  defp put_transfer(doc, transfer), do: Map.put(doc, "transfer", transfer)
 
   # Each line says whether the source lists its name: only those are ever
   # sent (payload/2), so a private package's name stays on the device.

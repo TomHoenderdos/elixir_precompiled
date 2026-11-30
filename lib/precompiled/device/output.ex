@@ -47,6 +47,17 @@ defmodule Precompiled.Device.Output do
     do: "precompiled: #{n} installed, #{kb(bytes)}, #{Float.round(ms / 1000, 1)} s"
 
   @doc false
+  # What a network install moved (Device.Transfer.totals/1): fetched from
+  # the network, and reused from the store instead.
+  @spec transfer(Precompiled.Device.Transfer.totals()) :: String.t()
+  def transfer(%{documents: docs, files: files}) do
+    "precompiled: downloaded #{size(docs.fetched + files.fetched)} " <>
+      "(documents #{size(docs.fetched)}, files #{size(files.fetched)}), " <>
+      "reused #{size(docs.reused + files.reused)} from the cache " <>
+      "(documents #{size(docs.reused)}, files #{size(files.reused)})"
+  end
+
+  @doc false
   @spec kb(non_neg_integer()) :: String.t()
   def kb(bytes), do: "#{round(bytes / 1024)} KB"
 

@@ -192,16 +192,17 @@ defmodule Precompiled.Device.Documents do
     copies = for c <- copies(dir), c.name != except, do: c
     total = Enum.sum(for c <- copies, do: c.size)
 
-    copies
-    |> Enum.sort_by(&{&1.mtime, &1.name})
-    |> Enum.reduce_while(total, fn c, left ->
-      if left > allowed do
-        _ = File.rm(c.path)
-        {:cont, left - c.size}
-      else
-        {:halt, left}
-      end
-    end)
+    _left =
+      copies
+      |> Enum.sort_by(&{&1.mtime, &1.name})
+      |> Enum.reduce_while(total, fn c, left ->
+        if left > allowed do
+          _ = File.rm(c.path)
+          {:cont, left - c.size}
+        else
+          {:halt, left}
+        end
+      end)
 
     :ok
   end

@@ -57,6 +57,21 @@ defmodule PrecompiledTest do
     for %{path: "/precompiled/files/" <> sha} <- Fixture.requests(), do: sha
   end
 
+  # The bytes the fixture server sends for :root or :batch.
+  defp served_bytes(key), do: byte_size(IO.iodata_to_binary(:json.encode(Fixture.get(key))))
+
+  # What the last install recorded it moved, as Device.Transfer counts it.
+  defp recorded_transfer(opts) do
+    {:ok, %{"transfer" => t}} = Precompiled.Device.Outcome.read(opts[:dir])
+
+    for {kind, counts} <- t, into: %{} do
+      {String.to_existing_atom(kind),
+       for({how, n} <- counts, into: %{}, do: {String.to_existing_atom(how), n})}
+    end
+  end
+
+  defp last_line(out), do: out |> String.split("\n", trim: true) |> List.last()
+
   # The names in the store's document cache.
   defp documents(opts) do
     case File.ls(Store.documents_dir(opts[:dir])) do
@@ -1593,6 +1608,123 @@ defmodule PrecompiledTest do
     end
   end
 
+  describe "what a call moved" do
+    test "each call says what it downloaded and what it reused, and records it", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      {systems, doc} = rpi4_systems()
+      build = publish_app(f, dir, :demo_tr, "1.0.0")
+
+      Fixture.publish(f, %{"demo_tr" => manifest(%{"1.0.0" => [build]})},
+        batch_extra: %{"systems" => systems, "content" => []}
+      )
+
+      opts = opts |> on_rpi4() |> Keyword.put(:quiet, false)
+      documents = byte_size(Fixture.get(:manifests_v2)["demo_tr"]) + byte_size(doc)
+      files = Enum.sum(for e <- build["ebin"] ++ build["priv"], do: e["size"])
+      app = Enum.find(build["ebin"], &String.ends_with?(&1["path"], ".app"))["size"]
+      # The root and the batch are documents too, though never kept here.
+      metadata = served_bytes(:root) + served_bytes(:batch)
+
+      out =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert {:ok, [_]} = Precompiled.install(:demo_tr, opts)
+        end)
+
+      first = %{
+        documents: %{fetched: metadata + documents, reused: 0},
+        files: %{fetched: app + files, reused: 0}
+      }
+
+      assert recorded_transfer(opts) == first
+      assert last_line(out) == Precompiled.Device.Output.transfer(first)
+
+      assert :ok = Precompiled.uninstall(:demo_tr, store(opts) ++ [quiet: true])
+
+      out =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert {:ok, [%{from_cache?: true}]} = Precompiled.install(:demo_tr, opts)
+        end)
+
+      # The batch answers 304 and the root is not due: nothing comes over
+      # the network. The .app is read from the store while planning, and
+      # the whole build when it installs.
+      again = %{
+        documents: %{fetched: 0, reused: documents},
+        files: %{fetched: 0, reused: app + files}
+      }
+
+      assert recorded_transfer(opts) == again
+      assert last_line(out) == Precompiled.Device.Output.transfer(again)
+    end
+
+    test "a call that finds no build still says what it downloaded", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      build = publish_app(f, dir, :demo_tn, "1.0.0", apps: [:not_in_this_firmware])
+      Fixture.publish(f, %{"demo_tn" => manifest(%{"1.0.0" => [build]})})
+
+      out =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert {:error, {:no_build, "demo_tn", _}} =
+                   Precompiled.install(:demo_tn, Keyword.put(opts, :quiet, false))
+        end)
+
+      assert [transfer, no] = out |> String.split("\n", trim: true) |> Enum.take(-2)
+      assert transfer =~ ~r/\Aprecompiled: downloaded \d+ KB \(documents \d+ KB, files \d+ KB\)/
+      assert no =~ ~r/\Aprecompiled: demo_tn +NO/
+      assert %{documents: %{fetched: fetched}} = recorded_transfer(opts)
+      assert fetched >= byte_size(Fixture.get(:manifests_v2)["demo_tn"])
+    end
+
+    test "a dry run's plan says what it moved", %{fixture: f, opts: opts, tmp_dir: dir} do
+      build = publish_app(f, dir, :demo_tp, "1.0.0")
+      Fixture.publish(f, %{"demo_tp" => manifest(%{"1.0.0" => [build]})})
+      app = Enum.find(build["ebin"], &String.ends_with?(&1["path"], ".app"))["size"]
+      manifest = byte_size(Fixture.get(:manifests_v2)["demo_tp"])
+
+      assert {:ok, %Precompiled.Plan{transfer: transfer}} =
+               Precompiled.install(:demo_tp, Keyword.put(opts, :dry_run, true))
+
+      assert transfer == %{
+               documents: %{
+                 fetched: served_bytes(:root) + served_bytes(:batch) + manifest,
+                 reused: 0
+               },
+               files: %{fetched: app, reused: 0}
+             }
+    end
+
+    test "a bundle install prints no download line and records none", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      build = publish_app(f, dir, :demo_tb, "1.0.0")
+
+      bundle =
+        write_bundle!(f, dir, %{"demo_tb" => manifest(%{"1.0.0" => [build]})}, offline: true)
+
+      opts = Keyword.merge(opts, source: "file://" <> bundle, quiet: false)
+
+      out =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert {:ok, %Precompiled.Plan{transfer: nil}} =
+                   Precompiled.install(:demo_tb, Keyword.put(opts, :dry_run, true))
+
+          assert {:ok, [_]} = Precompiled.install(:demo_tb, opts)
+        end)
+
+      refute out =~ "downloaded"
+      assert {:ok, doc} = Precompiled.Device.Outcome.read(opts[:dir])
+      refute Map.has_key?(doc, "transfer")
+    end
+  end
+
   describe "the activation reasons" do
     test "map to the documented reasons" do
       assert Precompiled.reason({:app_load_failed, :a, :bad}) ==
@@ -2052,6 +2184,17 @@ defmodule PrecompiledTest do
                "precompiled: circuits_gpio 2.3.1   PLAN  nerves_system_rpi4 2.2.1, 198 KB"
 
       assert Output.summary(1, 202_752, 2100) == "precompiled: 1 installed, 198 KB, 2.1 s"
+    end
+
+    test "the transfer line" do
+      transfer = %{
+        documents: %{fetched: 2_516_582, reused: 184_320},
+        files: %{fetched: 122_880, reused: 0}
+      }
+
+      assert Output.transfer(transfer) ==
+               "precompiled: downloaded 2.5 MB (documents 2.4 MB, files 120 KB), " <>
+                 "reused 180 KB from the cache (documents 180 KB, files 0 KB)"
     end
 
     test "the not-enough-space line" do

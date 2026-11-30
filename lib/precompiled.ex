@@ -156,8 +156,8 @@ defmodule Precompiled do
 
   alias Precompiled.Check
   alias Precompiled.CompileEnv
-  alias Precompiled.Device.Elf
   alias Precompiled.Device.Documents
+  alias Precompiled.Device.Elf
   alias Precompiled.Device.Env
   alias Precompiled.Device.Libs
   alias Precompiled.Device.Loader
@@ -168,6 +168,7 @@ defmodule Precompiled do
   alias Precompiled.Device.Rules
   alias Precompiled.Device.Source
   alias Precompiled.Device.Store
+  alias Precompiled.Device.Transfer
   alias Precompiled.Fetch
   alias Precompiled.Match
   alias Precompiled.Trust
@@ -948,7 +949,7 @@ defmodule Precompiled do
 
     with :ok <- Store.ensure_root(config.dir) do
       if not opts[:dry_run], do: Store.sweep(config.dir)
-      config = with_documents(config, opts)
+      config = with_store_cache(config, opts)
       env = Keyword.get_lazy(opts, :env, &Env.load/0)
       say(opts, Output.env_line(env))
       memo = :ets.new(__MODULE__, [:set, :private])
@@ -969,20 +970,30 @@ defmodule Precompiled do
 
   # A network install keeps the documents it fetches by sha256 (the
   # manifests and the systems table) in the store's document cache, and
-  # reads them from there on the next call; a dry run only reads it. A
-  # bundle is on local storage already: its calls leave the cache alone.
-  defp with_documents(%{bundle: true} = config, _opts), do: config
+  # reads them from there on the next call; a dry run only reads it. It
+  # counts what it fetches and what the store gives it instead
+  # (Device.Transfer). A bundle is on local storage already: its calls
+  # leave the cache alone and count nothing.
+  defp with_store_cache(%{bundle: true} = config, _opts), do: config
 
-  defp with_documents(config, opts) do
+  defp with_store_cache(config, opts) do
     dir = Store.documents_dir(config.dir)
-    %{config | documents: Documents.open(dir, opts[:max_document_bytes], not opts[:dry_run])}
+
+    %{
+      config
+      | documents: Documents.open(dir, opts[:max_document_bytes], not opts[:dry_run]),
+        transfer: Transfer.new()
+    }
   end
 
   defp plan_and_install(requests, env, config, opts, memo) do
     entries = Store.list(config.dir)
     active = active(entries)
 
-    record = fn facts -> record(config.dir, opts, Map.put(facts, :env, env)) end
+    record = fn facts ->
+      facts = Map.merge(facts, %{env: env, transfer: Transfer.totals(config.transfer)})
+      record(config.dir, opts, facts)
+    end
 
     with :ok <- not_present(requests, env, active) |> refused_early(opts),
          {:ok, batch} <-
@@ -992,41 +1003,49 @@ defmodule Precompiled do
       listed = listed(batch)
       record = fn facts -> record.(Map.update(facts, :listed, listed, &(listed ++ &1))) end
 
-      plan_opts = [
-        manifest: Source.manifest_fun(config, batch),
-        closure: opts[:closure],
-        max_closure: opts[:max_closure],
-        allow: Keyword.get(device_config(), :allow)
-      ]
+      state = %{
+        env: env,
+        config: config,
+        batch: batch,
+        active: active,
+        opts: opts,
+        memo: memo,
+        lib_roots: ctx.lib_roots
+      }
 
-      case Plan.build_coded(requests, ctx, plan_opts) do
-        {:ok, plan} ->
-          for i <- plan.installs, do: say(opts, plan_line(i))
-          for w <- plan.warnings, do: say(opts, Output.line("", "WARN", w))
-          for {app, dep} <- plan.skipped, do: say(opts, Output.skipped_optional(app, dep))
+      result = planned(requests, ctx, state, record)
+      # What the call fetched and what the store gave it instead, once
+      # everything is fetched; a bundle counts nothing.
+      if config.transfer, do: say(opts, Output.transfer(Transfer.totals(config.transfer)))
+      result
+    end
+  end
 
-          state = %{
-            env: env,
-            config: config,
-            batch: batch,
-            active: active,
-            opts: opts,
-            memo: memo,
-            lib_roots: ctx.lib_roots
-          }
+  defp planned(requests, ctx, %{config: config, batch: batch, opts: opts} = state, record) do
+    plan_opts = [
+      manifest: Source.manifest_fun(config, batch),
+      closure: opts[:closure],
+      max_closure: opts[:max_closure],
+      allow: Keyword.get(device_config(), :allow)
+    ]
 
-          if opts[:dry_run],
-            do: dry_run(plan, env, opts),
-            else: plan |> apply_plan(state) |> applied(plan, ctx.systems, record)
+    case Plan.build_coded(requests, ctx, plan_opts) do
+      {:ok, plan} ->
+        for i <- plan.installs, do: say(opts, plan_line(i))
+        for w <- plan.warnings, do: say(opts, Output.line("", "WARN", w))
+        for {app, dep} <- plan.skipped, do: say(opts, Output.skipped_optional(app, dep))
 
-        {:error, {:no_build, name, reason, version}} ->
-          record.(%{lines: Outcome.missed(name, reason, version), systems: ctx.systems})
-          {:error, {:no_build, name, reason.text}}
+        if opts[:dry_run],
+          do: dry_run(%{plan | transfer: Transfer.totals(config.transfer)}, state.env, opts),
+          else: plan |> apply_plan(state) |> applied(plan, ctx.systems, record)
 
-        {:error, _} = error ->
-          record.(%{lines: [], systems: ctx.systems})
-          error
-      end
+      {:error, {:no_build, name, reason, version}} ->
+        record.(%{lines: Outcome.missed(name, reason, version), systems: ctx.systems})
+        {:error, {:no_build, name, reason.text}}
+
+      {:error, _} = error ->
+        record.(%{lines: [], systems: ctx.systems})
+        error
     end
   end
 
@@ -1199,6 +1218,10 @@ defmodule Precompiled do
     %{config: config, opts: opts} = state
     checked = check_cache(plan.installs, config.dir)
     plan_bytes = Enum.sum(for {install, :miss} <- checked, do: install.bytes)
+
+    for {install, {:hit, _path}} <- checked,
+        do: Transfer.add(config.transfer, :files, :reused, install.bytes)
+
     keep = for {install, {:hit, _path}} <- checked, do: install.app
 
     with {:ok, victims} <-

@@ -12,8 +12,9 @@ defmodule Precompiled.Fetch do
   marker.
   """
 
-  alias Precompiled.{FileUtil, ForeignPriv, ForeignPrivFiles, Manifest, Relocate}
   alias Precompiled.Device.Documents
+  alias Precompiled.Device.Transfer
+  alias Precompiled.{FileUtil, ForeignPriv, ForeignPrivFiles, Manifest, Relocate}
 
   @typep reason :: Precompiled.Reason.t()
 
@@ -178,9 +179,24 @@ defmodule Precompiled.Fetch do
         if connect_failure?(result),
           do: record(table, key, result, if(key == source, do: :seen, else: :dead))
 
-        result
+        counted(opts, result)
     end
   end
+
+  # A device call counts every body the network delivered
+  # (Device.Transfer), by the kind its caller named in :transfer.
+  defp counted(opts, result) do
+    with {ref, kind} <- Keyword.get(opts, :transfer),
+         body when is_binary(body) <- body(result) do
+      Transfer.add(ref, kind, :fetched, byte_size(body))
+    end
+
+    result
+  end
+
+  defp body({:ok, body}), do: body
+  defp body({:ok, body, _etag}), do: body
+  defp body(_result), do: nil
 
   defp origin_key(url) do
     case URI.parse(url) do
@@ -246,7 +262,7 @@ defmodule Precompiled.Fetch do
     opts =
       [headers: headers, max_bytes: @max_body_bytes, same_origin: true] ++ metadata_opts(config)
 
-    http_opts = Keyword.delete(opts, :dead_origins)
+    http_opts = Keyword.drop(opts, [:dead_origins, :transfer])
 
     case guarded(opts, url, fn -> Precompiled.HTTP.request(url, http_opts) end) do
       {:ok, body, etag} -> {:ok, body, etag}
@@ -292,12 +308,29 @@ defmodule Precompiled.Fetch do
       [allowed_origins: Map.get(config, :content) || []] ++
         common_opts(config) ++ deadline_opt(config)
 
+  @doc false
+  # Files (a build's, or the .app files planning reads): content_opts/1,
+  # counted as files rather than documents on a device.
+  @spec file_opts(map()) :: keyword()
+  def file_opts(config),
+    do: Keyword.put(content_opts(config), :transfer, transfer(config, :files))
+
   defp common_opts(config) do
     [
       connect_timeout_ms: Map.get(config, :connect_timeout_ms, 5_000),
       offline: Map.get(config, :offline, false),
-      dead_origins: dead_origins(config)
+      dead_origins: dead_origins(config),
+      transfer: transfer(config, :documents)
     ] ++ cacerts_opt(config) ++ retry_opt(config)
+  end
+
+  # A device call's counters (Device.Transfer) and the kind a request
+  # counts as; nil elsewhere.
+  defp transfer(config, kind) do
+    case Map.get(config, :transfer) do
+      nil -> nil
+      ref -> {ref, kind}
+    end
   end
 
   # :fetch_retry_waits_ms, for tests: the waits before each retry of a
@@ -633,7 +666,12 @@ defmodule Precompiled.Fetch do
   # A device's document cache (Device.Documents, config.documents, set
   # only for a network install): a copy is read only when its bytes hash
   # to `sha`, and anything else there is removed.
-  defp documents_read(config, sha, max), do: Documents.read(config.documents, sha, max)
+  defp documents_read(config, sha, max) do
+    with {:ok, bytes} <- Documents.read(config.documents, sha, max) do
+      Transfer.add(Map.get(config, :transfer), :documents, :reused, byte_size(bytes))
+      {:ok, bytes}
+    end
+  end
 
   defp read_cached_manifest(config, sha) do
     path = manifest_cache_path(config, sha)
@@ -1302,7 +1340,7 @@ defmodule Precompiled.Fetch do
 
   defp download(config, url, sha, size, path) do
     with {:ok, body} <-
-           get_body(url, [max_bytes: size] ++ content_opts(config)) |> file_error(sha),
+           get_body(url, [max_bytes: size] ++ file_opts(config)) |> file_error(sha),
          :ok <- check_bytes(body, sha, size) |> name_path(path) do
       cache_file(config, sha, body)
       {:ok, body, false}

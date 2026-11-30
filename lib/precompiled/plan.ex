@@ -8,9 +8,15 @@ defmodule Precompiled.Plan do
 
   `skipped` lists `{app, dep}` for each optional dependency `dep` of `app`
   that is neither on the device nor requested, and so is not installed.
+
+  `transfer` says what the dry run moved, in bytes: `%{documents:
+  %{fetched: n, reused: n}, files: %{fetched: n, reused: n}}`, fetched
+  from the network or reused from the store. Documents are the root, the
+  batch, the manifests and the systems table; files are the `.app` files
+  read while planning. `nil` for a `file://` bundle.
   """
 
-  defstruct installs: [], present: [], warnings: [], skipped: [], bytes: 0
+  defstruct installs: [], present: [], warnings: [], skipped: [], bytes: 0, transfer: nil
 
   @type install :: %{
           app: atom(),
@@ -28,6 +34,7 @@ defmodule Precompiled.Plan do
           present: [{atom(), String.t()}],
           warnings: [String.t()],
           skipped: [{atom(), atom()}],
-          bytes: non_neg_integer()
+          bytes: non_neg_integer(),
+          transfer: Precompiled.Device.Transfer.totals() | nil
         }
 end

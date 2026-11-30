@@ -29,6 +29,7 @@ defmodule Precompiled.Device.Source do
   alias Precompiled.Check
   alias Precompiled.Config
   alias Precompiled.Device.Store
+  alias Precompiled.Device.Transfer
   alias Precompiled.Fetch
   alias Precompiled.Match
   alias Precompiled.Trust
@@ -95,9 +96,11 @@ defmodule Precompiled.Device.Source do
          dir: dir,
          state_key: "device",
          cache: false,
-         # The store's document cache (Device.Documents), opened under the
-         # lock for a network install; nil for a bundle.
+         # The store's document cache (Device.Documents) and what the call
+         # moved (Device.Transfer), set under the lock for a network
+         # install; nil for a bundle.
          documents: nil,
+         transfer: nil,
          offline: false,
          bundle: bundle?,
          # A bundle's root.json is not the network source's: reading it
@@ -316,8 +319,12 @@ defmodule Precompiled.Device.Source do
 
   defp app_bytes(config, entries, build, entry) do
     case cached_app(entries, build, entry) do
-      {:ok, bytes} -> {:ok, bytes}
-      :miss -> download(config, entry)
+      {:ok, bytes} ->
+        Transfer.add(config[:transfer], :files, :reused, byte_size(bytes))
+        {:ok, bytes}
+
+      :miss ->
+        download(config, entry)
     end
   end
 
@@ -348,7 +355,7 @@ defmodule Precompiled.Device.Source do
 
   defp download(config, entry) do
     origins = config.content ++ [config.source]
-    opts = [max_bytes: entry["size"]] ++ Fetch.content_opts(config)
+    opts = [max_bytes: entry["size"]] ++ Fetch.file_opts(config)
 
     Enum.reduce_while(origins, {:fail, "file not available (#{entry["path"]})"}, fn origin, _ ->
       with {:ok, bytes} <- Fetch.get_body("#{origin}/files/#{entry["sha256"]}", opts),
