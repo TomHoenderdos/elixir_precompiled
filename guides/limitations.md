@@ -149,8 +149,22 @@ from a notebook.
 `Application.get_env`, or Logger's compile-time keys, read by a firmware
 app are not seen, and the app keeps running with code compiled under the
 firmware's value. (An app this library installed is compared with every
-read its build was matched on, which the store keeps.)
+read its build was matched on, recorded in the VM when it was activated.)
 *Fix:* change such a key in the firmware's config, not in a notebook.
+
+**OTP's applications are a list.** `mix_install/2`'s `config:` is refused
+for every application of OTP 27 to 29, by name: a firmware release's
+`lib` dir holds every app of the firmware, so a device cannot tell OTP's
+apart from its own. An application a later OTP adds stays configurable
+from a notebook until this library's list names it; the test suite fails
+on the first OTP that ships one.
+*Fix:* none needed today; a new OTP release brings a library update.
+
+**`config:` cannot set Logger.** `logger` is part of Elixir, so
+`mix_install/2` refuses `config: [logger: ...]`, which `Mix.install/2`
+would accept.
+*Fix:* call `Logger.configure/1` (or `Logger.put_module_level/2`) at
+runtime in the notebook.
 
 ## Upgrading from an older version
 

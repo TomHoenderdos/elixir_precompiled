@@ -177,16 +177,20 @@ raises `Precompiled.InstallError`, whose message says why in words:
     the apps it reads for trust, transport and device facts (`castore`,
     `nerves_runtime`, `nerves_time`): their env decides how this call and
     every later one verifies the source, connects and reads the device,
-    which only the firmware decides.
+    which only the firmware decides. To change Logger's level from a
+    notebook, call `Logger.configure/1` at runtime instead.
   - A device cannot recompile what it already has, so `config:` that
     changes a key which an app on the device read at compile time raises
     and changes nothing. For an app installed earlier those reads are the
-    ones its build was matched on, which the store keeps, and its `.app`'s;
-    for a firmware app only its `.app`'s, which Mix writes for
-    `Application.compile_env/3` and nothing else (see
+    ones its build was matched on, manifest and `.app`, which this VM
+    records when it activates the build: nothing on the store's disk
+    changes them, and a cached build loaded again after a reboot records
+    them again. For a firmware app they are only its `.app`'s, which Mix
+    writes for `Application.compile_env/3` and nothing else (see
     [Known limitations](limitations.md#on-a-device)). An app whose reads
-    cannot be told (its `.app` does not read, or an older client installed
-    it) refuses `config:` for it.
+    cannot be told (a firmware `.app` that does not read, an app loaded
+    from the store that this VM did not activate) refuses `config:` for
+    it.
   - The checks, the put and the install run under the store's lock, as
     one step: a refused call puts nothing, and two notebooks at once
     cannot interleave. When the install itself then fails, the config
