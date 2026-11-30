@@ -21,13 +21,14 @@ defmodule Precompiled.MixShim do
     * `install(deps, opts \\\\ [])` is `Precompiled.mix_install/2`: it
       takes the deps and options that function takes, returns `:ok` or
       raises `Precompiled.InstallError`;
-    * `install_project_dir/0` returns a path, as Elixir's does: the cache
-      home `Precompiled.Config` names (`config :precompiled, home:`,
-      `PRECOMPILED_HOME`, else the user cache dir), or `/data/precompiled`
-      when there is none. It never raises. Livebook's runtime calls it
-      after an evaluation while a `Mix` module is loaded and keeps it for
-      a later runtime, whose `Mix.install/2` starts from it only when
-      that is Elixir's Mix;
+    * `install_project_dir/0` always returns a path, where Elixir's
+      returns `nil` until `Mix.install/2` has run, so code that joins
+      onto it works: the cache home `Precompiled.Config` names
+      (`config :precompiled, home:`, `PRECOMPILED_HOME`, else the user
+      cache dir), or `/data/precompiled` when there is none. It never
+      raises. Livebook's runtime calls it after an evaluation while a
+      `Mix` module is loaded and keeps it for a later runtime, whose
+      `Mix.install/2` starts from it only when that is Elixir's Mix;
     * `installed?/0` says whether a `Precompiled.mix_install/2` call in
       this VM returned `:ok`, as `Mix.installed?/0` says whether
       `Mix.install/2` ran.
@@ -36,7 +37,7 @@ defmodule Precompiled.MixShim do
   `UndefinedFunctionError`. `Code.ensure_loaded?(Mix)` is then true in the
   whole VM, so another library that checks for Mix may change what it
   does, or call a `Mix` function the shim does not have. This library's
-  own host functions tell the shim from Elixir's Mix.
+  own host functions tell the shim, and any other `Mix`, from Elixir's.
 
   Nothing calls `define/0` on its own, and it never replaces a `Mix`:
 
@@ -67,9 +68,10 @@ defmodule Precompiled.MixShim do
   end
 
   @doc false
-  # Mix.install_project_dir/0 of the shim. Elixir's always returns a path
-  # and code joins onto it, so this does too, and never raises: the cache
-  # home Precompiled.Config.load/1 names (`config :precompiled, home:`,
+  # Mix.install_project_dir/0 of the shim. Elixir's returns nil until
+  # Mix.install/2 has run; this always returns a path, so code that joins
+  # onto it works, and never raises: the cache home
+  # Precompiled.Config.load/1 names (`config :precompiled, home:`,
   # PRECOMPILED_HOME, else the user cache dir), else the device store's
   # default dir. Livebook keeps it for a later runtime's Mix.install/2,
   # which only Elixir's Mix reads.
@@ -88,9 +90,13 @@ defmodule Precompiled.MixShim do
   @doc false
   # Elixir's Mix is loaded or loads: what the library's host code checks
   # before it calls Mix. A Mix defined at run time, as define/0's, comes
-  # from no file and is not Elixir's.
+  # from no file and is not Elixir's; one compiled into a firmware has no
+  # Mix.installed?/0, which Elixir's has (since 1.13).
   @spec real_mix?() :: boolean()
-  def real_mix?(), do: Code.ensure_loaded?(Mix) and :code.which(Mix) != []
+  def real_mix?() do
+    Code.ensure_loaded?(Mix) and :code.which(Mix) != [] and
+      function_exported?(Mix, :installed?, 0)
+  end
 
   # :code.which/1 names the file a loaded module came from, else the
   # first one on the code path, without loading it: in embedded mode,

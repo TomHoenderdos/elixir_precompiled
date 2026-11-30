@@ -47,7 +47,8 @@ defmodule Precompiled.MixShimTest do
       assert rpc(peer, MixShim, :define, []) == :ok
 
       # What Livebook's runtime server calls after an evaluation. Elixir's
-      # returns a path, and so does this one: the cache home.
+      # returns nil until Mix.install/2 ran; this one always returns a
+      # path, the cache home.
       assert rpc(peer, Code, :ensure_loaded?, [Mix])
       dir = rpc(peer, Mix, :install_project_dir, [])
       assert is_binary(dir)
@@ -93,6 +94,18 @@ defmodule Precompiled.MixShimTest do
       assert rpc(peer, MixShim, :define, []) == :ok
       :ok = rpc(peer, System, :put_env, ["PRECOMPILED_HOME", dir])
       assert rpc(peer, Mix, :install_project_dir, []) == dir
+
+      # An empty home is no home.
+      :ok = rpc(peer, System, :put_env, ["PRECOMPILED_HOME", ""])
+      assert rpc(peer, Mix, :install_project_dir, []) == "/data/precompiled"
+
+      # A config the cache home cannot be read from: with no :precompiled
+      # env, the old `config :nerves, :precompiled` is read, and this one
+      # makes Precompiled.Config raise.
+      :ok = rpc(peer, Application, :put_env, [:nerves, :precompiled, :bad])
+      assert catch_error(rpc(peer, Precompiled.Config, :configured_home, []))
+      assert rpc(peer, Mix, :install_project_dir, []) == "/data/precompiled"
+      :ok = rpc(peer, Application, :delete_env, [:nerves, :precompiled])
 
       # No home at all: no home variable, no user cache dir.
       for var <- ["PRECOMPILED_HOME", "NERVES_PRECOMPILED_HOME", "HOME", "XDG_CACHE_HOME"],
@@ -174,6 +187,39 @@ defmodule Precompiled.MixShimTest do
 
       assert error.message =~ "needs Mix on this device"
       assert rpc(peer, Precompiled.Host, :report, [[]]) == :no_install
+    end
+
+    # A Mix compiled into the firmware that is not Elixir's: from a beam
+    # file, but with nothing of Elixir's Mix.
+    test "a Mix of someone else's from a beam file is not taken for Elixir's", %{
+      peer: peer,
+      tmp_dir: dir
+    } do
+      {:ok, Mix, beam} =
+        :compile.forms(
+          [
+            {:attribute, 1, :module, Mix},
+            {:attribute, 1, :export, [install: 1]},
+            {:function, 1, :install, 1,
+             [{:clause, 1, [{:var, 1, :_}], [], [{:atom, 1, :theirs}]}]}
+          ],
+          [:binary]
+        )
+
+      File.write!(Path.join(dir, "Elixir.Mix.beam"), beam)
+
+      {:module, Mix} =
+        rpc(peer, :code, :load_abs, [String.to_charlist(Path.join(dir, "Elixir.Mix"))])
+
+      refute rpc(peer, MixShim, :real_mix?, [])
+      assert rpc(peer, MixShim, :define, []) == {:error, :mix_present}
+
+      error =
+        assert_raise RuntimeError, fn -> rpc(peer, Precompiled.Host, :install, [[:recon]]) end
+
+      assert error.message =~ "needs Mix on this device"
+      assert rpc(peer, Precompiled.Host, :report, [[]]) == :no_install
+      assert rpc(peer, Mix, :install, [[]]) == :theirs
     end
 
     # Embedded mode loads nothing on demand: Code.ensure_loaded?(Mix) is

@@ -190,11 +190,11 @@ as it is and returns `{:error, :mix_defined}`. Nothing calls it on its
 own. The `Mix` it defines has three functions:
 
 - `install/2`, which is `Precompiled.mix_install/2`;
-- `install_project_dir/0`, which returns a path, as Elixir's does: the
-  cache home `Precompiled.Config` names (`config :precompiled, home:`,
-  `PRECOMPILED_HOME`, else the user cache dir), or `/data/precompiled`
-  when there is none. It never raises, so code that joins a path onto it
-  works. Livebook's runtime calls it after an evaluation while a `Mix`
+- `install_project_dir/0`, which always returns a path, where Elixir's
+  returns `nil` until `Mix.install/2` has run, so code that joins onto it
+  works: the cache home `Precompiled.Config` names
+  (`config :precompiled, home:`, `PRECOMPILED_HOME`, else the user cache
+  dir), or `/data/precompiled` when there is none. It never raises. Livebook's runtime calls it after an evaluation while a `Mix`
   module is loaded and keeps it for a later runtime, where only Elixir's
   Mix reads it;
 - `installed?/0`, which says whether a `Precompiled.mix_install/2` call
@@ -204,7 +204,8 @@ own. The `Mix` it defines has three functions:
 After `define/0`, `Code.ensure_loaded?(Mix)` is true in the whole VM, so
 another library that checks for Mix may change what it does, or call a
 `Mix` function the shim does not have. This library's
-`Precompiled.Host` functions tell the shim from Elixir's Mix:
+`Precompiled.Host` functions tell the shim, and any other `Mix`, from
+Elixir's:
 `Precompiled.Host.install/2` raises that it needs Mix, and
 `Precompiled.Host.report/1` returns `:no_install`.
 

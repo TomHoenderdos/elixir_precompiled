@@ -5,20 +5,22 @@
 * `Precompiled.MixShim.define/0` defines the `Mix` module a runtime with no Mix, such as Nerves
   Livebook's, needs for a notebook's `Mix.install/2`, in place of one the firmware defines itself
   with `Code.eval_string/1`. Its `install/2` is `Precompiled.mix_install/2`, so it takes the deps
-  and options that function takes; `install_project_dir/0` returns a path, as Elixir's does, and
-  never raises: the cache home `Precompiled.Config` names, or `/data/precompiled` when there is
-  none (Livebook's runtime calls it while a `Mix` module is loaded and keeps it for a later
-  runtime, where only Elixir's Mix reads it); and `installed?/0` says whether a `Precompiled.mix_install/2` call in this VM returned `:ok`.
-  `define/0` returns `:ok`, also when called again. Where a `Mix` is loaded from, or found on the
-  code path as, a beam file (Elixir's Mix on a host and in tests, or one compiled into the
-  firmware), it defines nothing and returns `{:error, :mix_present}`, so it needs no `Mix.env()`
-  switch around it; another `Mix` module defined at run time is left as it is
+  and options that function takes; `install_project_dir/0` always returns a path, where Elixir's
+  returns `nil` until `Mix.install/2` has run, so code that joins onto it works, and never raises:
+  the cache home `Precompiled.Config` names, or `/data/precompiled` when there is none (Livebook's
+  runtime calls it while a `Mix` module is loaded and keeps it for a later runtime, where only
+  Elixir's Mix reads it); and `installed?/0` says whether a `Precompiled.mix_install/2` call in this
+  VM returned `:ok`. `define/0` returns `:ok`, also when called again. Where a `Mix` is loaded from,
+  or found on the code path as, a beam file (Elixir's Mix on a host and in tests, or one compiled
+  into the firmware), it defines nothing and returns `{:error, :mix_present}`, so it needs no
+  `Mix.env()` switch around it; another `Mix` module defined at run time is left as it is
   (`{:error, :mix_defined}`). Nothing calls it on its own. After it, `Code.ensure_loaded?(Mix)` is
   true in the whole VM, so another library that checks for Mix may change what it does.
-* `Precompiled.Host` tells the shim from Elixir's Mix: with it, `Precompiled.Host.install/2` raises
-  its readable "needs Mix on this device" error, which now also names `Precompiled.mix_install/2`,
-  instead of `UndefinedFunctionError`. `Precompiled.Host.report/1` without Elixir's Mix, with or
-  without the shim, returns `:no_install` and names `Precompiled.report/1`, where it raised before.
+* `Precompiled.Host` tells the shim, and any other `Mix`, from Elixir's: with the shim,
+  `Precompiled.Host.install/2` raises its readable "needs Mix on this device" error, which now also
+  names `Precompiled.mix_install/2`, instead of `UndefinedFunctionError`.
+  `Precompiled.Host.report/1` without Elixir's Mix, with or without the shim, returns `:no_install`
+  and names `Precompiled.report/1`, where it raised before.
 * README: a device install and the lines it prints, how a device checks a build and keeps its
   documents by SHA-256, and the Nerves systems that have builds today.
 
