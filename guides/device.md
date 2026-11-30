@@ -355,7 +355,11 @@ conditional request), so a new batch is seen at once. The document cache has its
 recently used documents first. It is written after the install, so it
 never takes room that a download needs, and also after an install that
 failed. A dry run reads it but never writes it, a `file://` bundle install
-never uses it, and `Precompiled.clean/0` empties it with the rest.
+never uses it, and `Precompiled.clean/0` empties it with the rest. When
+the source cannot be reached and the batch kept in `.trust` still passes
+its checks, a call plans from the kept documents, so a build that is in
+the store installs again with no network; one that is not still needs
+its files downloaded.
 
 The store dir is created `0700`, and must not be writable by group or
 others and must be owned by the VM's user. One call at a time changes it.

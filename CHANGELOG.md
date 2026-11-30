@@ -44,7 +44,9 @@
   never takes room a download needs, and has its own bound, `max_document_bytes` (32 MB, a call
   option and a `:device` config key; `0` keeps none), apart from `max_bytes`, least recently used
   first. A dry run only reads it, a `file://` bundle install never uses it, and `clean/1` empties
-  it with the rest (its line names how many documents went). Each network install now ends with
+  it with the rest (its line names how many documents went). With the source unreachable and the
+  cached batch still valid, a call now plans from the kept documents, so a build in the store
+  installs again with no network, where it missed before. Each network install now ends with
   one line, `precompiled: downloaded 1.1 MB (documents 912 KB, files 199 KB), reused 0 KB from the
   cache (documents 0 KB, files 0 KB)`, and a dry run's `Precompiled.Plan` has the same numbers in
   its new `transfer` field.

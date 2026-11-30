@@ -1579,6 +1579,25 @@ defmodule PrecompiledTest do
       assert File.lstat!(copy, time: :posix).mtime == 1_000_000_000
     end
 
+    test "with the source down, a batch still valid and the kept manifest install a cached build",
+         %{fixture: f, opts: opts, tmp_dir: dir} do
+      build = publish_app(f, dir, :demo_sd, "1.0.0")
+      Fixture.publish(f, %{"demo_sd" => manifest(%{"1.0.0" => [build]})})
+      opts = Keyword.put(opts, :fetch_retry_waits_ms, [])
+      assert {:ok, [_]} = Precompiled.install(:demo_sd, opts)
+      assert :ok = Precompiled.uninstall(:demo_sd, store(opts))
+      stop_supervised!({Precompiled.TestServer, Precompiled.TestServer.port()})
+
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        assert {:ok, [%{from_cache?: true}]} = Precompiled.install(:demo_sd, opts)
+        assert :ok = Precompiled.uninstall(:demo_sd, store(opts))
+
+        # Without the kept manifest the call cannot plan, as before.
+        assert {:error, {:no_build, "demo_sd", _}} =
+                 Precompiled.install(:demo_sd, Keyword.put(opts, :max_document_bytes, 0))
+      end)
+    end
+
     test "a bundle install neither reads nor writes the cache", %{
       fixture: f,
       opts: opts,
