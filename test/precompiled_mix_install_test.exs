@@ -403,6 +403,99 @@ defmodule PrecompiledMixInstallTest do
     end
   end
 
+  describe "the store's lock" do
+    # The fresh review's R3: config: was put before the lock was taken, so a
+    # call that never got the lock still changed the env.
+    test "config: is put only under the store's lock: a busy call changes nothing", %{
+      opts: opts
+    } do
+      clean_env(:demo_lk, :mode)
+      test = self()
+
+      holder =
+        spawn_link(fn ->
+          Precompiled.Device.Store.with_lock(fn ->
+            send(test, :held)
+            receive do: (:release -> :ok)
+          end)
+        end)
+
+      assert_receive :held
+
+      e =
+        assert_raise InstallError, fn ->
+          Precompiled.mix_install(
+            [:demo_lk_absent],
+            opts ++ [config: [demo_lk: [mode: :fast]], lock_retries: 1]
+          )
+        end
+
+      assert e.reason == :busy
+      assert Application.fetch_env(:demo_lk, :mode) == :error
+      send(holder, :release)
+    end
+
+    # The Opus review's B1: two notebooks at once. B checks while demo_race
+    # is absent; A then installs demo_race, built reading mode: :fast; B
+    # puts mode: :slow after. Under one lock, A waits for B, or B sees
+    # what A installed: demo_race never runs under another value than the
+    # one it was built with.
+    test "the checks, the put and the install run in one locked section", %{
+      fixture: f,
+      opts: opts,
+      tmp_dir: dir
+    } do
+      clean_env(:demo_race, :mode)
+
+      build =
+        publish_app(f, dir, :demo_race, "1.0.0",
+          compile_env: [{:demo_race, [:mode], {:ok, :fast}}]
+        )
+
+      publish(f, [{"demo_race", "1.0.0", build}])
+      test = self()
+
+      pause = fn ->
+        send(test, :b_checked)
+        receive do: (:go -> :ok)
+      end
+
+      b =
+        Task.async(fn ->
+          try do
+            Precompiled.mix_install(
+              [],
+              opts ++ [config: [demo_race: [mode: :slow]], before_put: pause]
+            )
+          rescue
+            e in InstallError -> {:raised, e.reason}
+          end
+        end)
+
+      assert_receive :b_checked, 5_000
+
+      a =
+        Task.async(fn ->
+          try do
+            Precompiled.mix_install([:demo_race], opts ++ [config: [demo_race: [mode: :fast]]])
+          rescue
+            e in InstallError -> {:raised, e.reason}
+          end
+        end)
+
+      # A may finish only when B does not hold the lock while it pauses.
+      early = Task.yield(a, 1_000)
+      send(b.pid, :go)
+      b_result = Task.await(b, 30_000)
+      a_result = if early, do: elem(early, 1), else: Task.await(a, 60_000)
+      results = {b_result, a_result}
+
+      if loaded?(:demo_race) do
+        assert Application.get_env(:demo_race, :mode) == :fast, inspect(results)
+      end
+    end
+  end
+
   describe "output" do
     test "a failed install raises the miss's text and prints no tuple", %{
       fixture: f,
@@ -454,11 +547,41 @@ defmodule PrecompiledMixInstallTest do
     opts: opts,
     tmp_dir: dir
   } do
-    publish(f, [{"demo_rec", "1.0.0", publish_app(f, dir, :demo_rec, "1.0.0")}])
+    publish(f, [
+      {"demo_rec", "1.0.0", publish_app(f, dir, :demo_rec, "1.0.0")},
+      {"demo_rec2", "1.0.0", publish_app(f, dir, :demo_rec2, "1.0.0")}
+    ])
+
     assert Precompiled.mix_install([:demo_rec], opts) == :ok
     assert {:ok, _} = Precompiled.Device.Outcome.read(opts[:dir])
 
     assert_raise InstallError, fn -> Precompiled.mix_install([{:demo_rec, path: "x"}], opts) end
     assert Precompiled.Device.Outcome.read(opts[:dir]) == {:error, :no_install}
+
+    # The Opus review's N5: dry_run: is refused, and recorded all the same.
+    assert Precompiled.mix_install([:demo_rec2], opts) == :ok
+    assert {:ok, _} = Precompiled.Device.Outcome.read(opts[:dir])
+
+    assert %{reason: {:mix_option, :dry_run, true}} =
+             assert_raise(InstallError, fn ->
+               Precompiled.mix_install([:demo_rec], opts ++ [dry_run: true])
+             end)
+
+    assert Precompiled.Device.Outcome.read(opts[:dir]) == {:error, :no_install}
+  end
+
+  # The Opus review's N1: a refusal of the call puts nothing.
+  test "config: is not put when the firmware turned installing off", %{opts: opts} do
+    clean_env(:demo_off, :mode)
+    Application.put_env(:precompiled, :device, enabled: false)
+    on_exit(fn -> Application.delete_env(:precompiled, :device) end)
+
+    e =
+      assert_raise InstallError, fn ->
+        Precompiled.mix_install([:demo_off_absent], opts ++ [config: [demo_off: [mode: :fast]]])
+      end
+
+    assert e.reason == :disabled
+    assert Application.fetch_env(:demo_off, :mode) == :error
   end
 end

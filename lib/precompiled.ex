@@ -203,7 +203,9 @@ defmodule Precompiled do
   # firmware's :device config sets it.
   # :lib_roots replaces /lib and /usr/lib, where the device's libraries
   # are looked up.
-  @seam_keys [:env, :clock_synchronized?, :root, :lib_roots]
+  # :before_put is called by mix_install/2 between its checks and its put
+  # of config: (tests of the store's lock).
+  @seam_keys [:env, :clock_synchronized?, :root, :lib_roots, :before_put]
   @uninstall_keys @common_keys ++ [:force, :cascade, :remove]
   @network_apps [:ssl, :inets, :public_key]
 
@@ -312,9 +314,14 @@ defmodule Precompiled do
   end
 
   defp mix_installed(deps, opts) do
-    case mix_ready(deps, opts) do
-      {:ok, ready} -> mix_apply(ready)
-      error -> refused_early(error, opts)
+    case mix_checked(deps, opts) do
+      {:ok, deps, mix, merged} ->
+        fn -> mix_locked(deps, mix, merged) end
+        |> Store.with_lock(merged[:lock_retries])
+        |> mix_started(mix, opts)
+
+      error ->
+        refused_early(error, record_opts(opts))
     end
   rescue
     e -> {:error, {:internal, Exception.message(e)}}
@@ -323,60 +330,82 @@ defmodule Precompiled do
       {:error, {:internal, inspect({kind, reason})}}
   end
 
-  # Everything decided before anything changes: the deps, the options, what
-  # the device has and whether config: may be put.
-  defp mix_ready(deps, opts) do
+  # What needs no device, store or env: the deps and the options.
+  defp mix_checked(deps, opts) do
     with {:ok, deps} <- MixInstall.deps(deps),
          {:ok, mix, call} <- MixInstall.options(opts, System.version()),
          :ok <- protected_config(mix.config),
          {:ok, merged} <- normalize_opts(call, install_keys()),
          :ok <- config_only(call) do
-      env = Keyword.get_lazy(merged, :env, &Env.load/0)
-      active = loaded_installs(merged[:dir])
-      present = present_apps(active, env)
+      {:ok, deps, mix, merged}
+    end
+  end
 
-      with {:ok, absent, skipped} <- MixInstall.present(deps, active, env.present),
-           :ok <-
-             MixInstall.config_conflict(
-               mix.config,
-               present,
-               &MixInstall.read_app/1,
-               &CompileEnv.lookup/2
-             ) do
-        {:ok, %{absent: absent, skipped: skipped, mix: mix, call: call}}
+  # Under the store's lock, one section: what the device has, whether
+  # config: may be put, the put and the install. Another call can neither
+  # load an app between the check and the put, nor see the put before the
+  # install that it is for. Nothing is put when the call is refused here.
+  defp mix_locked(deps, mix, merged) do
+    env = Keyword.get_lazy(merged, :env, &Env.load/0)
+    active = active(store_entries(merged[:dir]))
+
+    with {:ok, absent, skipped} <- MixInstall.present(deps, active, env.present),
+         :ok <-
+           MixInstall.config_conflict(
+             mix.config,
+             present_apps(active, env),
+             &MixInstall.read_app/1,
+             &CompileEnv.lookup/2
+           ),
+         {:ok, config} <- install_config(absent, merged) do
+      if is_function(merged[:before_put], 0), do: merged[:before_put].()
+      if mix.config != [], do: Application.put_all_env(mix.config, persistent: true)
+      if mix.verbose?, do: for(s <- skipped, do: Output.put(skipped_line(s), false))
+
+      # The install starts what it installs, unless a dep it installs is
+      # runtime: false: then it only loads, and the rest is started after.
+      not_started = for d <- absent, not d.start?, do: d.app
+      call_starts? = mix.start? and not_started == []
+      opts = Keyword.put(merged, :start, call_starts?)
+
+      with {:ok, installed} <- locked_absent(absent, config, opts) do
+        ours = if call_starts?, do: [], else: Enum.map(installed, & &1.app) -- not_started
+        {:ok, ours ++ for({d, _vsn, _where} <- skipped, d.start?, do: d.app)}
       end
+    else
+      {:error, _} = error -> {:refused, error}
     end
   end
 
-  defp mix_apply(%{mix: mix, call: call} = ready) do
-    if mix.config != [], do: Application.put_all_env(mix.config, persistent: true)
-    if mix.verbose?, do: for(s <- ready.skipped, do: Output.put(skipped_line(s), false))
+  # The checks install/2 makes before its lock, when there is something to
+  # install.
+  defp install_config([], _merged), do: {:ok, nil}
 
-    # install/2 starts what it installs, unless a dep it installs is
-    # runtime: false: then it only loads, and the rest is started here.
-    not_started = for d <- ready.absent, not d.start?, do: d.app
-    call_starts? = mix.start? and not_started == []
-
-    with {:ok, installed} <- install_absent(ready.absent, Keyword.put(call, :start, call_starts?)) do
-      if mix.start?,
-        do: start_all(to_start(ready, installed, not_started, call_starts?)),
-        else: :ok
+  defp install_config(_absent, merged) do
+    with :ok <- enabled(),
+         {:ok, config} <- Source.config(merged),
+         :ok <- network_apps(config) do
+      {:ok, config}
     end
   end
 
-  # What is left to start: the installs, when install/2 only loaded them,
-  # and the deps the device had.
-  defp to_start(ready, installed, not_started, call_starts?) do
-    ours = if call_starts?, do: [], else: Enum.map(installed, & &1.app) -- not_started
-    ours ++ for({d, _vsn, _where} <- ready.skipped, d.start?, do: d.app)
+  defp locked_absent([], _config, _opts), do: {:ok, []}
+
+  defp locked_absent(absent, config, opts) do
+    absent
+    |> Enum.map(fn %{app: app, req: req} -> {app, req} end)
+    |> locked_install(config, opts)
   end
 
-  defp install_absent([], _opts), do: {:ok, []}
+  defp mix_started({:ok, to_start}, mix, _opts),
+    do: if(mix.start?, do: start_all(to_start), else: :ok)
 
-  defp install_absent(deps, opts) do
-    deps
-    |> Enum.map(fn %{app: app, req: req} -> if req, do: {app, req}, else: app end)
-    |> install_result(opts)
+  defp mix_started({:refused, error}, _mix, opts), do: refused_early(error, record_opts(opts))
+  defp mix_started(error, _mix, _opts), do: error
+
+  # A refusal is recorded whatever the call passed, dry_run: included.
+  defp record_opts(opts) do
+    if is_list(opts) and Keyword.keyword?(opts), do: Keyword.delete(opts, :dry_run), else: opts
   end
 
   # Mix.install/2 starts every dep but those it was told not to; one that
@@ -395,14 +424,11 @@ defmodule Precompiled do
     Output.line("#{dep.app} #{vsn}", "OK", detail)
   end
 
-  # What this library loaded in this VM from the store, app => version.
-  defp loaded_installs(dir) do
+  # The store's entries, none when there is no store (yet) or it is unsafe:
+  # the install refuses an unsafe one itself.
+  defp store_entries(dir) do
     dir = Path.expand(dir)
-
-    case Store.check_root(dir) do
-      :ok -> active(Store.list(dir))
-      _ -> %{}
-    end
+    if Store.check_root(dir) == :ok, do: Store.list(dir), else: []
   end
 
   defp present_apps(active, env) do
@@ -777,7 +803,15 @@ defmodule Precompiled do
   end
 
   @required [:dir, :start, :closure, :dry_run, :quiet, :max_closure, :max_bytes, :lock_retries]
-  @optional [:report, :clock_synchronized?, :allow, :env, :lib_roots, :fetch_retry_waits_ms]
+  @optional [
+    :report,
+    :clock_synchronized?,
+    :allow,
+    :env,
+    :lib_roots,
+    :fetch_retry_waits_ms,
+    :before_put
+  ]
 
   defp valid_opts(opts) do
     bad =
@@ -792,7 +826,7 @@ defmodule Precompiled do
   defp ok?(:max_closure, v), do: is_integer(v) and v > 0
   defp ok?(key, v) when key in [:max_bytes, :lock_retries], do: is_integer(v) and v >= 0
   defp ok?(:report, v), do: is_binary(v)
-  defp ok?(:clock_synchronized?, v), do: is_function(v, 0)
+  defp ok?(key, v) when key in [:clock_synchronized?, :before_put], do: is_function(v, 0)
   defp ok?(:allow, v), do: is_nil(v) or (is_list(v) and Enum.all?(v, &is_atom/1))
   defp ok?(:env, v), do: is_struct(v, Env)
   defp ok?(:lib_roots, v), do: is_list(v) and Enum.all?(v, &is_binary/1)
