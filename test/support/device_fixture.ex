@@ -277,9 +277,7 @@ defmodule Precompiled.DeviceFixture do
     end
 
     compile_env = Keyword.get(opts, :compile_env, [])
-
-    if compile_env != [],
-      do: rewrite_app(root, app, &Keyword.put(&1, :compile_env, compile_env))
+    add_compile_env(root, app, compile_env)
 
     for {path, bytes} <- Keyword.get(opts, :priv, []) do
       target = Path.join(root, path)
@@ -324,6 +322,11 @@ defmodule Precompiled.DeviceFixture do
     File.write!(Path.join([root, "ebin", "#{mod}.beam"]), bin)
     rewrite_app(root, app, &Keyword.update!(&1, :modules, fn mods -> mods ++ [mod] end))
   end
+
+  defp add_compile_env(_root, _app, []), do: :ok
+
+  defp add_compile_env(root, app, compile_env),
+    do: rewrite_app(root, app, &Keyword.put(&1, :compile_env, compile_env))
 
   defp rewrite_app(root, app, fun) do
     path = Path.join([root, "ebin", "#{app}.app"])

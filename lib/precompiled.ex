@@ -351,10 +351,17 @@ defmodule Precompiled do
     call_starts? = mix.start? and not_started == []
 
     with {:ok, installed} <- install_absent(ready.absent, Keyword.put(call, :start, call_starts?)) do
-      ours = if mix.start? and not call_starts?, do: Enum.map(installed, & &1.app), else: []
-      have = for {d, _vsn, _where} <- ready.skipped, mix.start? and d.start?, do: d.app
-      start_all((ours -- not_started) ++ have)
+      if mix.start?,
+        do: start_all(to_start(ready, installed, not_started, call_starts?)),
+        else: :ok
     end
+  end
+
+  # What is left to start: the installs, when install/2 only loaded them,
+  # and the deps the device had.
+  defp to_start(ready, installed, not_started, call_starts?) do
+    ours = if call_starts?, do: [], else: Enum.map(installed, & &1.app) -- not_started
+    ours ++ for({d, _vsn, _where} <- ready.skipped, d.start?, do: d.app)
   end
 
   defp install_absent([], _opts), do: {:ok, []}
