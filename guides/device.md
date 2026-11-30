@@ -159,7 +159,8 @@ raises `Precompiled.InstallError`, whose message says why in words:
   VM outlives a notebook.
 - **Starting** follows `Mix.install/2`: every dep is started, the ones the
   device had included, except a `runtime: false` dep, which is only
-  loaded; `start_applications: false` starts nothing.
+  loaded; `start_applications: false` starts nothing. The firmware's
+  `start` default is not read here.
 - **`config:`** is put into the application env (`persistent: true`)
   before anything is planned, as `Mix.install/2` puts it before it
   compiles. The builds are then compared with those values: a build whose

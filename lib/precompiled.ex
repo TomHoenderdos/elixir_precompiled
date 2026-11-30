@@ -298,9 +298,10 @@ defmodule Precompiled do
 
   Any other option is `install/2`'s (`:source` as a `file://` bundle,
   `:dir`, `:quiet`, ...), except `:dry_run`, `:report` and `:start`, which
-  raise. The firmware's `:device` config applies as for `install/2`. A
-  call refused before it installs records that no install ran, as
-  `install/2` does, for `report/1`.
+  raise. The firmware's `:device` config applies as for `install/2`, but
+  for its `start` default: `start_applications:` decides, as in
+  `Mix.install/2`. A call refused before it installs records that no
+  install ran, as `install/2` does, for `report/1`.
   """
   @spec mix_install([term()], keyword()) :: :ok
   def mix_install(deps, opts \\ []) do
