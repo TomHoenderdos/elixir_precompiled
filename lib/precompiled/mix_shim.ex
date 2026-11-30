@@ -30,17 +30,24 @@ defmodule Precompiled.MixShim do
       `Mix.install/2` ran.
 
   Nothing else of Mix is there: a call to another `Mix` function raises
-  `UndefinedFunctionError`.
+  `UndefinedFunctionError`. `Code.ensure_loaded?(Mix)` is then true in the
+  whole VM, so another library that checks for Mix may change what it
+  does, or call a `Mix` function the shim does not have. This library's
+  own host functions tell the shim from Elixir's Mix.
 
   Nothing calls `define/0` on its own, and it never replaces a `Mix`:
 
     * `:ok` when it defined `Mix`, or this function had already defined
       it;
-    * `{:error, :mix_present}` when Elixir's Mix is loaded or on the code
-      path, as on a host and in tests: nothing is defined, so the call
+    * `{:error, :mix_present}` when a `Mix` is loaded from, or found on
+      the code path as, a beam file: Elixir's Mix on a host and in tests,
+      or one compiled into the firmware. Nothing is defined, so the call
       needs no `Mix.env()` or target check around it;
-    * `{:error, :mix_defined}` when another `Mix` module, not defined by
-      this function, is loaded: it is left as it is.
+    * `{:error, :mix_defined}` when another `Mix` module defined at run
+      time, with no beam file, is loaded: it is left as it is.
+
+  It raises when `Mix` does not compile, as when another process defines
+  a `Mix` at the same moment.
   """
 
   # Marks the Mix that define/0 defined, apart from Elixir's and from
@@ -55,6 +62,13 @@ defmodule Precompiled.MixShim do
     # Two calls at once define it once: the second sees the first's.
     :global.trans({{__MODULE__, :define}, self()}, &locked_define/0, [node()])
   end
+
+  @doc false
+  # Elixir's Mix is loaded or loads: what the library's host code checks
+  # before it calls Mix. A Mix defined at run time, as define/0's, comes
+  # from no file and is not Elixir's.
+  @spec real_mix?() :: boolean()
+  def real_mix?(), do: Code.ensure_loaded?(Mix) and :code.which(Mix) != []
 
   # :code.which/1 names the file a loaded module came from, else the
   # first one on the code path, without loading it: in embedded mode,
@@ -73,6 +87,8 @@ defmodule Precompiled.MixShim do
     :ok
   end
 
+  # Compiled at run time, so the Mix-free check never sees it: it calls
+  # Precompiled only, never Mix.
   defp body() do
     marker = @marker
 

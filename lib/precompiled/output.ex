@@ -29,7 +29,7 @@ defmodule Precompiled.Output do
   def put(:error, msg, false), do: IO.puts(:stderr, IO.ANSI.format(msg))
 
   defp mix_running?() do
-    Code.ensure_loaded?(Mix) and
+    Precompiled.MixShim.real_mix?() and
       Enum.any?(Application.started_applications(), &match?({:mix, _, _}, &1))
   end
 end

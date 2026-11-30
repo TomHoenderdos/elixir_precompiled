@@ -18,6 +18,7 @@ defmodule Precompiled.MixShimTest do
     assert is_list(which) and which != []
 
     assert MixShim.define() == {:error, :mix_present}
+    assert MixShim.real_mix?()
     assert :code.which(Mix) == which
     refute :erlang.check_old_code(Mix)
     assert function_exported?(Mix, :env, 0)
@@ -113,6 +114,45 @@ defmodule Precompiled.MixShimTest do
       assert rpc(peer, Mix, :install, [[]]) == :theirs
       refute rpc(peer, :erlang, :function_exported, [Mix, :install_project_dir, 0])
       refute rpc(peer, :erlang, :check_old_code, [Mix])
+    end
+
+    # The library's own host code calls Mix only where Elixir's Mix is,
+    # and the shim is not it.
+    test "with the shim, Precompiled.Host.install/2 raises that it needs Mix", %{peer: peer} do
+      assert rpc(peer, MixShim, :define, []) == :ok
+
+      error =
+        assert_raise RuntimeError, fn -> rpc(peer, Precompiled.Host, :install, [[:recon]]) end
+
+      assert error.message =~ "needs Mix on this device"
+
+      # The install step behind it checks the same.
+      error =
+        assert_raise RuntimeError, fn -> rpc(peer, Precompiled.Install, :run, [[], [], nil]) end
+
+      assert error.message =~ "needs Mix on this device"
+    end
+
+    test "with the shim, Precompiled.Host.report/1 after a Mix.install raises nothing", %{
+      peer: peer,
+      tmp_dir: dir
+    } do
+      :ok = rpc(peer, Application, :put_env, [:precompiled, :test_seams, true])
+      assert rpc(peer, MixShim, :define, []) == :ok
+      opts = [dir: Path.join(dir, "store"), env: env(system: nil), quiet: true]
+      assert rpc(peer, Mix, :install, [[], opts]) == :ok
+
+      assert rpc(peer, Precompiled.Host, :report, [[]]) == :no_install
+    end
+
+    test "with no Mix at all, Host.install/2 raises that it needs Mix and report/1 does not", %{
+      peer: peer
+    } do
+      error =
+        assert_raise RuntimeError, fn -> rpc(peer, Precompiled.Host, :install, [[:recon]]) end
+
+      assert error.message =~ "needs Mix on this device"
+      assert rpc(peer, Precompiled.Host, :report, [[]]) == :no_install
     end
 
     # Embedded mode loads nothing on demand: Code.ensure_loaded?(Mix) is

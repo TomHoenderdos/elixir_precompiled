@@ -25,7 +25,7 @@ defmodule Precompiled.Install do
   @spec run([term()], keyword(), map() | nil, keyword()) :: :ok
   def run(deps, mix_opts, config, test_opts \\ []) do
     installer = Keyword.get(test_opts, :installer, &Mix.install/2)
-    ensure_mix!(Code.ensure_loaded?(Mix))
+    ensure_mix!(Precompiled.MixShim.real_mix?())
     Mix.start()
 
     cond do
@@ -123,7 +123,8 @@ defmodule Precompiled.Install do
   def ensure_mix!(false) do
     raise RuntimeError,
           "Precompiled.Host.install/2 needs Mix on this device: " <>
-            "add :mix to extra_applications in mix.exs and rebuild the firmware"
+            "add :mix to extra_applications in mix.exs and rebuild the firmware, " <>
+            "or install with Precompiled.mix_install/2, which needs no Mix"
   end
 
   # The compile-time config Mix.install/2 compiles its deps with, applied

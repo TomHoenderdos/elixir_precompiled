@@ -16,7 +16,7 @@ defmodule Precompiled.Host do
   `_build/<target>_<env>/lib/.precompiled/report.json`.
   """
 
-  alias Precompiled.{Check, Config, Env, Fetch, Install, Output, Report}
+  alias Precompiled.{Check, Config, Env, Fetch, Install, MixShim, Output, Report}
 
   @typedoc """
   What a run did: counts of hits, misses and failures, the bytes
@@ -205,7 +205,7 @@ defmodule Precompiled.Host do
   """
   @spec install([term()], keyword()) :: :ok
   def install(deps, opts \\ []) when is_list(deps) and is_list(opts) do
-    Install.ensure_mix!(Code.ensure_loaded?(Mix))
+    Install.ensure_mix!(MixShim.real_mix?())
     Mix.start()
     Config.config_only!(opts)
     {ours, mix_opts} = Keyword.split(opts, [:except, :home])
@@ -233,19 +233,31 @@ defmodule Precompiled.Host do
   summary and cancels, and `Precompiled.Host.report(yes: true)` sends. A new report prints its id, the one thing needed to retract
   it; a report already received prints no id. Never raises for a reporting
   problem; returns what happened.
+
+  Without Elixir's Mix, as on a device, also one with the `Mix` of
+  `Precompiled.MixShim`, it returns `:no_install` and names
+  `Precompiled.report/1`, which reports a device's last install.
   """
   @spec report(keyword()) :: report_outcome()
   def report(opts \\ []) when is_list(opts) do
-    Install.ensure_mix!(Code.ensure_loaded?(Mix))
+    cond do
+      not MixShim.real_mix?() ->
+        Output.info(
+          "precompiled: no Mix in this runtime; on a device, Precompiled.report/1 " <>
+            "reports the last install"
+        )
 
-    if Mix.installed?() do
-      report_installed(Config.load(), opts)
-    else
-      Output.info(
-        "precompiled: no Mix.install/2 in this runtime; run Precompiled.Host.install/2 first"
-      )
+        :no_install
 
-      :no_install
+      Mix.installed?() ->
+        report_installed(Config.load(), opts)
+
+      true ->
+        Output.info(
+          "precompiled: no Mix.install/2 in this runtime; run Precompiled.Host.install/2 first"
+        )
+
+        :no_install
     end
   end
 
