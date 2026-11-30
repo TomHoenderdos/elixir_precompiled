@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.10.5 - 2026-11-30
 
 * `Precompiled.mix_install/2`: `Mix.install/2` for a running device with no Mix, such as Nerves
   Livebook's (`def install(deps, opts \\ []), do: Precompiled.mix_install(deps, opts)` in its
