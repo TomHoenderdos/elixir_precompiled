@@ -11,15 +11,18 @@
   equal this VM's, byte for byte (new `system_info` compile-input items; new reason codes
   `system_info_differs`, "built where {0} is {1}, this VM has {2}", and `nif_version_differs`,
   "built for NIF {0}, this VM has {1}"), every `TARGET_*`, force-build, legacy-CPU and mirror
-  variable it read is as unset here as there and its force-build and variant config is this
-  project's, its `selection` names the one archive every origin names, and this project's own
-  `deps/<package>` checksum file pins that archive's sha256, besides every rule a host-native
-  build already had (lock closure, package checksum, Elixir, OTP major, libraries). Your own
-  compile then selects the same archive and extracts the same bytes. An exact build without its
-  whole record is a malformed entry.
+  variable it read is as unset here as there (the downloader's own `TARGET_*` items must be in
+  the record: all four for rustler_precompiled, `TARGET_ARCH`, `TARGET_OS` and `TARGET_ABI` for
+  elixir_make) and its force-build and variant config is this project's, its `selection` names
+  the one archive every origin names, and this project's own `deps/<package>` checksum file pins
+  that archive's sha256, besides every rule a host-native build already had (lock closure,
+  package checksum, the Elixir rule of every host build: the same major.minor with a running
+  patch no older than the build's, OTP major, libraries). Your own compile then selects the same
+  archive and extracts the same bytes. An exact build without its whole record is a malformed
+  entry.
 * `host_native` is now `nil` (unset, the default: exact-origin builds only), `true` (also the
   host-native builds without that record, ABI-compatible rather than identical, as before) or
-  `false` (none). A project that set `host_native: true` keeps everything it had; one that wants
+  `false` (none). Any other value is `false`, with a warning: a typo takes nothing. A project that set `host_native: true` keeps everything it had; one that wants
   no host-native build sets `host_native: false`. A host that is not Linux glibc x86_64 or
   aarch64 reads no host-native build unless it opted in, so its miss lines are unchanged.
 * The raw-architecture rule replaces the client's own triple normalisation for exact builds: a
@@ -27,6 +30,8 @@
   (`x86_64-amazon-linux-gnu` against `x86_64-pc-linux-gnu`) now misses instead of installing a
   library its own compile would not have downloaded.
 * A `system_info` item on a device is a miss; a device never reads host-native builds.
+* `ldconfig -p` runs only when a host-native build's libraries are checked, not on every run of
+  a Linux host project.
 
 ## v0.10.6 - 2026-11-30
 

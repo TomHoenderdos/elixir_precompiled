@@ -203,14 +203,19 @@ defmodule Precompiled.HostNativeCheckTest do
             "variant" => nil,
             "url" => "https://github.com/x/x/releases/download/v1.0.0/" <> @archive
           },
-          "compile_inputs" => [
-            %{
-              "kind" => "system_info",
-              "key" => "system_architecture",
-              "value" => c.host.system_architecture
-            },
-            %{"kind" => "system_info", "key" => "nif_version", "value" => c.host.nif_version}
-          ]
+          "compile_inputs" =>
+            for(
+              name <- ~w(TARGET_ABI TARGET_ARCH TARGET_OS TARGET_VENDOR),
+              do: %{"kind" => "env", "name" => name, "value" => "g3cFZXJyb3I", "set_by" => "host"}
+            ) ++
+              [
+                %{
+                  "kind" => "system_info",
+                  "key" => "system_architecture",
+                  "value" => c.host.system_architecture
+                },
+                %{"kind" => "system_info", "key" => "nif_version", "value" => c.host.nif_version}
+              ]
         },
         over
       )

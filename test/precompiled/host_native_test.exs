@@ -118,7 +118,31 @@ defmodule Precompiled.HostNativeTest do
     assert host.nif_version == List.to_string(:erlang.system_info(:nif_version))
     otp = List.to_string(:erlang.system_info(:otp_release))
     assert host.otp_full in [nil, otp] or String.starts_with?(host.otp_full, otp <> ".")
-    if host.triple == nil, do: assert(host.lib_roots == [])
+    # Fable minor: no `ldconfig -p` until a host-native build's needs are
+    # checked (`roots/2`).
+    assert host.lib_roots == :lazy
+    assert host.wordsize == Integer.to_string(:erlang.system_info(:wordsize))
+  end
+
+  test "roots/2 resolves the library dirs once, on first use" do
+    test = self()
+
+    ldconfig = fn ->
+      send(test, :ldconfig)
+      "\tlibz.so.1 (libc6,AArch64) => /usr/lib/aarch64-linux-gnu/libz.so.1\n"
+    end
+
+    host = %{triple: "aarch64-linux-gnu", lib_roots: :lazy}
+    opts = [ldconfig: ldconfig, dir?: fn _ -> true end, cache: make_ref()]
+    roots = HostNative.roots(host, opts)
+    assert hd(roots) == "/usr/lib/aarch64-linux-gnu"
+    assert HostNative.roots(host, opts) == roots
+    assert_received :ldconfig
+    refute_received :ldconfig
+
+    # Given dirs are used as they are; no triple has none.
+    assert HostNative.roots(%{triple: "aarch64-linux-gnu", lib_roots: ["/x"]}, opts) == ["/x"]
+    assert HostNative.roots(%{triple: nil, lib_roots: :lazy}, opts) == []
   end
 
   describe "checksum_file/1, as data" do

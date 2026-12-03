@@ -427,12 +427,15 @@ the archive by. Such a build installs only when, beyond the rules below:
   a vendor spelling the downloader would map differently
   (`x86_64-redhat-linux-gnu` against `x86_64-pc-linux-gnu`) misses;
 - every `TARGET_*`, force-build, legacy-CPU or mirror variable it read is
-  as unset in your environment as on the builder (`env_differs`), and its
+  as unset in your environment as on the builder (`env_differs`; the
+  downloader's own `TARGET_*` reads must be in the record), and its
   force-build and variant config keys are yours (`compile_env_differs`);
 - its `selection` names the one archive every native file came from, and
   your own checksum file pins it.
 
 Your own compile then picks the same archive and extracts the same bytes.
+The beams follow the Elixir rule every host build has: the same
+major.minor, your patch no older than the build's.
 `config :precompiled, host_native: false` turns host-native builds off.
 
 With `config :precompiled, host_native: true` a build without that record

@@ -140,12 +140,13 @@ defmodule Precompiled.Config do
   defp host_native(nil), do: nil
   defp host_native(b) when is_boolean(b), do: b
 
+  # Fail closed: a value that is no boolean takes no host-native build.
   defp host_native(other) do
     Precompiled.Output.warning(
-      "precompiled: ignoring host_native, not a boolean: #{inspect(other)}"
+      "precompiled: host_native is not a boolean (#{inspect(other)}), so no host-native build"
     )
 
-    nil
+    false
   end
 
   # nil keeps the client's own waits (Precompiled.HTTP).

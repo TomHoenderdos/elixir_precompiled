@@ -143,7 +143,7 @@ defmodule Precompiled.ConfigTest do
   end
 
   # 0.11.0: unset (nil) reads exact-origin builds only; true all, false none.
-  test "host_native is nil by default, true or false when set; anything else is ignored" do
+  test "host_native is nil by default, true or false when set; anything else is false" do
     configure(source: "https://x")
     assert Config.load().host_native == nil
 
@@ -156,7 +156,8 @@ defmodule Precompiled.ConfigTest do
     for bad <- ["true", 1, :yes, [true]] do
       configure(source: "https://x", host_native: bad)
       {config, out} = with_shell(&Config.load/0)
-      assert config.host_native == nil
+      # F10: fail closed: a value that is no boolean takes no host-native build.
+      assert config.host_native == false
       assert out =~ "host_native"
     end
   end

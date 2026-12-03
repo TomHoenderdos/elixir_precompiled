@@ -31,7 +31,15 @@ defmodule Precompiled.HostNativeExactTest do
     File.cp!(@libz, Path.join(lib, "libz.so.1"))
     deps = Path.join(dir, "deps")
     File.mkdir_p!(Path.join(deps, "x"))
-    File.write!(Path.join([deps, "x", "checksum.exs"]), ~s|%{"#{@archive}" => "sha256:#{@hex}"}|)
+    # Also another archive of the release, so a build naming it would pass
+    # the checksum check (F8).
+    other = String.replace(@archive, "1.0.0", "1.0.1")
+
+    File.write!(
+      Path.join([deps, "x", "checksum.exs"]),
+      ~s|%{"#{@archive}" => "sha256:#{@hex}", "#{other}" => "sha256:#{@hex}"}|
+    )
+
     %{lib: lib, deps: deps}
   end
 
@@ -254,6 +262,37 @@ defmodule Precompiled.HostNativeExactTest do
           %{"compile_inputs" => no.("nif_version")},
           %{"system_architecture" => "aarch64-pc-linux-gnu"},
           %{"nif_version" => "2.16"},
+          # F8: a second origin from another archive the checksum file also
+          # pins, a selection without its URL, no origins at all.
+          %{
+            "origins" =>
+              hn()["build"]["origins"] ++
+                [
+                  %{
+                    hd(hn()["build"]["origins"])
+                    | "path" => "priv/native/b.so",
+                      "archive" => other
+                  }
+                ]
+          },
+          %{"selection" => Map.delete(@selection, "url")},
+          %{"origins" => []},
+          # F9: a TARGET_* read missing, or recorded set.
+          %{"compile_inputs" => Enum.reject(@inputs, &(&1["name"] == "TARGET_VENDOR"))},
+          %{
+            "compile_inputs" =>
+              Enum.map(
+                @inputs,
+                &if(&1["name"] == "TARGET_ARCH",
+                  do: %{
+                    &1
+                    | "value" =>
+                        Base.url_encode64(:erlang.term_to_binary({:ok, "x86_64"}), padding: false)
+                  },
+                  else: &1
+                )
+              )
+          },
           %{"system_architecture" => nil}
         ] do
       assert {code, _} = code(c, [hn(over)])
