@@ -300,6 +300,44 @@ defmodule Precompiled.HostNativeExactTest do
     end
   end
 
+  # Review N4: an elixir_make exact build (lazy_html, exqlite): its
+  # precompiler reads TARGET_ARCH, TARGET_OS and TARGET_ABI, never
+  # TARGET_VENDOR, so those three are its record; without one it is malformed.
+  test "an elixir_make exact build hits with its three TARGET_* items", c do
+    em = "x-nif-2.16-aarch64-linux-gnu-1.0.0.tar.gz"
+
+    File.write!(
+      Path.join([c.deps, "x", "checksum.exs"]),
+      ~s|%{"#{em}" => "sha256:#{@hex}"}|
+    )
+
+    inputs = Enum.reject(@inputs, &(&1["name"] == "TARGET_VENDOR"))
+
+    build =
+      hn(%{
+        "selection" => %{
+          @selection
+          | "downloader" => "elixir_make",
+            "archive" => em,
+            "target" => "aarch64-linux-gnu",
+            "url" => "https://github.com/x/x/releases/download/v1.0.0/" <> em
+        },
+        "origins" => [%{hd(hn()["build"]["origins"]) | "archive" => em}],
+        "compile_inputs" => inputs
+      })
+
+    assert {:ok, _, "host_native"} = select(c, [build])
+
+    without =
+      put_in(
+        build,
+        ["build", "compile_inputs"],
+        Enum.reject(inputs, &(&1["name"] == "TARGET_ABI"))
+      )
+
+    assert {:malformed_entry, _} = code(c, [without])
+  end
+
   test "only exact: true is exact", c do
     assert {:miss, %Reason{code: :not_built_version}} = select(c, [hn(%{"exact" => "true"})])
   end
