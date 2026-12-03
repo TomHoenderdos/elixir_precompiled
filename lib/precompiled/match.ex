@@ -211,18 +211,26 @@ defmodule Precompiled.Match do
   defp world(_v, _env_closure), do: []
 
   # builds_host_native (#85) holds builds made for a Linux glibc triple:
-  # beams and priv libraries that load on another machine of that triple,
-  # not the bytes Mix would compile here. Read only with the host_native
-  # opt-in (ctx.host_native, set by Check), on a host that is no Nerves
-  # target, after the regular builds missed; never on a device.
-  defp host_native_builds(manifest, %{host_native: %{} = _host, system: {"host", ""}} = ctx) do
+  # beams and priv libraries that load on another machine of that triple.
+  # Read on a host project that is no Nerves target (ctx.host_native, set by
+  # Check unless the project set host_native: false), after the regular
+  # builds missed; never on a device. 0.11.0: without the opt-in
+  # (host_native: true) only exact-origin builds (exact: true), whose files
+  # are the bytes the project's own compile would extract; with it, all.
+  defp host_native_builds(manifest, %{host_native: %{} = host, system: {"host", ""}} = ctx) do
     case get_in(manifest, ["versions", ctx.version, "builds_host_native"]) do
-      list when is_list(list) -> list
-      _ -> []
+      list when is_list(list) ->
+        if Map.get(host, :opt_in) == true, do: list, else: Enum.filter(list, &exact_entry?/1)
+
+      _ ->
+        []
     end
   end
 
   defp host_native_builds(_manifest, _ctx), do: []
+
+  defp exact_entry?(%{"build" => b}), do: HostNative.exact?(b)
+  defp exact_entry?(_entry), do: false
 
   # A passing host-native build, the best ranked (newest run among equals).
   # When none passes, the regular miss stands unless it only said that no
@@ -699,10 +707,25 @@ defmodule Precompiled.Match do
   # newer than this one, the NIF version no newer than this VM's, every
   # needed library and symbol version here, and every downloaded library's
   # archive pinned by the package's checksum file.
+  #
+  # 0.11.0, an exact-origin build: its record first (HostNative.exact_reason/1),
+  # its NIF version equal to this VM's, and its system_info items (the raw
+  # system_architecture and NIF version the downloader read) equal to this
+  # host's, byte for byte, with every other rule as above.
   defp host_native_rules(build, ctx, host) do
     b = build["build"] || %{}
+    ctx = Map.put(ctx, :system_info, HostNative.system_info(host))
+
+    nif =
+      if HostNative.exact?(b),
+        do: [
+          fn -> HostNative.exact_reason(b) end,
+          fn -> HostNative.nif_exact_reason(b["nif_version"], host.nif_version) end
+        ],
+        else: []
 
     [fn -> HostNative.triple_reason(build["target"], b, host) end] ++
+      nif ++
       build_rules(build, b, ctx) ++
       [
         fn -> present_reason(b, "compile_inputs") end,
@@ -763,7 +786,14 @@ defmodule Precompiled.Match do
               compile_order: Map.get(ctx, :compile_order),
               user_config: Map.get(ctx, :user_config, &Precompiled.CompileInputs.user_config/2)
             },
-            Map.take(ctx, [:rebar3_arch, :endian, :os_type, :mix_target, :user_config_all])
+            Map.take(ctx, [
+              :rebar3_arch,
+              :endian,
+              :os_type,
+              :mix_target,
+              :user_config_all,
+              :system_info
+            ])
             |> Map.put(
               :probe,
               &Precompiled.ProbeInputs.check(&1, b["deps"], ctx.name, Map.get(ctx, :probe))

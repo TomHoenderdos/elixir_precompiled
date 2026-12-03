@@ -22,11 +22,11 @@ defmodule Precompiled.ReasonTest do
              foreign_priv_rule_unknown foreign_priv_device relocated_paths relocated_otp
              relocation_refused relocated_path_spelling relocated_path_ascii
              relocated_path_envelope config_all_differs closure_source probe_definer
-             probe_otp_app probe_unknown)a
+             probe_otp_app probe_unknown system_info_differs nif_version_differs)a
 
   test "the codes are exactly the table shared with the portal" do
     assert Reason.codes() == @shared
-    assert length(Reason.codes()) == 68
+    assert length(Reason.codes()) == 70
   end
 
   test "the probe codes render the probed name and what supplies it" do
@@ -68,6 +68,10 @@ defmodule Precompiled.ReasonTest do
           {:triple_differs, ["x86_64-linux-gnu", "aarch64-apple-darwin24.6.0"],
            "built for x86_64-linux-gnu, this machine is aarch64-apple-darwin24.6.0"},
           {:nif_version_newer, ["2.17", "2.16"], "built for NIF 2.17, this VM has 2.16"},
+          {:nif_version_differs, ["2.17", "2.18"], "built for NIF 2.17, this VM has 2.18"},
+          {:system_info_differs,
+           ["system_architecture", "x86_64-pc-linux-gnu", "x86_64-amazon-linux-gnu"],
+           "built where system_architecture is x86_64-pc-linux-gnu, this VM has x86_64-amazon-linux-gnu"},
           {:origin_unverified, ["libx-v1.0.0-nif-2.16-x86_64-linux-gnu.so.tar.gz"],
            "libx-v1.0.0-nif-2.16-x86_64-linux-gnu.so.tar.gz not in the package's checksum file"}
         ] do
@@ -253,8 +257,8 @@ defmodule Precompiled.ReasonTest do
     end
   end
 
-  test "the release is 0.10.6" do
-    assert Mix.Project.config()[:version] == "0.10.6"
+  test "the release is 0.11.0" do
+    assert Mix.Project.config()[:version] == "0.11.0"
     assert File.read!("CHANGELOG.md") =~ "## v0.6.0"
   end
 end

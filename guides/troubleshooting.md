@@ -334,14 +334,16 @@ exact release too: `{:error, {:libs, app, reason}}`.
 
 ### Host-native builds
 
-With `host_native: true` (see
-[What matches](matching.md#host-native-builds-opt-in)), a dependency no
-other build serves can miss on a host-native build:
+On a Linux glibc host (see
+[What matches](matching.md#host-native-builds)), a dependency no other
+build serves can miss on a host-native build:
 
 | Line | Meaning | What to do |
 | --- | --- | --- |
 | `MISS  built for x86_64-linux-gnu, this machine is aarch64-apple-darwin24.6.0` (`triple_differs`) | The build was made for another machine type or libc. macOS, musl and 32-bit hosts get no host-native builds. | Nothing to fix; it compiles from source. |
 | `MISS  built for NIF 2.17, this VM has 2.16` (`nif_version_newer`) | The build was made on an OTP whose NIF version your VM cannot load. | Move to a newer OTP of the same major, or let it compile. |
+| `MISS  built for NIF 2.17, this VM has 2.18` (`nif_version_differs`) | An exact-origin build: its downloader picked the archive by the builder's NIF version, which is not your VM's. | Nothing to fix; it compiles from source. |
+| `MISS  built where system_architecture is x86_64-pc-linux-gnu, this VM has x86_64-redhat-linux-gnu` (`system_info_differs`) | An exact-origin build: your VM's raw system architecture is not the builder's, so your own compile may pick another archive. | Nothing to fix; it compiles from source. |
 | `MISS  libx-1.0.0.tar.gz not in the package's checksum file` (`origin_unverified`) | The `.so` came from an archive the package's own checksum file under `deps/` does not pin with that sha256, or that file is missing or not a plain map. | Run `mix deps.get`; otherwise let it compile. |
 | `MISS  native library compiled by the build, not a checksum-pinned download` (`origin_unverified`) | The build's `.so` was compiled on the builder rather than downloaded from the package's upstream release; its compiler flags may have assumed the builder's CPU. | Nothing to fix; it compiles from source. |
 

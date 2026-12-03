@@ -4,12 +4,23 @@
 #
 defmodule Precompiled.HostNative do
   @moduledoc false
-  # Host-native builds (`config :precompiled, host_native: true`): a
-  # package's beams and priv libraries built on a Linux glibc machine of one
-  # triple, served to another machine of that triple. This module reads the
-  # running machine (its triple, full OTP version, NIF version and library
+  # Host-native builds: a package's beams and priv libraries built on a
+  # Linux glibc machine of one triple, served to another machine of that
+  # triple. This module reads the running machine (its triple, raw system
+  # architecture, full OTP version, NIF version, word size and library
   # dirs) and holds the rules only those builds have; Match applies them
   # with the rules every host build passes.
+  #
+  # 0.11.0: an exact-origin build (`exact: true`) is read on every Linux
+  # glibc host project unless it set `host_native: false`: it records what
+  # its NIF downloader picked the archive by (the raw system_architecture
+  # and NIF version as system_info items, which CompileInputs compares with
+  # this VM's byte for byte; the TARGET_* and force-build variables and
+  # config as env and compile_env items) and the one archive it selected,
+  # which every origin names and this project's own checksum file pins. The
+  # user's own compile then picks the same archive and extracts the same
+  # bytes. Any other build is read only with the `host_native: true` opt-in
+  # and is ABI-compatible, not byte-identical.
   #
   # The `.so` of a package that downloads its own NIF (rustler_precompiled,
   # evision) is the upstream release file, pinned by the package's own
@@ -26,6 +37,7 @@ defmodule Precompiled.HostNative do
           system_architecture: String.t(),
           otp_full: String.t() | nil,
           nif_version: String.t(),
+          wordsize: String.t(),
           lib_roots: [Path.t()]
         }
 
@@ -51,8 +63,76 @@ defmodule Precompiled.HostNative do
       system_architecture: arch,
       otp_full: otp_full(),
       nif_version: List.to_string(:erlang.system_info(:nif_version)),
+      wordsize: Integer.to_string(:erlang.system_info(:wordsize)),
       lib_roots: if(triple, do: lib_roots(triple), else: [])
     }
+  end
+
+  @doc false
+  # Whether a build is an exact-origin one: `exact` is `true`, nothing else.
+  @spec exact?(term()) :: boolean()
+  def exact?(%{"exact" => true}), do: true
+  def exact?(_b), do: false
+
+  @doc false
+  # The record an exact-origin build is taken by: a selection naming one
+  # archive, its sum and URL, which every origin names, and exactly one
+  # system_info item each for system_architecture and nif_version whose
+  # values are the build's own fields. Anything else is a malformed entry:
+  # the portal serves no exact build without it.
+  @spec exact_reason(map()) :: :ok | {:miss, Reason.t()}
+  def exact_reason(b) do
+    with %{"archive" => archive, "archive_sha256" => sum, "url" => url}
+         when is_binary(archive) and is_binary(sum) and is_binary(url) <- b["selection"],
+         [_ | _] = origins <- b["origins"],
+         true <- Enum.all?(origins, &named?(&1, archive, sum)),
+         {:ok, arch} <- system_info_item(b["compile_inputs"], "system_architecture"),
+         {:ok, nif} <- system_info_item(b["compile_inputs"], "nif_version"),
+         true <- arch == b["system_architecture"] and nif == b["nif_version"] do
+      :ok
+    else
+      _ -> malformed()
+    end
+  end
+
+  defp named?(%{"archive" => archive, "archive_sha256" => sum}, archive, sum), do: true
+  defp named?(_origin, _archive, _sum), do: false
+
+  defp system_info_item(items, key) when is_list(items) do
+    case for(%{"kind" => "system_info", "key" => ^key, "value" => v} <- items, do: v) do
+      [value] when is_binary(value) -> {:ok, value}
+      _ -> :error
+    end
+  end
+
+  defp system_info_item(_items, _key), do: :error
+
+  @doc false
+  # An exact-origin build's NIF version must be this VM's own: the
+  # downloader picked its archive by it.
+  @spec nif_exact_reason(term(), term()) :: :ok | {:miss, Reason.t()}
+  def nif_exact_reason(built, running) when is_binary(built) and is_binary(running) do
+    if built == running,
+      do: :ok,
+      else: {:miss, Reason.new(:nif_version_differs, [built, running])}
+  end
+
+  def nif_exact_reason(_built, _running), do: malformed()
+
+  @doc false
+  # This host's values for a build's system_info items (CompileInputs).
+  @spec system_info(map()) :: (String.t() -> String.t())
+  def system_info(host) do
+    fn
+      "system_architecture" ->
+        host.system_architecture
+
+      "nif_version" ->
+        host.nif_version
+
+      "wordsize" ->
+        Map.get_lazy(host, :wordsize, fn -> Precompiled.CompileInputs.system_info("wordsize") end)
+    end
   end
 
   @doc false

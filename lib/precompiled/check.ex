@@ -194,13 +194,26 @@ defmodule Precompiled.Check do
     )
   end
 
-  # The machine host-native builds are matched against, read once per run
-  # and only with the opt-in on a host project: no Nerves system, MIX_TARGET
-  # host. Otherwise none, and no host-native build is ever read.
+  # The machine host-native builds are matched against, read once per run on
+  # a host project (no Nerves system, MIX_TARGET host): with the opt-in
+  # (`host_native: true`) always, its `opt_in` set, so every build is read;
+  # by default (0.11.0) only on a machine of a host-native triple (Linux
+  # glibc x86_64 or aarch64), where exact-origin builds are read. With
+  # `host_native: false`, or anywhere else, none, and no host-native build is
+  # ever read.
   defp with_native_host(config, env, opts) do
-    if Map.get(config, :host_native) == true and host_project?(env),
-      do: Map.put(config, :native_host, Keyword.get_lazy(opts, :native_host, &HostNative.host/0)),
-      else: Map.delete(config, :native_host)
+    mode = Map.get(config, :host_native)
+
+    host =
+      if mode != false and host_project?(env),
+        do: Keyword.get_lazy(opts, :native_host, &HostNative.host/0)
+
+    cond do
+      host == nil -> Map.delete(config, :native_host)
+      mode == true -> Map.put(config, :native_host, Map.put(host, :opt_in, true))
+      is_binary(host.triple) -> Map.put(config, :native_host, Map.put(host, :opt_in, false))
+      true -> Map.delete(config, :native_host)
+    end
   end
 
   defp host_project?(env),

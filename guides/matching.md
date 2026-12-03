@@ -409,22 +409,43 @@ why (for example `built for nerves_system_rpi4 2.1.0 (toolchain 15.3),
 project has 2.3.0 (toolchain 15.4)`), and the dependency compiles from
 source.
 
-## Host-native builds (opt-in)
+## Host-native builds
 
-With `config :precompiled, host_native: true`, a project on a Linux
-glibc host, x86_64 or aarch64, that is no Nerves target also considers a
-version's host-native builds, after every other build missed: a NIF
-package's beams and `.so` files built together for one triple
-(`x86_64-linux-gnu`, `aarch64-linux-gnu`, read from
-`:erlang.system_info(:system_architecture)`). Such a build is
-ABI-compatible with your machine, not the bytes your own compile would
-produce, which is why it is opt-in. It installs only when every rule
-above but the target holds, and also:
+A project on a Linux glibc host, x86_64 or aarch64, that is no Nerves
+target also considers a version's host-native builds, after every other
+build missed: a NIF package's beams and `.so` files built together for one
+triple (`x86_64-linux-gnu`, `aarch64-linux-gnu`, read from
+`:erlang.system_info(:system_architecture)`).
+
+By default (0.11.0) only exact-origin builds (`exact: true`): the package
+downloads its `.so` at compile time (rustler_precompiled, elixir_make's
+cc_precompiler), and the build recorded everything its downloader picked
+the archive by. Such a build installs only when, beyond the rules below:
+
+- the raw `system_architecture` and NIF version its downloader read equal
+  your VM's, byte for byte (`system_info_differs`, `nif_version_differs`):
+  a vendor spelling the downloader would map differently
+  (`x86_64-redhat-linux-gnu` against `x86_64-pc-linux-gnu`) misses;
+- every `TARGET_*`, force-build, legacy-CPU or mirror variable it read is
+  as unset in your environment as on the builder (`env_differs`), and its
+  force-build and variant config keys are yours (`compile_env_differs`);
+- its `selection` names the one archive every native file came from, and
+  your own checksum file pins it.
+
+Your own compile then picks the same archive and extracts the same bytes.
+`config :precompiled, host_native: false` turns host-native builds off.
+
+With `config :precompiled, host_native: true` a build without that record
+is taken too. Such a build is ABI-compatible with your machine, not the
+bytes your own compile would produce, which is why it needs the opt-in.
+Every host-native build installs only when every rule above but the
+target holds, and also:
 
 - it was made for your machine's triple, with glibc (musl and macOS hosts
   have no triple, and miss);
 - its OTP major is yours and its full OTP version no newer than yours;
-- its NIF version is no newer than your VM's;
+- its NIF version is no newer than your VM's (an exact-origin build's:
+  equal);
 - every library its `.so` files need is found on your machine
   (`ldconfig -p`, then the `/lib64`, multiarch and `/lib` dirs), for your
   machine's architecture, and defines every symbol version they need;

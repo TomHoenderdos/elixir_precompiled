@@ -41,7 +41,7 @@ end
 
 defp deps do
   [
-    {:precompiled, "~> 0.10.0", runtime: false},
+    {:precompiled, "~> 0.11.0", runtime: false},
     ...
   ]
 end
@@ -114,11 +114,17 @@ device can be fixed (see
 
 `PRECOMPILED=0` turns it off.
 
-On a Linux glibc machine (x86_64 or aarch64),
-`config :precompiled, host_native: true` also installs host-native builds
-of NIF packages: beams and `.so` files built for this machine's triple,
-ABI-compatible with it rather than identical to your own compile, so off
-by default (see
+On a Linux glibc machine (x86_64 or aarch64) it also installs exact-origin
+host-native builds of NIF packages that download their `.so` at compile
+time (rustler_precompiled, elixir_make's cc_precompiler): beams and the
+upstream archive's files, built where everything the downloader picks the
+archive by (the raw `system_architecture`, the NIF version, the `TARGET_*`
+and force-build variables and config) equals your machine and project, and
+the archive is the one your own `deps/<package>` checksum file pins, so
+the files are the ones your own compile would extract.
+`config :precompiled, host_native: false` turns them off;
+`host_native: true` also takes host-native builds without that record,
+which are ABI-compatible rather than identical (see
 [Configuration](https://hexdocs.pm/precompiled/configuration.html)).
 
 On your build machine nothing is installed while something outside the

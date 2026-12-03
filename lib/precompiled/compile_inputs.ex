@@ -31,6 +31,11 @@ defmodule Precompiled.CompileInputs do
   # builder's whole config of one app, which the build's compile read with
   # Application.get_all_env/1 (tz): this project's config of that app must
   # be the same map; only the app reaches a reason.
+  # A system_info item (0.11.0) is what the builder's VM returned for a NIF
+  # downloader's :erlang.system_info(key) read (system_architecture,
+  # nif_version, wordsize): this VM's must be the same string, byte for
+  # byte; on a device, which cannot check the VM its firmware was compiled
+  # on, a miss.
   # A probe item (0.10.0) is a probe the build's closure made of a module or
   # an application that nothing on the builder could supply: the order's
   # :probe fun checks it against this project (Precompiled.ProbeInputs);
@@ -45,6 +50,13 @@ defmodule Precompiled.CompileInputs do
   @os_name ~r/\A[a-z][a-z0-9_]{0,63}\z/
 
   @no_order %{compile_order: nil, user_config: &__MODULE__.user_config/2}
+
+  # The keys a system_info item may carry, and the atoms they read.
+  @system_info_keys %{
+    "system_architecture" => :system_architecture,
+    "nif_version" => :nif_version,
+    "wordsize" => :wordsize
+  }
 
   @nerves_roots ["NERVES_TOOLCHAIN", "NERVES_SYSTEM"]
   @max_segments 64
@@ -67,6 +79,7 @@ defmodule Precompiled.CompileInputs do
           optional(:os_type) => {atom(), atom()},
           optional(:mix_target) => String.t(),
           optional(:user_config_all) => (String.t() -> {:ok, map()} | :unknown),
+          optional(:system_info) => (String.t() -> String.t()),
           optional(:probe) => (map() -> :ok | {:miss, Reason.t()})
         }
 
@@ -245,6 +258,21 @@ defmodule Precompiled.CompileInputs do
       # Exact: `1` and `1.0` are `==` but compile to other code.
       if here === {:ok, recorded}, do: :ok, else: config_all_differs(app)
     end
+  end
+
+  # What the builder's VM returned for a downloader's system_info read must
+  # be this VM's own (Precompiled.HostNative feeds the host's values).
+  defp host_item(
+         %{"kind" => "system_info", "key" => key, "value" => built} = item,
+         _getenv,
+         order
+       )
+       when is_map_key(@system_info_keys, key) and is_binary(built) and map_size(item) == 3 do
+    here = Map.get(order, :system_info, &system_info/1).(key)
+
+    if here === built,
+      do: :ok,
+      else: {:miss, Reason.new(:system_info_differs, [key, built, to_string(here)])}
   end
 
   defp host_item(%{"kind" => "probe"} = item, _getenv, order) do
@@ -565,6 +593,13 @@ defmodule Precompiled.CompileInputs do
     end
   end
 
+  # A device cannot know the VM its firmware was compiled on: a miss.
+  defp device_item(%{"kind" => "system_info", "key" => key, "value" => built} = item, _d, _f)
+       when is_map_key(@system_info_keys, key) and is_binary(built) and map_size(item) == 3 do
+    text = "built where #{key} is #{built}; a device cannot check its firmware's build VM"
+    {:miss, Reason.new(:system_info_differs, [key, built, "device"], text)}
+  end
+
   # A device has the firmware's deps, not the project they were compiled
   # in: whether that project could supply what the build probed is not
   # known here.
@@ -620,6 +655,11 @@ defmodule Precompiled.CompileInputs do
        do: miss.(name)
 
   defp build_set(_item, _miss), do: malformed()
+
+  @doc false
+  # This VM's value of a system_info key, as a string.
+  @spec system_info(String.t()) :: String.t()
+  def system_info(key), do: to_string(:erlang.system_info(Map.fetch!(@system_info_keys, key)))
 
   defp whole(%{"kind" => "env_all"}), do: {:miss, Reason.new(:env_all, [])}
   defp whole(%{"kind" => "config_unrecorded"}), do: {:miss, Reason.new(:config_unrecorded, [])}

@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.11.0 - unreleased
+
+* Exact-origin host-native builds are read by default. On a Linux glibc host (x86_64 or aarch64)
+  that is no Nerves target, a version's `builds_host_native` entries with `exact: true` are
+  considered without `config :precompiled, host_native: true`. Such a build is of a package that
+  downloads its `.so` at compile time (rustler_precompiled, elixir_make's cc_precompiler) and
+  records what the downloader picked the archive by: it installs only when the raw
+  `:erlang.system_info(:system_architecture)` and NIF version the downloader read on the builder
+  equal this VM's, byte for byte (new `system_info` compile-input items; new reason codes
+  `system_info_differs`, "built where {0} is {1}, this VM has {2}", and `nif_version_differs`,
+  "built for NIF {0}, this VM has {1}"), every `TARGET_*`, force-build, legacy-CPU and mirror
+  variable it read is as unset here as there and its force-build and variant config is this
+  project's, its `selection` names the one archive every origin names, and this project's own
+  `deps/<package>` checksum file pins that archive's sha256, besides every rule a host-native
+  build already had (lock closure, package checksum, Elixir, OTP major, libraries). Your own
+  compile then selects the same archive and extracts the same bytes. An exact build without its
+  whole record is a malformed entry.
+* `host_native` is now `nil` (unset, the default: exact-origin builds only), `true` (also the
+  host-native builds without that record, ABI-compatible rather than identical, as before) or
+  `false` (none). A project that set `host_native: true` keeps everything it had; one that wants
+  no host-native build sets `host_native: false`. A host that is not Linux glibc x86_64 or
+  aarch64 reads no host-native build unless it opted in, so its miss lines are unchanged.
+* The raw-architecture rule replaces the client's own triple normalisation for exact builds: a
+  host whose `system_architecture` the downloader would map to another target
+  (`x86_64-amazon-linux-gnu` against `x86_64-pc-linux-gnu`) now misses instead of installing a
+  library its own compile would not have downloaded.
+* A `system_info` item on a device is a miss; a device never reads host-native builds.
+
 ## v0.10.6 - 2026-11-30
 
 * `Precompiled.MixShim.define/0` defines the `Mix` module a runtime with no Mix, such as Nerves

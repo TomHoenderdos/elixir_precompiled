@@ -33,7 +33,9 @@ defmodule Precompiled.HostNativeMatchTest do
         otp_full: "28.1.1",
         nif_version: "2.17",
         lib_roots: [c.lib],
-        deps_path: c.deps
+        deps_path: c.deps,
+        # The opt-in: these builds carry no exact-origin record.
+        opt_in: true
       },
       Map.new(over)
     )

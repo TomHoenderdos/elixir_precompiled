@@ -183,6 +183,92 @@ defmodule Precompiled.HostNativeCheckTest do
     refute File.exists?(Path.join(c.lib, "x"))
   end
 
+  # 0.11.0: an exact-origin build (`exact: true`, its selection and the
+  # downloader's system_info reads) is read without the opt-in, on a host
+  # of a host-native triple; `host_native: false` reads none.
+  defp exact(c, over \\ %{}) do
+    host_native(
+      c.f,
+      Map.merge(
+        %{
+          "nif_version" => c.host.nif_version,
+          "system_architecture" => c.host.system_architecture,
+          "exact" => true,
+          "selection" => %{
+            "downloader" => "rustler_precompiled",
+            "archive" => @archive,
+            "archive_sha256" => @hex,
+            "nif" => "2.16",
+            "target" => "aarch64-unknown-linux-gnu",
+            "variant" => nil,
+            "url" => "https://github.com/x/x/releases/download/v1.0.0/" <> @archive
+          },
+          "compile_inputs" => [
+            %{
+              "kind" => "system_info",
+              "key" => "system_architecture",
+              "value" => c.host.system_architecture
+            },
+            %{"kind" => "system_info", "key" => "nif_version", "value" => c.host.nif_version}
+          ]
+        },
+        over
+      )
+    )
+  end
+
+  test "default: an exact-origin build installs without the opt-in", c do
+    config = config(c, nil)
+    assert config.host_native == nil
+    publish(c.f, %{"builds" => [firmware(c.f)], "builds_host_native" => [exact(c)]})
+    {report, out} = run(c, config)
+    assert report.hits == 1, out
+    assert File.read!(Path.join(c.lib, "x/priv/native/libx.so")) == @so
+  end
+
+  test "default: a build without the record is not read; host_native: false reads none", c do
+    publish(c.f, %{"builds" => [firmware(c.f)], "builds_host_native" => [host_native(c.f)]})
+    {report, out} = run(c, config(c, nil))
+    assert report.misses == 1
+    assert out =~ ~r/x 1\.0\.0\s+MISS\s+not built for host$/m
+
+    publish(c.f, %{"builds" => [firmware(c.f)], "builds_host_native" => [exact(c)]})
+    {report, out} = run(c, config(c, false))
+    assert report.misses == 1
+    assert out =~ ~r/x 1\.0\.0\s+MISS\s+not built for host$/m
+    refute File.exists?(Path.join(c.lib, "x"))
+  end
+
+  test "default: a host without a host-native triple reads none, so its miss is unchanged", c do
+    publish(c.f, %{"builds" => [firmware(c.f)], "builds_host_native" => [exact(c)]})
+
+    host = %{
+      c.host
+      | triple: nil,
+        system_architecture: "aarch64-apple-darwin24.6.0",
+        lib_roots: []
+    }
+
+    {report, out} = run(c, config(c, nil), host)
+    assert report.misses == 1
+    assert out =~ ~r/x 1\.0\.0\s+MISS\s+not built for host$/m
+  end
+
+  test "default: another raw system architecture is a miss that says so", c do
+    publish(c.f, %{"builds" => [firmware(c.f)], "builds_host_native" => [exact(c)]})
+    host = %{c.host | system_architecture: "aarch64-amazon-linux-gnu"}
+    {report, _out} = run(c, config(c, nil), host)
+    assert report.misses == 1
+
+    assert [
+             %{
+               reason:
+                 {:system_info_differs, ["system_architecture", _, "aarch64-amazon-linux-gnu"]}
+             }
+           ] =
+             report.lines
+  end
+
   test "on: a host-native build installs, priv .so with its mode", c do
     config = config(c, true)
     publish(c.f, %{"builds" => [firmware(c.f)], "builds_host_native" => [host_native(c.f)]})

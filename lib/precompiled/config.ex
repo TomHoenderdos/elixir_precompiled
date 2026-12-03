@@ -33,13 +33,19 @@ defmodule Precompiled.Config do
   `PRECOMPILED_OFFLINE=1` makes no request: the last verified batch
   and the cache only, and only while that batch is still fresh.
 
-  `host_native: true` (default false) opts the project in to host-native
-  builds: on a Linux glibc host (x86_64 or aarch64) that is not a Nerves
-  target, a dependency with native code no other build serves may install
-  a build made for this machine's triple, beams and `priv` libraries
-  together. Such a build is ABI-compatible with this machine, not the
-  bytes Mix would compile here, hence the opt-in. Under `Mix.install/2`:
-  `config: [precompiled: [host_native: true]]`.
+  Host-native builds: on a Linux glibc host (x86_64 or aarch64) that is not
+  a Nerves target, a dependency whose NIF the package downloads at compile
+  time (rustler_precompiled, elixir_make's cc_precompiler) and no other
+  build serves may install a build made for this machine's triple, beams
+  and `priv` libraries together. By default (0.11.0) only exact-origin
+  builds: their downloader's inputs (the raw system architecture and NIF
+  version, the `TARGET_*` and force-build variables and config) equal this
+  machine's and project's, and the archive they unpacked is the one this
+  project's own checksum file pins, so the files are the bytes the
+  project's own compile would extract. `host_native: true` also takes the
+  other host-native builds, which are ABI-compatible with this machine, not
+  those bytes; `host_native: false` takes none. Under `Mix.install/2`:
+  `config: [precompiled: [host_native: false]]`.
   """
 
   @type t :: %{
@@ -55,7 +61,7 @@ defmodule Precompiled.Config do
           root_check_seconds: non_neg_integer(),
           cache_max_bytes: non_neg_integer(),
           content_override: [String.t()] | nil,
-          host_native: boolean(),
+          host_native: boolean() | nil,
           fetch_retry_waits_ms: [non_neg_integer()] | nil
         }
 
@@ -130,7 +136,8 @@ defmodule Precompiled.Config do
   def with_host_native(config),
     do: Map.put(config, :host_native, host_native(Keyword.get(app_env(), :host_native)))
 
-  defp host_native(nil), do: false
+  # nil (unset) is the default: exact-origin builds only.
+  defp host_native(nil), do: nil
   defp host_native(b) when is_boolean(b), do: b
 
   defp host_native(other) do
@@ -138,7 +145,7 @@ defmodule Precompiled.Config do
       "precompiled: ignoring host_native, not a boolean: #{inspect(other)}"
     )
 
-    false
+    nil
   end
 
   # nil keeps the client's own waits (Precompiled.HTTP).

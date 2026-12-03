@@ -96,7 +96,9 @@ defmodule Precompiled.Reason do
     closure_source: "built against {0} {1} from Hex, not the {0} Mix loads here",
     probe_definer: "built where {0} is absent; {1} can supply it here",
     probe_otp_app: "built where OTP application {0} is absent; it is installed here",
-    probe_unknown: "built where {0} is absent; cannot tell whether this project supplies it"
+    probe_unknown: "built where {0} is absent; cannot tell whether this project supplies it",
+    system_info_differs: "built where {0} is {1}, this VM has {2}",
+    nif_version_differs: "built for NIF {0}, this VM has {1}"
   ]
 
   # A device has no project, only the firmware it runs: where a template
