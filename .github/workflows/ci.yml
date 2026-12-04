@@ -112,7 +112,7 @@ jobs:
           done
           n=$(find test/fixtures/portal_roots -name '*.json' -exec basename {} .json \; | sort -n | tail -1)
           if curl -fsS -o /dev/null "$base/$((n + 1)).json"; then
-            echo "::warning::the portal has committed root $((n + 1)); copy it into test/fixtures/portal_roots and ship it"
+            echo "::warning::the portal has committed root $((n + 1)); copy it into test/fixtures/portal_roots (a test change; no release needed)"
           fi
   chain:
     runs-on: ubuntu-24.04

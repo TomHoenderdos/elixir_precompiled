@@ -17,8 +17,8 @@ defmodule Precompiled.ShippedRootTest do
     :ok
   end
 
-  defp portal_roots() do
-    @portal_roots
+  defp portal_roots(dir \\ @portal_roots) do
+    dir
     |> File.ls!()
     |> Enum.map(&(&1 |> String.replace_suffix(".json", "") |> String.to_integer()))
     |> Enum.sort()
@@ -33,14 +33,52 @@ defmodule Precompiled.ShippedRootTest do
     |> :json.decode()
   end
 
+  # :ok when `shipped` is byte for byte one of the roots in `roots_dir`, and
+  # this client's own walk, served those roots, goes from it to the newest.
+  defp check_shipped(shipped, roots_dir, tmp) do
+    vs = portal_roots(roots_dir)
+    bytes = Map.new(vs, &{&1, File.read!(Path.join(roots_dir, "#{&1}.json"))})
+
+    case Enum.find(vs, &(bytes[&1] == File.read!(shipped))) do
+      nil ->
+        {:error, "not a committed root"}
+
+      from ->
+        newest = List.last(vs)
+        envs = Map.new(vs, &{&1, :json.decode(bytes[&1])})
+        F.serve_roots(%{}, Map.drop(envs, Enum.to_list(1..from)))
+        F.serve_root(%{}, envs[newest])
+
+        config = %{
+          source: F.base_url(),
+          except: [],
+          root_path: shipped,
+          home: Path.join(tmp, "walk-#{from}"),
+          fetch_retry_waits_ms: [0, 0]
+        }
+
+        with {:ok, root} <- Trust.load_root(config),
+             {:ok, %{"version" => ^newest}} <-
+               Trust.update_root(config, root, &Precompiled.HTTP.get/1) do
+          :ok
+        else
+          other -> {:error, "walk from root #{from} did not reach #{newest}: #{inspect(other)}"}
+        end
+    end
+  end
+
   test "the copied portal roots are 1..N without a gap" do
     vs = portal_roots()
     assert vs == Enum.to_list(1..length(vs))
   end
 
-  test "the shipped root is the portal's newest committed root, byte for byte" do
-    n = List.last(portal_roots())
-    assert File.read!(@shipped) == File.read!(Path.join(@portal_roots, "#{n}.json"))
+  # Any committed root may be shipped: a portal re-sign needs no client
+  # release, only a copy of the new root here. The release check below keeps
+  # the shipped root fresh.
+  test "the shipped root is a committed root, and the client walks from it to the newest", %{
+    tmp_dir: dir
+  } do
+    assert :ok == check_shipped(@shipped, @portal_roots, dir)
   end
 
   test "the shipped root verifies under itself and is unexpired", %{tmp_dir: dir} do
@@ -81,6 +119,38 @@ defmodule Precompiled.ShippedRootTest do
     {:ok, v1} = Trust.load_root(config)
     assert {:ok, %{"version" => n}} = Trust.update_root(config, v1, &Precompiled.HTTP.get/1)
     assert n == List.last(vs)
+  end
+
+  # The check itself, on a chain of its own: an older committed root may be
+  # shipped (the client walks from it); a root the portal never committed
+  # may not.
+  test "the shipped-root check takes any committed root and refuses any other", %{
+    tmp_dir: dir
+  } do
+    key = fn ->
+      {pub, priv} = :crypto.generate_key(:eddsa, :ed25519)
+      %{keyid: F.sha(pub), public: pub, private: priv}
+    end
+
+    [k1, k2, k3] = [key.(), key.(), key.()]
+    roots = Path.join(dir, "roots")
+    File.mkdir_p!(roots)
+    v1 = F.sign(F.root_payload(k1.keyid, k1.public, F.in_a_year(), 1), [k1])
+    v2 = F.sign(F.root_payload(k2.keyid, k2.public, F.in_a_year(), 2), [k1, k2])
+    File.write!(Path.join(roots, "1.json"), :json.encode(v1))
+    File.write!(Path.join(roots, "2.json"), :json.encode(v2))
+
+    for v <- [1, 2],
+        do: assert(:ok == check_shipped(Path.join(roots, "#{v}.json"), roots, dir), "v#{v}")
+
+    stranger = Path.join(dir, "stranger.json")
+
+    File.write!(
+      stranger,
+      :json.encode(F.sign(F.root_payload(k3.keyid, k3.public, F.in_a_year(), 1), [k3]))
+    )
+
+    assert {:error, "not a committed root"} = check_shipped(stranger, roots, dir)
   end
 
   # A release ships a root that lives on for more than 150 days: a month of
