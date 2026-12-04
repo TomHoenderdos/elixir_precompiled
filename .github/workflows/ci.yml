@@ -2,6 +2,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
 permissions:
   contents: read
@@ -75,6 +76,10 @@ jobs:
           mix precompiled.install > install.txt 2>&1
           grep -q "runs through Igniter" install.txt
       - run: mix test
+      # A release ships a root that lives on for more than 150 days.
+      - if: matrix.lint && startsWith(github.ref, 'refs/tags/v')
+        name: the shipped root outlives this release by 150 days
+        run: mix test --only release test/precompiled/shipped_root_test.exs
       # The device layer must run in a release without Mix: nothing it
       # reaches may call Mix or Hex (scripts/mix_free_check.exs).
       - if: matrix.lint
@@ -89,6 +94,26 @@ jobs:
       - run: mix test --only integration
       - if: matrix.lint
         run: MIX_ENV=prod mix archive.build -o /tmp/precompiled.ez
+  portal-roots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      # test/fixtures/portal_roots is a copy of the portal's committed root
+      # chain, which the client's own walk folds (shipped_root_test.exs). It
+      # must be the portal's, byte for byte.
+      - name: the copied portal roots are the portal's
+        run: |
+          set -euo pipefail
+          base=https://raw.githubusercontent.com/TomHoenderdos/nerves_compatibility/main/apps/portal/priv/precompiled/roots
+          for f in test/fixtures/portal_roots/*.json; do
+            curl -fsS --retry 3 "$base/$(basename "$f")" -o "$RUNNER_TEMP/root.json"
+            cmp "$f" "$RUNNER_TEMP/root.json"
+          done
+          n=$(find test/fixtures/portal_roots -name '*.json' -exec basename {} .json \; | sort -n | tail -1)
+          if curl -fsS -o /dev/null "$base/$((n + 1)).json"; then
+            echo "::warning::the portal has committed root $((n + 1)); copy it into test/fixtures/portal_roots and ship it"
+          fi
   chain:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
