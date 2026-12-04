@@ -139,8 +139,9 @@ defmodule Precompiled.Trust do
 
   @doc """
   Where the batch sequence and adopted roots live for this source: under
-  `config.home`, named by the source URL and the shipped root's first root
-  key, so two sources (or two trust anchors) never share replay state.
+  `config.home`, named by the source URL and the smallest keyid of the
+  shipped root's root role, so two sources (or two trust anchors) never
+  share replay state.
   Always keyed by the SHIPPED root, so a rotation keeps the same dir.
   `config[:state_key]`, when set, names it instead of the source URL: the
   sources that share one key (a device's network source and its bundles)
@@ -149,14 +150,17 @@ defmodule Precompiled.Trust do
   @spec state_dir(map(), root()) :: Path.t()
   def state_dir(config, shipped_root) do
     key = Map.get(config, :state_key) || config.source
-    hash = sha256_hex(key <> "|" <> first_root_keyid(shipped_root))
+    hash = sha256_hex(key <> "|" <> smallest_root_keyid(shipped_root))
     Path.join(config.home, binary_part(hash, 0, 16))
   end
 
-  defp first_root_keyid(%{"roles" => %{"root" => %{"keyids" => [id | _]}}}) when is_binary(id),
-    do: id
+  # The smallest keyid of the root role: list order is not part of what a
+  # root means, so it must not move the state dir. A one-key root gives the
+  # same name as the first-keyid rule before it.
+  defp smallest_root_keyid(%{"roles" => %{"root" => %{"keyids" => ids}}}) when is_list(ids),
+    do: ids |> Enum.filter(&is_binary/1) |> Enum.min(fn -> "" end)
 
-  defp first_root_keyid(_), do: ""
+  defp smallest_root_keyid(_), do: ""
 
   # The shipped file was verified by `load_root/1`; here it only names the
   # dir and seeds the chain fold.

@@ -1377,4 +1377,33 @@ defmodule Precompiled.TrustTest do
       assert {:ok, ^v1} = Trust.update_root(config, v1, fetch)
     end
   end
+
+  test "the state dir is named by the smallest root keyid, whatever the listed order", %{
+    tmp_dir: dir
+  } do
+    [a, b] = Enum.sort_by([key(), key()], & &1.keyid)
+    pub = &Base.url_encode64(&1.public, padding: false)
+
+    root = fn ids ->
+      %{
+        "version" => 1,
+        "expires" => iso(DateTime.add(DateTime.utc_now(), 86_400, :second)),
+        "keys" => %{
+          a.keyid => %{"type" => "ed25519", "public" => pub.(a)},
+          b.keyid => %{"type" => "ed25519", "public" => pub.(b)}
+        },
+        "roles" => %{
+          "root" => %{"keyids" => ids, "threshold" => 1},
+          "batch" => %{"keyids" => [a.keyid], "threshold" => 1}
+        }
+      }
+    end
+
+    config = %{source: "https://example.invalid/api/precompiled", home: dir}
+    one = Trust.state_dir(config, root.([a.keyid, b.keyid]))
+    other = Trust.state_dir(config, root.([b.keyid, a.keyid]))
+    assert one == other
+    hash = Base.encode16(:crypto.hash(:sha256, config.source <> "|" <> a.keyid), case: :lower)
+    assert one == Path.join(dir, binary_part(hash, 0, 16))
+  end
 end
