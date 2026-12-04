@@ -76,10 +76,6 @@ jobs:
           mix precompiled.install > install.txt 2>&1
           grep -q "runs through Igniter" install.txt
       - run: mix test
-      # A release ships a root that lives on for more than 150 days.
-      - if: matrix.lint && startsWith(github.ref, 'refs/tags/v')
-        name: the shipped root outlives this release by 150 days
-        run: mix test --only release test/precompiled/shipped_root_test.exs
       # The device layer must run in a release without Mix: nothing it
       # reaches may call Mix or Hex (scripts/mix_free_check.exs).
       - if: matrix.lint
@@ -114,6 +110,28 @@ jobs:
           if curl -fsS -o /dev/null "$base/$((n + 1)).json"; then
             echo "::warning::the portal has committed root $((n + 1)); copy it into test/fixtures/portal_roots (a test change; no release needed)"
           fi
+  # A version tag's release check. It needs portal-roots: the test suite
+  # proves the shipped root is one of test/fixtures/portal_roots and that
+  # this client walks from it to the newest, but only portal-roots proves
+  # those fixtures are the portal's committed roots. A tag whose fixtures
+  # differ from the portal's fails here.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, portal-roots]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+      - run: mix deps.get
+      - name: the shipped root is a committed root, and the client walks from it to the newest
+        run: mix test test/precompiled/shipped_root_test.exs
+      # A release ships a root that lives on for more than 150 days.
+      - name: the shipped root outlives this release by 150 days
+        run: mix test --only release test/precompiled/shipped_root_test.exs
   chain:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
