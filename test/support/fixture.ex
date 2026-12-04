@@ -375,7 +375,7 @@ defmodule Precompiled.Fixture do
   @spec put_in_map(atom(), term(), term()) :: :ok
   def put_in_map(k, key, v), do: Agent.update(__MODULE__, &put_in(&1, [k, key], v))
 
-  defp published_hashes do
+  defp published_hashes() do
     Agent.get(__MODULE__, &Map.get(&1, :manifests, %{}))
     |> Map.new(fn {name, bytes} -> {name, sha(bytes)} end)
   end

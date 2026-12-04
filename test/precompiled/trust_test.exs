@@ -1408,7 +1408,7 @@ defmodule Precompiled.TrustTest do
   end
 
   describe "the root walk" do
-    defp roots_requests,
+    defp roots_requests(),
       do: Enum.filter(F.requests(), &String.starts_with?(&1.path, "/precompiled/roots/"))
 
     # v1 (the fixture's key) -> v2 (root key k2, signed by v1 and k2) -> v3

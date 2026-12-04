@@ -379,7 +379,7 @@ defmodule Precompiled.Fetch do
 
   @doc false
   @spec manifest_dir() :: String.t()
-  def manifest_dir, do: @manifest_dir
+  def manifest_dir(), do: @manifest_dir
 
   @doc """
   The manifest the batch names by `expected_sha`.

@@ -4,9 +4,9 @@
 #
 defmodule Precompiled.ShippedRootTest do
   use ExUnit.Case, async: false
-  @moduletag :tmp_dir
   alias Precompiled.Fixture, as: F
   alias Precompiled.Trust
+  @moduletag :tmp_dir
 
   @shipped Path.expand("../../priv/precompiled/root.json", __DIR__)
   @portal_roots Path.expand("../fixtures/portal_roots", __DIR__)
@@ -17,7 +17,7 @@ defmodule Precompiled.ShippedRootTest do
     :ok
   end
 
-  defp portal_roots do
+  defp portal_roots() do
     @portal_roots
     |> File.ls!()
     |> Enum.map(&(&1 |> String.replace_suffix(".json", "") |> String.to_integer()))
