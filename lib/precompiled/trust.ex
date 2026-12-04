@@ -200,7 +200,7 @@ defmodule Precompiled.Trust do
   end
 
   defp expiry_outcome(config, root, adopted) do
-    case check_expiry(expires_of(root)) do
+    case check_expiry(expires_of(root), now(config)) do
       :ok ->
         {:ok, root}
 
@@ -279,9 +279,9 @@ defmodule Precompiled.Trust do
 
   # A served root becomes the root in use, so it must also be unexpired,
   # except on the offline path, where root expiry plays no part.
-  defp adopt(env, current, offline?) do
+  defp adopt(env, current, offline?, config) do
     with {:ok, root} <- chain_step(env, current),
-         :ok <- if(offline?, do: :ok, else: check_expiry(expires_of(root))) do
+         :ok <- if(offline?, do: :ok, else: check_expiry(expires_of(root), now(config))) do
       {:ok, root}
     end
   end
@@ -302,14 +302,16 @@ defmodule Precompiled.Trust do
   defp expires_of(%{"expires" => e}) when is_binary(e), do: e
   defp expires_of(_), do: nil
 
-  defp check_expiry(exp) when is_binary(exp) do
+  # Judged on now/1, the clock batches are judged on, so a clock offset
+  # moves root and batch expiry together.
+  defp check_expiry(exp, now) when is_binary(exp) do
     case DateTime.from_iso8601(exp) do
-      {:ok, dt, _} -> if DateTime.compare(dt, DateTime.utc_now()) == :gt, do: :ok, else: :error
+      {:ok, dt, _} -> if DateTime.compare(dt, now) == :gt, do: :ok, else: :error
       _ -> :error
     end
   end
 
-  defp check_expiry(_), do: :error
+  defp check_expiry(_, _now), do: :error
 
   defp newer?(root, trusted) do
     with %{"version" => rv} when is_integer(rv) <- root,
@@ -362,7 +364,7 @@ defmodule Precompiled.Trust do
 
   defp adopt_served(config, root, body, offline?) do
     with {:ok, env} when is_map(env) <- safe_decode(body),
-         {:ok, candidate} <- adopt(env, root, offline?),
+         {:ok, candidate} <- adopt(env, root, offline?, config),
          shipped = shipped_root(config),
          dir = state_dir(config, shipped),
          {_, adopted} = fold_chain(shipped, read_chain(dir)),

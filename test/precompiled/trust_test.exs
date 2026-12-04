@@ -1177,4 +1177,54 @@ defmodule Precompiled.TrustTest do
              |> Precompiled.Check.with_deadline()
              |> Precompiled.Check.fetch_batch()
   end
+
+  # Root and batch checks see one time.
+  test "a shipped root's expiry is judged on the injected clock, both ways", %{tmp_dir: dir} do
+    soon = Path.join(dir, "soon")
+    File.mkdir_p!(soon)
+    f = F.new(soon, root_expires: iso(DateTime.add(DateTime.utc_now(), 3600, :second)))
+
+    config = %{
+      source: F.base_url(),
+      except: [],
+      root_path: f.root_path,
+      home: Path.join(dir, "h1")
+    }
+
+    assert {:ok, _} = Trust.load_root(config)
+
+    assert {:error, "root document at " <> rest = why} =
+             Trust.load_root(Map.put(config, :clock_offset_seconds, 7200))
+
+    assert rest =~ "expired at"
+    assert Trust.clock_refusal?(why)
+
+    past = Path.join(dir, "past")
+    File.mkdir_p!(past)
+    g = F.new(past, root_expires: iso(DateTime.add(DateTime.utc_now(), -3600, :second)))
+
+    late = %{
+      source: F.base_url(),
+      except: [],
+      root_path: g.root_path,
+      home: Path.join(dir, "h2")
+    }
+
+    assert {:error, _} = Trust.load_root(late)
+    assert {:ok, _} = Trust.load_root(Map.put(late, :clock_offset_seconds, -7200))
+  end
+
+  test "a served root is adopted only when it is unexpired on the injected clock", %{
+    config: config,
+    f: f,
+    fetch: fetch
+  } do
+    k2 = key()
+    expires = iso(DateTime.add(DateTime.utc_now(), 3600, :second))
+    F.serve_root(f, root_env(k2, 2, expires, [f.key, k2]))
+    {:ok, v1} = Trust.load_root(config)
+    ahead = Map.put(config, :clock_offset_seconds, 7200)
+    assert {:ok, ^v1} = Trust.update_root(ahead, v1, fetch)
+    assert {:ok, %{"version" => 2}} = Trust.update_root(config, v1, fetch)
+  end
 end
