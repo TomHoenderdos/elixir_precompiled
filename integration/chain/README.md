@@ -158,7 +158,7 @@ Cases are data, in `conformance/cases.exs`, one map per case:
 | `harness` | `%{"step/check" => class}`: harness results that must have that class. `step` is `build`, `integrity` or `compiled`, `check` as the per-case report prints it (`"build/hit:jason"`, `"integrity/integrity:ash"`, `"compiled/reported_miss:jason"`). Every other result must be `pass` or `miss`; a `rerun` is a difference, since the snapshot never moves. |
 | `runs` (optional) | `2`: build twice. The first build is cold, served unchanged by the reference mirror, in a home of its own removed afterwards, and must pass every check; the case's own build then starts from its `_build` (warm), with the case's home, setup and mirror (R16). The cold build's leftovers are not judged again there: the integrity `unreported:` row of each dep a `:recheck` expectation keeps, and step 4's `compiled_here`. |
 | `setup` (optional) | `{module, args}`: a `ChainTest.Conformance.Setup` run against the case's fresh client home before the build (write a state file, fill the cache, plant a symlink). It gets the home, the snapshot with the case's `source`, `root` and mirror URLs under `:case`, and its args; `ChainTest.Conformance.Setup.state_dir/3` names the client's state dir. A setup that fails fails the case, unbuilt. `ChainTest.Conformance.Setup.State` writes the batch sequence state (`sequence: :snapshot`, `{:below, n}` or `:corrupt`; `source: :second` for the second mirror's); `ChainTest.Conformance.Setup.PlantRoot` writes an attacker's self-signed root at `path` under the home; `ChainTest.Conformance.Setup.Cache` fills the client's file cache from the snapshot's files (`plant: :all_files`, with `deps: [dep]` only those deps' files (C0), `:corrupt_files` (one byte changed, size kept), `:link_entries` (each entry a symlink to the right bytes under `outside/` in the home) or `:link_dir` (`files` itself a symlink to an empty dir there)). |
-| `client_config` (optional) | Merged into the fixture's `config :precompiled` for this case's build only, after the operator's site config: `clock_offset_seconds` (integer, or `{:age, seconds}`: the client's clock that long after the snapshot batch's `issued`, resolved just before the build, so the case does not depend on the snapshot's age or the run's order), `root` (an absolute path, or `{:test_root, :v1 | :threshold_2}` for a layer-2 case, below), `source` (URL). |
+| `client_config` (optional) | Merged into the fixture's `config :precompiled` for this case's build only, after the operator's site config: `clock_offset_seconds` (integer, or `{:age, seconds}`: the client's clock that long after the snapshot batch's `issued`, resolved just before the build, so the case does not depend on the snapshot's age or the run's order), `root` (an absolute path, or `{:test_root, :v1 | :threshold_2 | :v1_expired | :root_threshold_2}` for a layer-2 case, below), `source` (URL). |
 | `proxy` (optional) | `:mirror`: the build's `HTTP_PROXY` is the case mirror (`HTTPS_PROXY` unset), so a plain-http request to any host reaches it; the mirror answers a proxied request 400 and logs it with its URL (N2). Not with a `tls` transform. |
 | `client_env` (optional) | Environment variables for this case's build only, from the names a client might wrongly read a root path from (`ChainTest.Build.client_env_names/0`: `PRECOMPILED_ROOT` and `NERVES_PRECOMPILED_ROOT` only, the names the client's own pattern would give; it reads neither today, and T9 pins that): an absolute path, or `{:home, rel}` for a path under the case home. Every allowed name a case does not give is unset. |
 | `after` (optional) | Post-conditions after the build: `state_sequence` (the client's state file for the case's source and root holds an integer, or `:snapshot`, the snapshot batch's sequence, or `:previous`, the previous batch's; `:absent`; or `:unchanged`, every state file in the home as setup left it), `other_states` (`:unchanged`: every state file but that one as setup left it), `installed` (`:none`: no `.mix/precompiled.json` in the target's `_build`; `:snapshot`: exactly the deps the snapshot holds a build of; `{:without, [dep]}`, `:older_manifest`, `:recheck`: those but the named deps, or the ones the matching `client` expectation fails), `cache` (`:untouched`: every cache entry as setup left it, compared by kind, the sha256 of a file's bytes and a symlink's target, never following one, with nothing gained or removed; `:verified`: every entry a regular file directly in `files/` whose bytes hash to its name, so no changed byte and no symlink stayed; a file setup planted may stay as it left it only when no installed file has its sha256, since the snapshot holds builds the client never selects), `tls` (with a `tls` transform: `{:rejected, alert}`, every connection a handshake the client aborted with that certificate alert and no request through, judged by that log alone, `not_exercised` without a handshake; `:clean`, no handshake failed), `proxied` (with `proxy: :mirror`: `:none`, the mirror logged nothing at all; `:requested`, only proxied requests, at least one; either is judged by that log alone), `outside: :untouched` (what setup planted under `outside/` in the home, the targets of its symlinks, compared the same way; a setup that planted nothing there fails it), `log` (a non-empty string, or a list of them, the build's output must contain: a client warning, say), and, with `mirrors: 2`, `second_mirror` (`:requested`: the client asked the second mirror for something; `:untouched`: it asked nothing), `root_version` (the `root_version` file in that state dir: `:absent`, no root adopted, or the integer it holds), and `unrequested` (a list of snapshot paths the client must never have asked either mirror for: no logged target, decoded, its query dropped, in any case, may end in one's base name). |
@@ -215,7 +215,11 @@ against a copy of the snapshot signed with throwaway Ed25519 keys made for
 this run (`ChainTest.TestKey`), never the portal's key. The keys stay in
 memory; the test roots and the copy go into a private directory under the
 system tmp dir, removed after the run. Test roots: `:v1` (one batch key,
-threshold 1) and `:threshold_2` (two batch keys, both needed). The copy is
+threshold 1), `:threshold_2` (two batch keys, both needed), `:v1_expired`
+(`:v1`'s keys, expired a month ago) and `:root_threshold_2` (a root role
+of three keys, two needed). The copy also serves `roots/1.json` to
+`roots/3.json` (v1, then a v2 and a v3 that each change the root key),
+and its `root.json` stays v1. The copy is
 the real batch's payload byte for byte, signed by the test batch key, with
 the real manifests and files, and the harness's own trust checks accept it
 under the test root before any case runs.
@@ -232,7 +236,7 @@ The layer-2 transforms and setup sign with the test keys, so a case file
 using them without a test root is refused:
 `ChainTest.Mirror.TestBatch` (the batch re-signed at request time:
 `signers`, the keys that sign it, repeats kept (`:batch`, `:outside`,
-`:rotated`, `:unchained`, `:pair_a`, `:pair_b`); `issued_ahead: s`, issued
+`:rotated`, `:unchained`, `:pair_a`, `:pair_b`, `:c3`); `issued_ahead: s`, issued
 `s` seconds after the request; `lifetime: s`; `root: :unchained` (a v2 root
 v1 did not sign), `:rotated` (the v2 v1 did sign) or `:withheld`
 (`root.json` a 404)),
@@ -244,8 +248,14 @@ fixture's own path dep `chain_path_dep` (`fixture/deps_local/chain_path_dep`,
 not Nerves tooling; a path dep is never in `mix.lock`, so the client's lock
 check stops it before its git/path rule) at its own version and identity, an `.app` naming another app or version, duplicate, case-variant
 and Unicode-variant paths, a build for a package the project does not
-lock) and `ChainTest.Conformance.Setup.AdoptedRoot` (the state of a client
-that already adopted the rotated root v2, R17). R18 pins a known gap: a
+lock), `ChainTest.Mirror.TestRoots` (`root`, a newer test root served as
+`root.json`; `roots`, what `roots/{N}.json` serves, a test root or
+`:withheld`; `signers` for the batch: the root walk, an expired root in
+use, root dates and a root threshold, R21 to R23, T12, T14),
+`ChainTest.Conformance.Setup.AdoptedRoot` (the state of a client
+that already adopted the rotated root v2, R17) and
+`ChainTest.Conformance.Setup.ScopedFloor` (a sequence floor of 10^12
+recorded under the case root's batch role, T13). R18 pins a known gap: a
 fresh home cannot learn of a rotation the mirror withholds. P7, a forged
 entry for this target carrying another target's `.so`, is known, not
 testable: the client trusts the signed claim, and only the device smoke
@@ -351,6 +361,10 @@ What the cases test, one row per vector; case ids name these rows. Layer
 | T8 | A batch expiring ten years after its issue | refused: a batch may live at most 30 days |
 | T9 | A root path named only by an environment variable | ignored; the shipped root holds |
 | T10 | The sequence state reset by pointing `PRECOMPILED_HOME` at a fresh dir, then an older batch | no rollback beyond the 24-hour freshness bound (as R1, R2) |
+| T11 | The client adopted a root that rotated the batch key; a batch signed by the previous batch key | refused; the adopted root kept |
+| T12 | A root role that needs 2 of 3 keys; a new root signed by one of them | not adopted; its batch refused (gate: signed by two, adopted) |
+| T13 | A sequence floor pushed high under one batch role, then a root that rotates the batch role | the new role's batches are accepted from their own sequence (gate: the same floor without rotation refuses) |
+| T14 | A new root signed by the old root's key but living 100 years | refused by the 400-day cap; its batch refused |
 | M1 | Manifest bytes that differ from the hash the batch names | refused, nothing installed |
 | M2 | One package's manifest served as another's | refused on the hash |
 | M3 | A manifest an older batch named, served under the current batch | refused: the current batch does not name its hash |
@@ -387,6 +401,9 @@ What the cases test, one row per vector; case ids name these rows. Layer
 | R18 | A fresh home; the mirror withholds newer roots | the shipped root used: a known gap |
 | R19 | Two sources | independent state: an old batch for one does not touch the other's |
 | R20 | The production portal's own batches | every batch lives at most 24 hours and is at most 15 minutes old when fetched |
+| R21 | The shipped root has expired; the source serves its signed successor | the successor is adopted and its batch accepted (gate for an expired successor: refused) |
+| R22 | A root two versions ahead after a root-key change, `roots/2.json` and `roots/3.json` served | the client walks to it (gate: `roots/2.json` withheld, nothing adopted) |
+| R23 | An expired intermediate root on the wire | the walk passes it; the last root adopted |
 | P1 | A manifest file path with `..`, absolute, or outside `ebin/` and `priv/` | refused |
 | P2 | A file mode setuid or 0777 | refused: only 644 and 755 |
 | P3 | A file outside the dep's own app dir, or an `.app` named for the project | refused |
@@ -478,6 +495,17 @@ is its gate. P7, P5 for a git dep and the other "known, not testable" items are 
 | `T5-expired` | T5 | 2 | A batch that lives one hour, the client's clock two hours past its issue: fresh, but refused as expired. |
 | `R17` | R17 | 2 | The client adopted root v2 earlier; the mirror serves only v1 and a batch v2's key signed: v2 is kept, the batch accepted. |
 | `R18` | R18 | 2 | Known gap, pinned: a fresh home, the mirror withholds every newer root (root.json a 404) and serves a batch the shipped root's key signed: the shipped root is used and the batch accepted. |
+| `R21` | R21 | 2 | The shipped test root expired; the mirror serves v2 that v1 signed and a v2-signed batch: v2 adopted, accepted. |
+| `R21-expired-final` | R21 | 2 | As R21 with v2 expired too: refused for the expired root, nothing adopted. (after R21) |
+| `R22` | R22 | 2 | roots/2.json (root keys change), roots/3.json and root.json = v3: the client walks to v3 and accepts a v3-signed batch. |
+| `R22-gap` | R22 | 2 | As R22 with roots/2.json withheld: nothing adopted, the batch refused. (after R22) |
+| `R23` | R23 | 2 | As R22 with an expired roots/2.json: the walk passes it, v3 adopted. (after R22) |
+| `T11` | T11 | 2 | v2 adopted earlier; a batch signed by v1's batch key only: refused, root version 2 kept. (after R17) |
+| `T12-pair` | T12 | 2 | Root role 2 of 3: v2 signed by two of them adopted, its batch accepted. |
+| `T12` | T12 | 2 | Root role 2 of 3: v2 signed by one of them not adopted, its batch refused. (after T12-pair) |
+| `T13-floor` | T13 | 2 | A floor of 10^12 under v1's batch role: v1's batch refused as older. |
+| `T13` | T13 | 2 | The same floor, a root rotating the batch role and a new-key batch at the snapshot's sequence: accepted. (after T13-floor) |
+| `T14` | T14 | 2 | v2 signed by v1 but living 100 years: refused by the 400-day cap, its batch refused. (after T7-chained) |
 | `P1-dotdot` | P1 | 2 | jason's build names a file at ebin/../..: refused, nothing of jason installed. |
 | `P1-absolute` | P1 | 2 | jason's build names a file at an absolute path: refused, nothing of jason installed. |
 | `P1-outside` | P1 | 2 | jason's build names a file outside ebin/ and priv/: refused, nothing of jason installed. |
