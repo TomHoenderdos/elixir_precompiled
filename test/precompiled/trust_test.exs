@@ -1533,6 +1533,41 @@ defmodule Precompiled.TrustTest do
       assert length(roots_requests()) == 64
     end
 
+    # Stopped by the step limit, not by a gap: the line says so, and the
+    # next update walks on from where this one stopped.
+    test "a walk stopped at the step limit says so, not that a root is missing", %{
+      config: config,
+      f: f,
+      fetch: fetch
+    } do
+      roots = Map.new(2..80, fn v -> {v, root_env(f.key, v, F.in_a_year(), [f.key])} end)
+      F.serve_roots(f, roots)
+      k = key()
+      F.serve_root(f, root_env(k, 200, F.in_a_year(), [k]))
+      {:ok, v1} = Trust.load_root(config)
+
+      out =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert {:ok, %{"version" => 65}} = Trust.update_root(config, v1, fetch)
+        end)
+
+      assert out =~
+               "the source serves root version 200; the walk stopped at its limit of 64 steps, " <>
+                 "on root version 65"
+
+      refute out =~ "missing"
+
+      {:ok, v65} = Trust.load_root(config)
+      assert v65["version"] == 65
+
+      out =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert {:ok, %{"version" => 80}} = Trust.update_root(config, v65, fetch)
+        end)
+
+      assert out =~ "roots/81.json is missing or does not follow root version 80"
+    end
+
     test "the next version alone costs one request: no walk", %{
       config: config,
       f: f,

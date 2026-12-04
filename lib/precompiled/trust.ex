@@ -398,7 +398,7 @@ defmodule Precompiled.Trust do
          {:ok, served} <- claimed_version(env) do
       {last, steps} = if offline?, do: {root, []}, else: walk(config, root, served, fetch)
       {last, steps} = final_step(config, env, last, steps, offline?)
-      if not offline?, do: report_gap(served, last)
+      if not offline?, do: report_gap(served, last, root)
       persist(config, root, last, steps, offline?)
     else
       _ -> {:ok, root}
@@ -441,15 +441,25 @@ defmodule Precompiled.Trust do
   end
 
   # Roots are contiguous on the wire: a served root more than one version
-  # past where the walk stopped means a missing or broken roots/{N}.json.
-  defp report_gap(served, %{"version" => v}) when is_integer(v) and served > v + 1 do
-    Output.warning(
-      "precompiled: the source serves root version #{served}, but roots/#{v + 1}.json is " <>
-        "missing or does not follow root version #{v}; staying on root version #{v}"
-    )
+  # past where the walk stopped means a missing or broken roots/{N}.json,
+  # unless the walk stopped at its step limit, which the next update walks
+  # on from.
+  defp report_gap(served, %{"version" => v}, %{"version" => from})
+       when is_integer(v) and is_integer(from) and served > v + 1 do
+    if v == from + @max_walk,
+      do:
+        Output.warning(
+          "precompiled: the source serves root version #{served}; the walk stopped at its " <>
+            "limit of #{@max_walk} steps, on root version #{v}; the next check walks on"
+        ),
+      else:
+        Output.warning(
+          "precompiled: the source serves root version #{served}, but roots/#{v + 1}.json is " <>
+            "missing or does not follow root version #{v}; staying on root version #{v}"
+        )
   end
 
-  defp report_gap(_served, _last), do: :ok
+  defp report_gap(_served, _last, _from), do: :ok
 
   # Every step is adopted, or none: the root the steps end on must be
   # unexpired (the offline path judges no expiry).
