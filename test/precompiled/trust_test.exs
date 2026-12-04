@@ -1406,4 +1406,145 @@ defmodule Precompiled.TrustTest do
     hash = Base.encode16(:crypto.hash(:sha256, config.source <> "|" <> a.keyid), case: :lower)
     assert one == Path.join(dir, binary_part(hash, 0, 16))
   end
+
+  describe "the root walk" do
+    defp roots_requests,
+      do: Enum.filter(F.requests(), &String.starts_with?(&1.path, "/precompiled/roots/"))
+
+    # v1 (the fixture's key) -> v2 (root key k2, signed by v1 and k2) -> v3
+    # (root key k3, signed by k2 and k3 only: a client on v1 cannot reach it
+    # in one hop).
+    defp chain(f, v2_expires \\ nil) do
+      k2 = key()
+      k3 = key()
+      v2 = root_env(k2, 2, v2_expires || F.in_a_year(), [f.key, k2])
+      v3 = root_env(k3, 3, F.in_a_year(), [k2, k3])
+      %{k2: k2, k3: k3, v2: v2, v3: v3}
+    end
+
+    test "v1 -> roots/2 (root keys change) -> roots/3, root.json = v3: ends on v3", %{
+      config: config,
+      f: f,
+      fetch: fetch
+    } do
+      c = chain(f)
+      F.serve_roots(f, %{2 => c.v2, 3 => c.v3})
+      F.serve_root(f, c.v3)
+      {:ok, v1} = Trust.load_root(config)
+      F.clear_requests()
+      assert {:ok, %{"version" => 3}} = Trust.update_root(config, v1, fetch)
+      assert Enum.map(roots_requests(), & &1.path) == ["/precompiled/roots/2.json"]
+      assert {:ok, %{"version" => 3}} = Trust.load_root(config)
+      assert File.read!(Path.join(state_dir(config), "root_version")) == "3"
+    end
+
+    test "an expired v2 in the middle does not stop the walk", %{
+      config: config,
+      f: f,
+      fetch: fetch
+    } do
+      c = chain(f, iso(DateTime.add(DateTime.utc_now(), -86_400, :second)))
+      F.serve_roots(f, %{2 => c.v2, 3 => c.v3})
+      F.serve_root(f, c.v3)
+      {:ok, v1} = Trust.load_root(config)
+      assert {:ok, %{"version" => 3}} = Trust.update_root(config, v1, fetch)
+    end
+
+    test "the walk never adopts an expired final root", %{config: config, f: f, fetch: fetch} do
+      k2 = key()
+      k3 = key()
+      v2 = root_env(k2, 2, F.in_a_year(), [f.key, k2])
+      v3 = root_env(k3, 3, iso(DateTime.add(DateTime.utc_now(), -60, :second)), [k2, k3])
+      F.serve_roots(f, %{2 => v2, 3 => v3})
+      F.serve_root(f, v3)
+      {:ok, v1} = Trust.load_root(config)
+      assert {:ok, ^v1} = Trust.update_root(config, v1, fetch)
+      refute File.exists?(Path.join(state_dir(config), "roots.json"))
+    end
+
+    # A gap on the wire is reported once, and the walk keeps what it reached.
+    test "a missing roots/3 ends the walk on v2 and reports the gap", %{
+      config: config,
+      f: f,
+      fetch: fetch
+    } do
+      c = chain(f)
+      k4 = key()
+      v4 = root_env(k4, 4, F.in_a_year(), [c.k3, k4])
+      F.serve_roots(f, %{2 => c.v2})
+      F.serve_root(f, v4)
+      {:ok, v1} = Trust.load_root(config)
+
+      out =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert {:ok, %{"version" => 2}} = Trust.update_root(config, v1, fetch)
+        end)
+
+      assert out =~
+               "serves root version 4, but roots/3.json is missing or does not follow root version 2"
+    end
+
+    test "a missing roots/2 with root.json signed by v1's keys too still reaches root.json", %{
+      config: config,
+      f: f,
+      fetch: fetch
+    } do
+      k3 = key()
+      v3 = root_env(k3, 3, F.in_a_year(), [f.key, k3])
+      F.serve_roots(f, %{})
+      F.serve_root(f, v3)
+      {:ok, v1} = Trust.load_root(config)
+      assert {:ok, %{"version" => 3}} = Trust.update_root(config, v1, fetch)
+    end
+
+    test "a missing roots/2 and a root.json v1 did not sign: stay on v1, report the gap", %{
+      config: config,
+      f: f,
+      fetch: fetch
+    } do
+      c = chain(f)
+      F.serve_roots(f, %{})
+      F.serve_root(f, c.v3)
+      {:ok, v1} = Trust.load_root(config)
+
+      out =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert {:ok, ^v1} = Trust.update_root(config, v1, fetch)
+        end)
+
+      assert out =~ "staying on root version 1"
+    end
+
+    test "a root.json claiming a far version is walked at most 64 steps", %{
+      config: config,
+      f: f,
+      fetch: fetch
+    } do
+      roots = Map.new(2..80, fn v -> {v, root_env(f.key, v, F.in_a_year(), [f.key])} end)
+      F.serve_roots(f, roots)
+      F.serve_root(f, root_env(f.key, 200, F.in_a_year(), [f.key]))
+      {:ok, v1} = Trust.load_root(config)
+      F.clear_requests()
+
+      ExUnit.CaptureIO.capture_io(fn ->
+        assert {:ok, %{"version" => 200}} = Trust.update_root(config, v1, fetch)
+      end)
+
+      assert length(roots_requests()) == 64
+    end
+
+    test "the next version alone costs one request: no walk", %{
+      config: config,
+      f: f,
+      fetch: fetch
+    } do
+      c = chain(f)
+      F.serve_roots(f, %{2 => c.v2})
+      F.serve_root(f, c.v2)
+      {:ok, v1} = Trust.load_root(config)
+      F.clear_requests()
+      assert {:ok, %{"version" => 2}} = Trust.update_root(config, v1, fetch)
+      assert roots_requests() == []
+    end
+  end
 end

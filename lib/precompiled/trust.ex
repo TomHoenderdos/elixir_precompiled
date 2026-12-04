@@ -36,6 +36,9 @@ defmodule Precompiled.Trust do
   @retired_batch "batch is from a portal before the single manifest format"
   @retired_offline "offline document is from a signer before the single manifest format"
 
+  # The most roots/{N}.json one update_root/4 fetches.
+  @max_walk 64
+
   @doc false
   # True for a refusal the clock explains: an expired batch or root, a
   # batch or root issued in the future, a batch issued more than 24 h ago, a clock before this
@@ -304,17 +307,6 @@ defmodule Precompiled.Trust do
     end
   end
 
-  # A served root becomes the root in use, so it must also be unexpired,
-  # except on the offline path, where root expiry plays no part.
-  defp adopt(env, current, offline?, config) do
-    now = if offline?, do: nil, else: now(config)
-
-    with {:ok, root} <- chain_step(env, current, now),
-         :ok <- if(offline?, do: :ok, else: check_expiry(expires_of(root), now)) do
-      {:ok, root}
-    end
-  end
-
   defp offline?(opts), do: Keyword.get(opts, :offline, false) == true
 
   defp self_verify(env) do
@@ -353,13 +345,18 @@ defmodule Precompiled.Trust do
 
   @doc """
   Adopt the source's served root when it chains from `root` (the root in
-  use), appending it to `roots.json` and recording its version as the
-  floor `load_root/1` will not go back below. Anything else keeps `root`.
+  use), walking `roots/{v+1}.json` upward first when it claims to be more
+  than one version ahead (at most 64 steps). Every step must chain; only
+  the root reached last must be unexpired. Adopted roots are appended to
+  `roots.json` and the version reached is recorded as the floor
+  `load_root/1` will not go back below. A gap on the wire is reported in
+  one line. Anything else keeps `root`.
 
   With `offline: true`, for a bundle's `root.json` read to verify its
   `offline.json`, a root that chains is adopted even when it has expired
-  (see `load_root/2`). The online path then chains from it to a newer,
-  unexpired root before it judges expiry (`Precompiled.Check`).
+  (see `load_root/2`), and nothing is walked: a bundle holds only its
+  `root.json`. The online path then chains from it to a newer, unexpired
+  root before it judges expiry (`Precompiled.Check`).
   """
   @spec update_root(
           map(),
@@ -382,7 +379,7 @@ defmodule Precompiled.Trust do
             _ =
               write_atomic(state_dir(config), "root_checked", Integer.to_string(unix_now(config)))
 
-        adopt_served(config, root, body, offline?(opts))
+        adopt_served(config, root, body, fetch, offline?(opts))
 
       _ ->
         {:ok, root}
@@ -391,15 +388,81 @@ defmodule Precompiled.Trust do
     _ -> {:ok, root}
   end
 
-  defp adopt_served(config, root, body, offline?) do
+  # The served root, reached from `root` in one step, or, when it claims to
+  # be more than one version ahead (a root-key rotation since `root`), by
+  # walking `roots/{v+1}.json` upward first. Every step must chain (TUF
+  # 5.3); only the root the walk ends on must be unexpired. A bundle
+  # (`offline?`) holds only its root.json: no walk, and no clock.
+  defp adopt_served(config, root, body, fetch, offline?) do
     with {:ok, env} when is_map(env) <- safe_decode(body),
-         {:ok, candidate} <- adopt(env, root, offline?, config),
+         {:ok, served} <- claimed_version(env) do
+      {last, steps} = if offline?, do: {root, []}, else: walk(config, root, served, fetch)
+      {last, steps} = final_step(config, env, last, steps, offline?)
+      if not offline?, do: report_gap(served, last)
+      persist(config, root, last, steps, offline?)
+    else
+      _ -> {:ok, root}
+    end
+  end
+
+  # The version a served root claims, read before it is verified: it only
+  # plans the walk.
+  defp claimed_version(env) do
+    with {:ok, payload} <- decode_payload(env),
+         {:ok, %{"version" => v}} when is_integer(v) <- safe_decode(payload) do
+      {:ok, v}
+    else
+      _ -> :error
+    end
+  end
+
+  defp walk(config, %{"version" => current} = root, served, fetch) when is_integer(current) do
+    last_to_try = min(served - 1, current + @max_walk)
+    now = now(config)
+
+    Enum.reduce_while((current + 1)..last_to_try//1, {root, []}, fn v, {at, steps} ->
+      with {:ok, body} <- fetch.(config.source <> "/roots/#{v}.json"),
+           {:ok, env} when is_map(env) <- safe_decode(body),
+           {:ok, %{"version" => ^v} = next} <- chain_step(env, at, now) do
+        {:cont, {next, steps ++ [env]}}
+      else
+        _ -> {:halt, {at, steps}}
+      end
+    end)
+  end
+
+  defp walk(_config, root, _served, _fetch), do: {root, []}
+
+  defp final_step(config, env, last, steps, offline?) do
+    case chain_step(env, last, if(offline?, do: nil, else: now(config))) do
+      {:ok, next} -> {next, steps ++ [env]}
+      :error -> {last, steps}
+    end
+  end
+
+  # Roots are contiguous on the wire: a served root more than one version
+  # past where the walk stopped means a missing or broken roots/{N}.json.
+  defp report_gap(served, %{"version" => v}) when is_integer(v) and served > v + 1 do
+    Output.warning(
+      "precompiled: the source serves root version #{served}, but roots/#{v + 1}.json is " <>
+        "missing or does not follow root version #{v}; staying on root version #{v}"
+    )
+  end
+
+  defp report_gap(_served, _last), do: :ok
+
+  # Every step is adopted, or none: the root the steps end on must be
+  # unexpired (the offline path judges no expiry).
+  defp persist(_config, root, _last, [], _offline?), do: {:ok, root}
+
+  defp persist(config, root, last, steps, offline?) do
+    with :ok <- if(offline?, do: :ok, else: check_expiry(expires_of(last), now(config))),
          shipped = shipped_root(config),
          dir = state_dir(config, shipped),
          {_, adopted} = fold_chain(shipped, read_chain(dir)),
-         :ok <- write_atomic(dir, "roots.json", :json.encode(adopted ++ [env])) do
-      write_root_version(dir, candidate["version"])
-      {:ok, candidate}
+         :ok <- write_atomic(dir, "roots.json", :json.encode(adopted ++ steps)) do
+      write_root_version(dir, last["version"])
+      {:ok, last}
     else
       _ -> {:ok, root}
     end

@@ -366,11 +366,15 @@ defmodule Mix.Tasks.Precompiled.Bundle do
   end
 
   # Wraps a fetch so the bytes Trust verifies are the bytes the bundle
-  # holds: whatever it returned last is kept in this process.
+  # holds: every root document it returned (root.json, and roots/{N}.json
+  # on a walk) is kept in this process, the batch it returned last.
   defp record(:root, fetch) do
     fn url ->
       result = fetch.(url)
-      with {:ok, body} <- result, do: Process.put({__MODULE__, :root}, body)
+
+      with {:ok, body} <- result,
+           do: Process.put({__MODULE__, :root}, [body | Process.get({__MODULE__, :root}, [])])
+
       result
     end
   end
@@ -390,11 +394,25 @@ defmodule Mix.Tasks.Precompiled.Bundle do
     end
   end
 
-  # The served root when Trust adopted it (newer, chained); else the trusted
-  # root's own bytes, which the batch then verified under.
+  # The fetched document of the root Trust adopted (newer, chained), found
+  # by its payload: a walk also fetched the roots before it. Else the
+  # trusted root's own bytes, which the batch then verified under.
   defp root_bytes(trusted_bytes, trusted, in_use) do
-    served = recorded(:root)
-    if in_use != trusted, do: elem(served, 1), else: trusted_bytes
+    fetched = Process.delete({__MODULE__, :root}) || []
+
+    with true <- in_use != trusted,
+         body when is_binary(body) <- Enum.find(fetched, &(root_payload(&1) == in_use)) do
+      body
+    else
+      _ -> trusted_bytes
+    end
+  end
+
+  defp root_payload(body) do
+    %{"payload" => p} = :json.decode(body)
+    :json.decode(Base.url_decode64!(p, padding: false))
+  rescue
+    _ -> nil
   end
 
   ## The plan

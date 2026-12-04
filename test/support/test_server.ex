@@ -134,6 +134,15 @@ defmodule Precompiled.TestServer do
     serve_json(conn, Precompiled.Fixture.get(:root))
   end
 
+  get "/precompiled/roots/:file" do
+    with [_, n] <- Regex.run(~r/\A([1-9][0-9]*)\.json\z/, file),
+         %{} = env <- Map.get(Precompiled.Fixture.get(:roots) || %{}, String.to_integer(n)) do
+      serve_json(conn, env)
+    else
+      _ -> send_resp(conn, 404, "not found")
+    end
+  end
+
   get "/precompiled/batch.json" do
     serve_json(conn, Precompiled.Fixture.get(:batch))
   end

@@ -56,6 +56,11 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
     ]
   end
 
+  defp new_key() do
+    {pub, priv} = :crypto.generate_key(:eddsa, :ed25519)
+    %{keyid: Fixture.sha(pub), public: pub, private: priv}
+  end
+
   defp bundle_files(out), do: out |> Path.join("files") |> File.ls!() |> Enum.sort()
 
   defp shas(builds), do: builds |> Enum.flat_map(&(&1["ebin"] ++ &1["priv"])) |> shas_of()
@@ -234,6 +239,35 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
                :bun_rot,
                store ++ [source: "file://" <> out, root: f.root_path, env: host_env()]
              )
+  end
+
+  # A walk fetches roots/{N}.json after root.json: the bundle still
+  # carries the root in use, not the last document fetched.
+  test "after a walk through roots/N, the served root is bundled", %{tmp_dir: dir} do
+    f = Fixture.new(dir)
+    [k2, k3] = for _ <- 1..2, do: new_key()
+
+    v2 =
+      Fixture.sign(Fixture.root_payload(k2.keyid, k2.public, Fixture.in_a_year(), 2), [f.key, k2])
+
+    v3 =
+      Fixture.sign(Fixture.root_payload(k3.keyid, k3.public, Fixture.in_a_year(), 3), [
+        f.key,
+        k2,
+        k3
+      ])
+
+    Fixture.serve_roots(f, %{2 => v2})
+    Fixture.serve_root(f, v3)
+    a = publish_app(f, dir, :bun_walk, "1.0.0")
+    Fixture.publish(f, %{"bun_walk" => manifest(%{"1.0.0" => [a]})}, signers: [k3])
+
+    out = Path.join(dir, "bundle")
+    Bundle.run(["bun_walk" | pure_args(f, out)])
+
+    bundled = File.read!(Path.join(out, "root.json"))
+    assert bundled == :json.encode(v3) |> IO.iodata_to_binary()
+    assert Fixture.requests_to("/precompiled/roots/2.json") == 1
   end
 
   test "a device report decides the present apps, and the env flags are ignored", %{

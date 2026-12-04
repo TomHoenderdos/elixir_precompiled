@@ -106,6 +106,10 @@ defmodule Precompiled.Fixture do
   @spec serve_root(map(), map()) :: map()
   def serve_root(fixture, root_env), do: put(:root, root_env) && fixture
 
+  @doc "Serves each envelope of `roots` (version => envelope map) at /precompiled/roots/<version>.json."
+  @spec serve_roots(map(), %{pos_integer() => map()}) :: map()
+  def serve_roots(fixture, roots), do: put(:roots, roots) && fixture
+
   # Rotates the served root to a freshly generated key, co-signed by the
   # fixture's original key so it chains from whatever root the caller
   # already trusts — the setup "a newer root signed by the current root is
