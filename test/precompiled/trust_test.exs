@@ -175,7 +175,7 @@ defmodule Precompiled.TrustTest do
       private: priv
     }
 
-    root2 = F.root_payload(k2.keyid, pub, "2031-01-01T00:00:00Z", 2)
+    root2 = F.root_payload(k2.keyid, pub, F.in_a_year(), 2)
     F.serve_root(f, F.sign(root2, [f.key, k2]))
     {:ok, root} = Trust.load_root(config)
     assert {:ok, new_root} = Trust.update_root(config, root, fetch)
@@ -194,7 +194,7 @@ defmodule Precompiled.TrustTest do
       private: priv
     }
 
-    F.serve_root(f, F.sign(F.root_payload(k2.keyid, pub, "2031-01-01T00:00:00Z", 2), [k2]))
+    F.serve_root(f, F.sign(F.root_payload(k2.keyid, pub, F.in_a_year(), 2), [k2]))
     {:ok, root} = Trust.load_root(config)
     assert {:ok, ^root} = Trust.update_root(config, root, fetch)
     refute File.exists?(Path.join(state_dir(config), "roots.json"))
@@ -211,16 +211,14 @@ defmodule Precompiled.TrustTest do
     {:ok, root} = Trust.load_root(config)
 
     missing_threshold =
-      raw_root(keyid, pub, "2031-01-01T00:00:00Z", 2, root: %{"keyids" => [keyid]})
+      raw_root(keyid, pub, F.in_a_year(), 2, root: %{"keyids" => [keyid]})
 
     F.serve_root(f, F.sign(missing_threshold, [f.key, k2]))
     assert {:ok, ^root} = Trust.update_root(config, root, fetch)
     refute File.exists?(Path.join(state_dir(config), "roots.json"))
 
     zero_threshold =
-      raw_root(keyid, pub, "2031-01-01T00:00:00Z", 2,
-        root: %{"keyids" => [keyid], "threshold" => 0}
-      )
+      raw_root(keyid, pub, F.in_a_year(), 2, root: %{"keyids" => [keyid], "threshold" => 0})
 
     F.serve_root(f, F.sign(zero_threshold, [f.key, k2]))
     assert {:ok, ^root} = Trust.update_root(config, root, fetch)
@@ -240,7 +238,8 @@ defmodule Precompiled.TrustTest do
     payload =
       :json.encode(%{
         "version" => 2,
-        "expires" => "2031-01-01T00:00:00Z",
+        "issued" => DateTime.to_iso8601(DateTime.utc_now()),
+        "expires" => F.in_a_year(),
         "keys" => %{keyid => %{"type" => "ed25519", "public" => F.b64(short_pub)}},
         "roles" => %{
           "root" => %{"keyids" => [keyid], "threshold" => 1},
@@ -313,10 +312,12 @@ defmodule Precompiled.TrustTest do
   end
 
   # Builds a root payload like F.root_payload/4 but lets the caller override
-  # the "root" role's shape (to exercise a missing/zero threshold).
+  # the "root" role's shape (to exercise a missing/zero threshold). It has
+  # valid dates, so only the role's shape can refuse it.
   defp raw_root(keyid, public, expires, version, root: root_role) do
     :json.encode(%{
       "version" => version,
+      "issued" => DateTime.to_iso8601(DateTime.utc_now()),
       "expires" => expires,
       "keys" => %{keyid => %{"type" => "ed25519", "public" => F.b64(public)}},
       "roles" => %{
@@ -364,7 +365,7 @@ defmodule Precompiled.TrustTest do
     # R19: adopting a new root for source A is state kept per source too;
     # it must not raise source B's root_version floor.
     k2 = key()
-    F.serve_root(f, root_env(k2, 2, "2031-01-01T00:00:00Z", [f.key, k2]))
+    F.serve_root(f, root_env(k2, 2, F.in_a_year(), [f.key, k2]))
     assert {:ok, %{"version" => 2}} = Trust.update_root(config, root, fetch)
     assert File.exists?(Path.join(state_dir(config), "root_version"))
     refute File.exists?(Path.join(state_dir(other), "root_version"))
@@ -378,7 +379,7 @@ defmodule Precompiled.TrustTest do
   } do
     {pub, priv} = :crypto.generate_key(:eddsa, :ed25519)
     k2 = %{keyid: F.sha(pub), public: pub, private: priv}
-    F.serve_root(f, F.sign(F.root_payload(k2.keyid, pub, "2031-01-01T00:00:00Z", 2), [f.key, k2]))
+    F.serve_root(f, F.sign(F.root_payload(k2.keyid, pub, F.in_a_year(), 2), [f.key, k2]))
     {:ok, root} = Trust.load_root(config)
     {:ok, rotated} = Trust.update_root(config, root, fetch)
     F.publish(f, %{}, sequence: 4, signers: [k2])
@@ -410,11 +411,11 @@ defmodule Precompiled.TrustTest do
     k3 = key()
     {:ok, v1} = Trust.load_root(config)
 
-    F.serve_root(f, root_env(k2, 2, "2031-01-01T00:00:00Z", [f.key, k2]))
+    F.serve_root(f, root_env(k2, 2, F.in_a_year(), [f.key, k2]))
     assert {:ok, v2} = Trust.update_root(config, v1, fetch)
     assert version(v2) == 2
 
-    F.serve_root(f, root_env(k3, 3, "2031-01-01T00:00:00Z", [k2, k3]))
+    F.serve_root(f, root_env(k3, 3, F.in_a_year(), [k2, k3]))
     assert {:ok, v3} = Trust.update_root(config, v2, fetch)
     assert version(v3) == 3
 
@@ -429,7 +430,7 @@ defmodule Precompiled.TrustTest do
   test "a self-signed root dropped into roots.json is ignored", %{config: config} do
     k9 = key()
     {:ok, v1} = Trust.load_root(config)
-    write_chain(config, [root_env(k9, 9, "2031-01-01T00:00:00Z", [k9])])
+    write_chain(config, [root_env(k9, 9, F.in_a_year(), [k9])])
     assert {:ok, ^v1} = Trust.load_root(config)
   end
 
@@ -446,7 +447,7 @@ defmodule Precompiled.TrustTest do
     }
 
     k2 = key()
-    write_chain(config, [root_env(k2, 2, "2031-01-01T00:00:00Z", [f.key, k2])])
+    write_chain(config, [root_env(k2, 2, F.in_a_year(), [f.key, k2])])
 
     assert {:ok, v2} = Trust.load_root(config)
     assert version(v2) == 2
@@ -463,7 +464,7 @@ defmodule Precompiled.TrustTest do
 
     write_chain(config, [
       root_env(k2, 2, "2020-01-01T00:00:00Z", [f.key, k2]),
-      root_env(k3, 3, "2031-01-01T00:00:00Z", [k2, k3])
+      root_env(k3, 3, F.in_a_year(), [k2, k3])
     ])
 
     File.write!(Path.join(state_dir(config), "root_version"), "3")
@@ -477,7 +478,7 @@ defmodule Precompiled.TrustTest do
     k3 = key()
 
     write_chain(config, [
-      root_env(k2, 2, "2031-01-01T00:00:00Z", [f.key, k2]),
+      root_env(k2, 2, F.in_a_year(), [f.key, k2]),
       root_env(k3, 3, "2020-01-01T00:00:00Z", [k2, k3])
     ])
 
@@ -496,7 +497,7 @@ defmodule Precompiled.TrustTest do
 
     write_chain(config, [
       root_env(k2, 2, "2020-01-01T00:00:00Z", [k2]),
-      root_env(k3, 3, "2031-01-01T00:00:00Z", [k2, k3])
+      root_env(k3, 3, F.in_a_year(), [k2, k3])
     ])
 
     assert {:ok, ^v1} = Trust.load_root(config)
@@ -513,13 +514,13 @@ defmodule Precompiled.TrustTest do
 
     write_chain(config, [
       root_env(k2, 2, "2020-01-01T00:00:00Z", [f.key, k2]),
-      root_env(k3, 3, "2031-01-01T00:00:00Z", [k2, k3])
+      root_env(k3, 3, F.in_a_year(), [k2, k3])
     ])
 
     {:ok, v3} = Trust.load_root(config)
     assert version(v3) == 3
 
-    F.serve_root(f, root_env(k4, 4, "2031-01-01T00:00:00Z", [k3, k4]))
+    F.serve_root(f, root_env(k4, 4, F.in_a_year(), [k3, k4]))
     assert {:ok, v4} = Trust.update_root(config, v3, fetch)
     assert version(v4) == 4
 
@@ -535,9 +536,9 @@ defmodule Precompiled.TrustTest do
     {:ok, v1} = Trust.load_root(config)
 
     write_chain(config, [
-      root_env(k2, 2, "2031-01-01T00:00:00Z", [f.key, k2]),
-      root_env(k3, 3, "2031-01-01T00:00:00Z", [k3]),
-      root_env(k4, 4, "2031-01-01T00:00:00Z", [k3, k4])
+      root_env(k2, 2, F.in_a_year(), [f.key, k2]),
+      root_env(k3, 3, F.in_a_year(), [k3]),
+      root_env(k4, 4, F.in_a_year(), [k3, k4])
     ])
 
     assert {:ok, v2} = Trust.load_root(config)
@@ -1226,5 +1227,154 @@ defmodule Precompiled.TrustTest do
     ahead = Map.put(config, :clock_offset_seconds, 7200)
     assert {:ok, ^v1} = Trust.update_root(ahead, v1, fetch)
     assert {:ok, %{"version" => 2}} = Trust.update_root(config, v1, fetch)
+  end
+
+  describe "root dates" do
+    # A root payload from raw fields, signed by `signers`.
+    defp raw_v2(f, fields, signers, root_keys \\ nil, root_threshold \\ 1) do
+      k2 = hd(signers -- [f.key])
+      root_keys = root_keys || [k2]
+
+      keys =
+        Map.new(Enum.uniq(root_keys ++ [k2]), fn k ->
+          {k.keyid,
+           %{"type" => "ed25519", "public" => Base.url_encode64(k.public, padding: false)}}
+        end)
+
+      doc =
+        Map.merge(
+          %{
+            "version" => 2,
+            "keys" => keys,
+            "roles" => %{
+              "root" => %{
+                "keyids" => Enum.map(root_keys, & &1.keyid),
+                "threshold" => root_threshold
+              },
+              "batch" => %{"keyids" => [k2.keyid], "threshold" => 1}
+            }
+          },
+          fields
+        )
+
+      F.sign(IO.iodata_to_binary(:json.encode(doc)), signers)
+    end
+
+    defp at(seconds), do: iso(DateTime.add(DateTime.utc_now(), seconds, :second))
+
+    test "a served root without issued, or living over 400 days, is not adopted", %{
+      config: config,
+      f: f,
+      fetch: fetch
+    } do
+      k2 = key()
+      {:ok, v1} = Trust.load_root(config)
+
+      for fields <- [
+            %{"expires" => at(86_400)},
+            %{"issued" => at(-60), "expires" => at(401 * 86_400)},
+            %{"issued" => at(-60), "expires" => at(-120)}
+          ] do
+        F.serve_root(f, raw_v2(f, fields, [f.key, k2]))
+        assert {:ok, ^v1} = Trust.update_root(config, v1, fetch), inspect(fields)
+      end
+
+      F.serve_root(
+        f,
+        raw_v2(f, %{"issued" => at(-60), "expires" => at(399 * 86_400)}, [f.key, k2])
+      )
+
+      assert {:ok, %{"version" => 2}} = Trust.update_root(config, v1, fetch)
+    end
+
+    test "a served root issued more than 300 s ahead is not adopted", %{
+      config: config,
+      f: f,
+      fetch: fetch
+    } do
+      k2 = key()
+      {:ok, v1} = Trust.load_root(config)
+
+      F.serve_root(
+        f,
+        raw_v2(f, %{"issued" => at(3600), "expires" => at(300 * 86_400)}, [f.key, k2])
+      )
+
+      assert {:ok, ^v1} = Trust.update_root(config, v1, fetch)
+
+      F.serve_root(
+        f,
+        raw_v2(f, %{"issued" => at(200), "expires" => at(300 * 86_400)}, [f.key, k2])
+      )
+
+      assert {:ok, %{"version" => 2}} = Trust.update_root(config, v1, fetch)
+    end
+
+    # A device whose clock is behind names its clock.
+    test "a shipped root issued in the future is a clock refusal", %{tmp_dir: dir} do
+      d = Path.join(dir, "ahead")
+      File.mkdir_p!(d)
+      f = F.new(d, root_version: 2, root_expires: at(400 * 86_400))
+
+      config = %{
+        source: F.base_url(),
+        except: [],
+        root_path: f.root_path,
+        home: Path.join(dir, "h")
+      }
+
+      assert {:error, "clock: root issued at " <> _ = why} = Trust.load_root(config)
+      assert Trust.clock_refusal?(why)
+      assert {:ok, _} = Trust.load_root(Map.put(config, :clock_offset_seconds, 40 * 86_400))
+    end
+
+    test "a shipped root of version 2 without issued is invalid; version 1 needs none", %{
+      tmp_dir: dir
+    } do
+      k = key()
+
+      doc = %{
+        "version" => 2,
+        "expires" => at(86_400),
+        "keys" => %{
+          k.keyid => %{
+            "type" => "ed25519",
+            "public" => Base.url_encode64(k.public, padding: false)
+          }
+        },
+        "roles" => %{
+          "root" => %{"keyids" => [k.keyid], "threshold" => 1},
+          "batch" => %{"keyids" => [k.keyid], "threshold" => 1}
+        }
+      }
+
+      path = Path.join(dir, "v2-no-issued.json")
+      File.write!(path, :json.encode(F.sign(IO.iodata_to_binary(:json.encode(doc)), [k])))
+      config = %{source: F.base_url(), except: [], root_path: path, home: Path.join(dir, "h")}
+      assert {:error, "root document at " <> rest} = Trust.load_root(config)
+      assert rest =~ "invalid"
+
+      v1 = Path.join(dir, "v1-no-issued.json")
+      payload = IO.iodata_to_binary(:json.encode(Map.put(doc, "version", 1)))
+      File.write!(v1, :json.encode(F.sign(payload, [k])))
+      assert {:ok, %{"version" => 1}} = Trust.load_root(%{config | root_path: v1})
+    end
+
+    # A threshold above the key count can never be met.
+    test "a root role of two keys and threshold 3, signed by both, is not adopted", %{
+      config: config,
+      f: f,
+      fetch: fetch
+    } do
+      k2 = key()
+      k3 = key()
+      {:ok, v1} = Trust.load_root(config)
+
+      env =
+        raw_v2(f, %{"issued" => at(-60), "expires" => at(86_400)}, [f.key, k2, k3], [k2, k3], 3)
+
+      F.serve_root(f, env)
+      assert {:ok, ^v1} = Trust.update_root(config, v1, fetch)
+    end
   end
 end

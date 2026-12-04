@@ -28,6 +28,7 @@ defmodule Precompiled.Trust do
   @root_expired "expired at "
   @clock_before "clock is before "
   @issued_ahead "clock: batch issued at "
+  @root_issued_ahead "clock: root issued at "
   @stale "batch stale: issued "
   @batch_expired "batch expired at "
 
@@ -37,12 +38,18 @@ defmodule Precompiled.Trust do
 
   @doc false
   # True for a refusal the clock explains: an expired batch or root, a
-  # batch issued in the future or more than 24 h ago, a clock before this
+  # batch or root issued in the future, a batch issued more than 24 h ago, a clock before this
   # library's build. A device whose clock is not NTP-synchronized names
   # the clock for these.
   @spec clock_refusal?(String.t()) :: boolean()
   def clock_refusal?(why) when is_binary(why) do
-    String.starts_with?(why, [@clock_before, @issued_ahead, @stale, @batch_expired]) or
+    String.starts_with?(why, [
+      @clock_before,
+      @issued_ahead,
+      @root_issued_ahead,
+      @stale,
+      @batch_expired
+    ]) or
       String.starts_with?(why, "cached root " <> @root_expired) or
       (String.starts_with?(why, "root document at ") and
          String.contains?(why, " " <> @root_expired))
@@ -186,7 +193,8 @@ defmodule Precompiled.Trust do
   """
   @spec load_root(map(), keyword()) :: {:ok, root()} | {:error, String.t()}
   def load_root(config, opts \\ []) do
-    with {:ok, shipped} <- read_shipped(config.root_path) do
+    with {:ok, shipped} <-
+           read_shipped(config.root_path, if(offline?(opts), do: nil, else: now(config))) do
       dir = state_dir(config, shipped)
       {root, adopted} = fold_chain(shipped, read_chain(dir))
 
@@ -226,12 +234,24 @@ defmodule Precompiled.Trust do
 
   defp version_regression(_dir, _root), do: :ok
 
-  defp read_shipped(path) do
+  # The shipped root's dates are judged like a served root's (root_dates/2):
+  # `now` is nil on the offline path, where no clock is read.
+  defp read_shipped(path, now) do
     with {:ok, body} <- File.read(path),
          {:ok, env} <- safe_decode(body),
          {:ok, payload} <- self_verify(env),
-         {:ok, root} <- safe_decode(payload) do
-      {:ok, root}
+         {:ok, %{} = root} <- safe_decode(payload) do
+      case root_dates(root, now) do
+        :ok ->
+          {:ok, root}
+
+        {:error, {:ahead, issued}} ->
+          {:error, "#{@root_issued_ahead}#{issued} is in the future (root document at #{path})"}
+
+        {:error, :dates} ->
+          {:error,
+           "root document at #{path} is invalid: no issued time, or a lifetime over 400 days"}
+      end
     else
       _ -> {:error, "root document at #{path} is invalid"}
     end
@@ -253,7 +273,7 @@ defmodule Precompiled.Trust do
   defp fold_chain(shipped, envs) do
     {root, adopted} =
       Enum.reduce_while(envs, {shipped, []}, fn env, {current, adopted} ->
-        case chain_step(env, current) do
+        case chain_step(env, current, nil) do
           {:ok, next} -> {:cont, {next, [env | adopted]}}
           :error -> {:halt, {current, adopted}}
         end
@@ -263,13 +283,16 @@ defmodule Precompiled.Trust do
   end
 
   # A root may follow `current` when it verifies under its own root role and
-  # under current's, and is newer.
-  defp chain_step(env, current) do
+  # under current's, is newer, and its dates hold (root_dates/2). `now` is
+  # nil where no clock is read: the fold of roots already adopted, and the
+  # offline path.
+  defp chain_step(env, current, now) do
     {keys, t} = root_keys(current, "root")
 
     with {:ok, payload} <- self_verify(env),
-         {:ok, root} <- safe_decode(payload),
+         {:ok, %{} = root} <- safe_decode(payload),
          true <- newer?(root, current),
+         :ok <- root_dates(root, now),
          {:ok, _} <- verify_envelope(env, keys, t) do
       {:ok, root}
     else
@@ -280,8 +303,10 @@ defmodule Precompiled.Trust do
   # A served root becomes the root in use, so it must also be unexpired,
   # except on the offline path, where root expiry plays no part.
   defp adopt(env, current, offline?, config) do
-    with {:ok, root} <- chain_step(env, current),
-         :ok <- if(offline?, do: :ok, else: check_expiry(expires_of(root), now(config))) do
+    now = if offline?, do: nil, else: now(config)
+
+    with {:ok, root} <- chain_step(env, current, now),
+         :ok <- if(offline?, do: :ok, else: check_expiry(expires_of(root), now)) do
       {:ok, root}
     end
   end
@@ -428,6 +453,7 @@ defmodule Precompiled.Trust do
   @max_age_seconds 24 * 3600
   @max_future_skew_seconds 300
   @max_lifetime_seconds 30 * 86_400
+  @max_root_lifetime_seconds 400 * 86_400
   # A clock earlier than the moment this library was compiled is wrong; the
   # freshness checks cannot be trusted on it.
   @clock_floor DateTime.utc_now() |> DateTime.truncate(:second)
@@ -449,6 +475,25 @@ defmodule Precompiled.Trust do
       :second,
       Calendar.UTCOnlyTimeZoneDatabase
     )
+  end
+
+  # Every root after version 1 carries `issued`, lives more than 0 and at
+  # most 400 days, and, where a clock is read (`now` not nil), is not issued
+  # more than 300 s ahead of it. Version 1 never had `issued` and needs none:
+  # it is only ever a shipped anchor, never a chain step (a step must be
+  # newer than the root before it).
+  defp root_dates(%{"version" => 1} = root, _now) when not is_map_key(root, "issued"), do: :ok
+
+  defp root_dates(root, now) do
+    with {:ok, issued} <- safe_parse_iso8601(root["issued"]),
+         {:ok, expires} <- safe_parse_iso8601(root["expires"]),
+         true <- DateTime.diff(expires, issued, :second) in 1..@max_root_lifetime_seconds do
+      if now != nil and DateTime.diff(issued, now, :second) > @max_future_skew_seconds,
+        do: {:error, {:ahead, root["issued"]}},
+        else: :ok
+    else
+      _ -> {:error, :dates}
+    end
   end
 
   # :source_unreachable is set when the source could not be reached and

@@ -52,9 +52,31 @@ defmodule Precompiled.Fixture do
            Map.put(roles, "offline", %{"keyids" => [k.keyid], "threshold" => 1})}
       end
 
-    :json.encode(%{"version" => version, "expires" => expires, "keys" => keys, "roles" => roles})
-    |> IO.iodata_to_binary()
+    doc = %{"version" => version, "expires" => expires, "keys" => keys, "roles" => roles}
+
+    # Every root after version 1 carries `issued`; the client caps
+    # `expires - issued` at 400 days. A year before `expires` keeps any
+    # expiry within that, and in the past for one at most a year ahead.
+    doc = if version >= 2, do: Map.put(doc, "issued", issued_for(expires)), else: doc
+
+    :json.encode(doc) |> IO.iodata_to_binary()
   end
+
+  defp issued_for(expires) do
+    case DateTime.from_iso8601(expires) do
+      {:ok, dt, _} -> dt |> DateTime.add(-365, :day) |> DateTime.to_iso8601()
+      _ -> expires
+    end
+  end
+
+  @doc "An ISO 8601 instant a year from now: the expiry of a root that must chain (version 2 and up)."
+  @spec in_a_year() :: String.t()
+  def in_a_year(),
+    do:
+      DateTime.utc_now()
+      |> DateTime.add(365, :day)
+      |> DateTime.truncate(:second)
+      |> DateTime.to_iso8601()
 
   # A bundle's offline.json: `packages` (name => manifest sha) signed by
   # `opts[:signers]`, the fixture's offline key by default. `opts[:extra]`
@@ -92,7 +114,7 @@ defmodule Precompiled.Fixture do
   @spec rotate_root(map(), keyword()) :: map()
   def rotate_root(fixture, opts) do
     version = Keyword.fetch!(opts, :version)
-    expires = Keyword.get(opts, :expires, "2031-01-01T00:00:00Z")
+    expires = Keyword.get(opts, :expires, in_a_year())
     {pub, priv} = :crypto.generate_key(:eddsa, :ed25519)
     k2 = %{keyid: sha(pub), public: pub, private: priv}
     root = root_payload(k2.keyid, pub, expires, version)

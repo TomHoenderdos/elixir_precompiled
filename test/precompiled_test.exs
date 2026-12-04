@@ -2262,7 +2262,7 @@ defmodule PrecompiledTest do
       assert f.offline_key == nil
       k2 = new_key()
       offline = new_key()
-      root2 = Fixture.root_payload(k2.keyid, k2.public, "2031-01-01T00:00:00Z", 2, offline)
+      root2 = Fixture.root_payload(k2.keyid, k2.public, Fixture.in_a_year(), 2, offline)
       root2_env = Fixture.sign(root2, [f.key, k2])
       build = publish_app(f, dir, :demo_rot, "1.0.0")
 
@@ -2411,7 +2411,7 @@ defmodule PrecompiledTest do
       # Online, the source serves a fresh root that chains from the
       # expired one, and the batch is signed under it.
       k3 = new_key()
-      root3 = Fixture.root_payload(k3.keyid, k3.public, "2031-01-01T00:00:00Z", 3)
+      root3 = Fixture.root_payload(k3.keyid, k3.public, Fixture.in_a_year(), 3)
       Fixture.serve_root(f, Fixture.sign(root3, [k2, k3]))
 
       Fixture.publish(f, %{"demo_rx2" => manifest(%{"1.0.0" => [x2]})},
