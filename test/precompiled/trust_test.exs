@@ -1552,8 +1552,8 @@ defmodule Precompiled.TrustTest do
         end)
 
       assert out =~
-               "the source serves root version 200; the walk stopped at its limit of 64 steps, " <>
-                 "on root version 65"
+               "the source serves root version 200; the root walk reached its limit of 64 steps " <>
+                 "at root version 65"
 
       refute out =~ "missing"
 
@@ -1566,6 +1566,36 @@ defmodule Precompiled.TrustTest do
         end)
 
       assert out =~ "roots/81.json is missing or does not follow root version 80"
+    end
+
+    # The root at the limit is expired: nothing is adopted, and the line
+    # promises nothing.
+    test "a walk that reaches its limit on an expired root adopts nothing, promises nothing", %{
+      config: config,
+      f: f,
+      fetch: fetch
+    } do
+      past = iso(DateTime.add(DateTime.utc_now(), -60, :second))
+
+      roots =
+        Map.new(2..80, fn
+          65 -> {65, root_env(f.key, 65, past, [f.key])}
+          v -> {v, root_env(f.key, v, F.in_a_year(), [f.key])}
+        end)
+
+      F.serve_roots(f, roots)
+      k = key()
+      F.serve_root(f, root_env(k, 200, F.in_a_year(), [k]))
+      {:ok, v1} = Trust.load_root(config)
+
+      out =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert {:ok, ^v1} = Trust.update_root(config, v1, fetch)
+        end)
+
+      assert out =~ "the root walk reached its limit of 64 steps at root version 65"
+      refute out =~ "walks on"
+      refute out =~ "missing"
     end
 
     test "the next version alone costs one request: no walk", %{

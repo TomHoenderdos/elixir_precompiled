@@ -442,15 +442,16 @@ defmodule Precompiled.Trust do
 
   # Roots are contiguous on the wire: a served root more than one version
   # past where the walk stopped means a missing or broken roots/{N}.json,
-  # unless the walk stopped at its step limit, which the next update walks
-  # on from.
+  # unless the walk stopped at its step limit. That line promises nothing:
+  # the steps are adopted only when the root at the limit is unexpired
+  # (persist/5).
   defp report_gap(served, %{"version" => v}, %{"version" => from})
        when is_integer(v) and is_integer(from) and served > v + 1 do
     if v == from + @max_walk,
       do:
         Output.warning(
-          "precompiled: the source serves root version #{served}; the walk stopped at its " <>
-            "limit of #{@max_walk} steps, on root version #{v}; the next check walks on"
+          "precompiled: the source serves root version #{served}; the root walk reached " <>
+            "its limit of #{@max_walk} steps at root version #{v}"
         ),
       else:
         Output.warning(
