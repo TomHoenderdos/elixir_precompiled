@@ -54,14 +54,14 @@ defmodule Precompiled.TrustTest do
     File.write!(Path.join(dir, "state"), "9")
     File.write!(Path.join(dir, "batch.json"), "nine")
 
-    assert :ok = Trust.write_state(dir, 5)
+    assert :ok = Trust.write_state(dir, 5, "t")
     assert File.read!(Path.join(dir, "state")) == "9"
-    assert :ok = Trust.cache_batch(dir, "five", nil, 5)
+    assert :ok = Trust.cache_batch(dir, "five", nil, 5, "t")
     assert File.read!(Path.join(dir, "batch.json")) == "nine"
 
-    assert :ok = Trust.write_state(dir, 10)
+    assert :ok = Trust.write_state(dir, 10, "t")
     assert File.read!(Path.join(dir, "state")) == "10"
-    assert :ok = Trust.cache_batch(dir, "ten", nil, 10)
+    assert :ok = Trust.cache_batch(dir, "ten", nil, 10, "t")
     assert File.read!(Path.join(dir, "batch.json")) == "ten"
   end
 
@@ -1642,6 +1642,81 @@ defmodule Precompiled.TrustTest do
       F.publish(f, %{}, sequence: 5, signers: [k4])
       assert {:ok, %{sequence: 5}} = run_fetch(config)
       assert {:ok, %{"version" => 4}} = Trust.load_root(config)
+    end
+  end
+
+  describe "a sequence floor scoped to the batch role (TUF 5.3.11)" do
+    # Floor 10^9 under batch role X (the fixture's key); a root rotating to
+    # batch role Y; a Y batch at 5 is accepted; an X batch at 10^9 - 1 is
+    # refused for its signature, not its sequence.
+    test "a new batch role starts a new count", %{config: config, f: f, fetch: fetch} do
+      F.publish(f, %{}, sequence: 1_000_000_000)
+      {:ok, v1} = Trust.load_root(config)
+
+      assert {:ok, %{sequence: 1_000_000_000}} =
+               Trust.fetch_batch_cached(config, v1, &cond_fetch/2)
+
+      k2 = key()
+      F.serve_root(f, root_env(k2, 2, F.in_a_year(), [f.key, k2]))
+      {:ok, v2} = Trust.update_root(config, v1, fetch)
+      F.publish(f, %{}, sequence: 5, signers: [k2])
+      assert {:ok, %{sequence: 5}} = Trust.fetch_batch_cached(config, v2, &cond_fetch/2)
+
+      F.publish(f, %{}, sequence: 999_999_999, signers: [f.key])
+
+      assert {:error, "batch signature invalid"} =
+               Trust.fetch_batch_cached(config, v2, &cond_fetch/2)
+    end
+
+    test "the same role keeps its floor", %{config: config, f: f} do
+      F.publish(f, %{}, sequence: 9)
+      {:ok, v1} = Trust.load_root(config)
+      assert {:ok, _} = Trust.fetch_batch_cached(config, v1, &cond_fetch/2)
+      F.publish(f, %{}, sequence: 8)
+
+      assert {:error, "batch sequence 8 is older than 9"} =
+               Trust.fetch_batch_cached(config, v1, &cond_fetch/2)
+    end
+
+    test "a state dir from before 1.0 (no state_role): its floor holds for any role", %{
+      tmp_dir: dir
+    } do
+      d = Path.join(dir, "legacy")
+      File.mkdir_p!(d)
+      File.write!(Path.join(d, "state"), "40")
+      assert Trust.floor(d, "aaaa") == 40
+      assert Trust.floor(d, "bbbb") == 40
+    end
+
+    test "a crash between the two writes never refuses the new role's batches", %{tmp_dir: dir} do
+      d = Path.join(dir, "torn")
+      File.mkdir_p!(d)
+      # The new role's sequence written, its tag not yet: the old tag remains.
+      File.write!(Path.join(d, "state"), "5")
+      File.write!(Path.join(d, "state_role"), "old")
+      assert Trust.floor(d, "new") == 0
+      assert :ok = Trust.write_state(d, 6, "new")
+      assert Trust.floor(d, "new") == 6
+      assert Trust.floor(d, "old") == 0
+    end
+
+    test "role_tag ignores keyid order" do
+      [a, b] = [key(), key()]
+      pub = &Base.url_encode64(&1.public, padding: false)
+
+      keys = %{
+        a.keyid => %{"type" => "ed25519", "public" => pub.(a)},
+        b.keyid => %{"type" => "ed25519", "public" => pub.(b)}
+      }
+
+      root = fn ids ->
+        %{"keys" => keys, "roles" => %{"batch" => %{"keyids" => ids, "threshold" => 1}}}
+      end
+
+      assert Trust.role_tag(root.([a.keyid, b.keyid])) ==
+               Trust.role_tag(root.([b.keyid, a.keyid]))
+
+      refute Trust.role_tag(root.([a.keyid])) == Trust.role_tag(root.([a.keyid, b.keyid]))
     end
   end
 end

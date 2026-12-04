@@ -492,7 +492,7 @@ defmodule Precompiled.Trust do
   defp unix_now(config), do: DateTime.to_unix(now(config))
 
   # Keeps the higher of what was already stored and the newly adopted
-  # version, like `write_state/2`. A failure here must not unwind the root
+  # version, like `write_state/3`. A failure here must not unwind the root
   # this call already adopted and is about to return, so it is only logged.
   defp write_root_version(dir, version) do
     stored = read_counter(Path.join(dir, "root_version"), "root version")
@@ -650,7 +650,7 @@ defmodule Precompiled.Trust do
 
       {:ok, body, etag} when is_binary(body) ->
         with {:ok, batch} <- verify_batch(config, root, body, dir) do
-          cache_batch(dir, body, etag, batch.sequence)
+          cache_batch(dir, body, etag, batch.sequence, role_tag(root))
           {:ok, batch}
         end
 
@@ -733,12 +733,13 @@ defmodule Precompiled.Trust do
   @doc false
   # The body first, then its ETag, each written atomically. An old ETag
   # left next to a new body names the old body's sha and is ignored.
-  # A concurrent run that already verified a newer sequence (the state
-  # file, re-read right before the write, is past this batch's) keeps its
-  # batch: this one would only be refused as older by the next run.
-  @spec cache_batch(Path.t(), binary(), String.t() | nil, integer()) :: :ok
-  def cache_batch(dir, body, etag, seq) do
-    if read_counter(Path.join(dir, "state"), "sequence") > seq,
+  # A concurrent run that already verified a newer sequence under the same
+  # batch role `tag` (the floor, re-read right before the write, is past
+  # this batch's) keeps its batch: this one would only be refused as older
+  # by the next run.
+  @spec cache_batch(Path.t(), binary(), String.t() | nil, integer(), String.t()) :: :ok
+  def cache_batch(dir, body, etag, seq, tag) do
+    if floor(dir, tag) > seq,
       do: :ok,
       else: write_cache(dir, body, etag)
   end
@@ -762,6 +763,7 @@ defmodule Precompiled.Trust do
 
   defp verify_batch(config, root, body, dir) do
     {keys, t} = root_keys(root, "batch")
+    tag = role_tag(root)
 
     with {:ok, payload} <- verify_envelope(body, keys, t) |> or_error("batch signature invalid"),
          {:ok, decoded} <- safe_decode(payload) |> or_error("batch malformed"),
@@ -774,8 +776,8 @@ defmodule Precompiled.Trust do
          :ok <- lifetime(issued_at, expires_at),
          :ok <- fresh(issued_at, now, Map.get(config, :bundle, false)),
          :ok <- not_expired(expires_at, now),
-         :ok <- monotonic(dir, seq),
-         :ok <- write_state(dir, seq) do
+         :ok <- monotonic(dir, seq, tag),
+         :ok <- write_state(dir, seq, tag) do
       {:ok, Map.merge(%{sequence: seq, manifests: manifests}, extra)}
     end
   end
@@ -820,16 +822,45 @@ defmodule Precompiled.Trust do
   end
 
   @doc false
-  # Written like roots.json, so a crash mid-write never leaves a torn
-  # sequence number behind. The floor is re-read right before the write and
-  # only ever raised: a run sharing this home that adopted a newer sequence
-  # since monotonic/2 looked keeps its floor.
-  @spec write_state(Path.t(), integer()) :: :ok | {:error, String.t()}
-  def write_state(dir, seq) do
+  # The batch role a floor belongs to: its sorted keyids and threshold.
+  @spec role_tag(root()) :: String.t()
+  def role_tag(root) do
+    {keys, t} = root_keys(root, "batch")
+    ids = keys |> Map.keys() |> Enum.sort() |> Enum.join(",")
+    binary_part(sha256_hex(ids <> "|" <> to_string(t)), 0, 16)
+  end
+
+  @doc false
+  # The sequence floor for batches verified under the batch role `tag`. A
+  # floor another role set does not bind this one (TUF 5.3.11: a floor a
+  # revoked key pushed up must not outlive the key); a floor with no
+  # recorded role (written before 1.0) binds every role.
+  @spec floor(Path.t(), String.t()) :: non_neg_integer()
+  def floor(dir, tag) do
     stored = read_counter(Path.join(dir, "state"), "sequence")
 
-    case write_atomic(dir, "state", Integer.to_string(max(stored, seq))) do
-      :ok -> :ok
+    case File.read(Path.join(dir, "state_role")) do
+      {:ok, role} -> if String.trim(role) == tag, do: stored, else: 0
+      _ -> stored
+    end
+  end
+
+  @doc false
+  # Written like roots.json, so a crash mid-write never leaves a torn
+  # sequence number behind. The floor is re-read right before the write and
+  # only ever raised within one batch role: a run sharing this home that
+  # adopted a newer sequence since monotonic/3 looked keeps its floor. The
+  # sequence is written first, then its role: a crash between the two
+  # leaves the old role's tag, so the new role reads a floor of 0 and is
+  # never refused, and the next write records both.
+  @spec write_state(Path.t(), integer(), String.t()) :: :ok | {:error, String.t()}
+  def write_state(dir, seq, tag) do
+    stored = floor(dir, tag)
+
+    with :ok <- write_atomic(dir, "state", Integer.to_string(max(stored, seq))),
+         :ok <- write_atomic(dir, "state_role", tag) do
+      :ok
+    else
       {:error, reason} -> {:error, "state dir unwritable: #{inspect(reason)}"}
     end
   end
@@ -1013,7 +1044,7 @@ defmodule Precompiled.Trust do
     end)
   end
 
-  # Checked against the floor, then the floor is raised; like write_state/2
+  # Checked against the floor, then the floor is raised; like write_state/3
   # it is re-read right before the write and never lowered.
   defp offline_floor(dir, seq) do
     path = Path.join(dir, "offline_state")
@@ -1049,8 +1080,8 @@ defmodule Precompiled.Trust do
 
   defp safe_parse_iso8601(_), do: :error
 
-  defp monotonic(dir, seq) do
-    stored = read_counter(Path.join(dir, "state"), "sequence")
+  defp monotonic(dir, seq, tag) do
+    stored = floor(dir, tag)
     if seq >= stored, do: :ok, else: {:error, "batch sequence #{seq} is older than #{stored}"}
   end
 
