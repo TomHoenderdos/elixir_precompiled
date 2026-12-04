@@ -777,4 +777,20 @@ defmodule ChainTest.MirrorTest do
       refute Map.has_key?(entry, :proxied)
     end
   end
+
+  test "roots/N.json is a route; roots/0.json and roots/x.json are not", %{tmp_dir: tmp} do
+    dir = Path.join(tmp, "roots-route")
+    File.mkdir_p!(Path.join(dir, "roots"))
+    File.write!(Path.join(dir, "roots/2.json"), "{}")
+    File.write!(Path.join(dir, "roots/0.json"), "{}")
+    {:ok, m} = Mirror.start(dir)
+
+    try do
+      assert {:ok, "{}"} = HTTP.get(m.url <> "/roots/2.json", 5_000)
+      assert {:error, _} = HTTP.get(m.url <> "/roots/0.json", 5_000)
+      assert {:error, _} = HTTP.get(m.url <> "/roots/x.json", 5_000)
+    after
+      Mirror.stop(m)
+    end
+  end
 end

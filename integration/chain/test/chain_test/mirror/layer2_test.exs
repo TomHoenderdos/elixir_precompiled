@@ -6,9 +6,9 @@ defmodule ChainTest.Mirror.Layer2Test do
   use ExUnit.Case, async: true
 
   alias ChainTest.Conformance.Setup
-  alias ChainTest.Conformance.Setup.AdoptedRoot
+  alias ChainTest.Conformance.Setup.{AdoptedRoot, ScopedFloor}
   alias ChainTest.{Layer2Fixture, Synthetic, TestKey}
-  alias ChainTest.Mirror.{Forge, TestBatch, Transform}
+  alias ChainTest.Mirror.{Forge, TestBatch, TestRoots, Transform}
 
   @moduletag :tmp_dir
 
@@ -315,6 +315,79 @@ defmodule ChainTest.Mirror.Layer2Test do
       assert AdoptedRoot.test_root_only?()
       ctx = %{source: "http://127.0.0.1:1", root: "/nonexistent", mirrors: []}
       assert {:error, _} = Setup.run({AdoptedRoot, %{}}, tmp, Map.put(snap, :case, ctx))
+    end
+  end
+
+  describe "TestRoots" do
+    test "root.json is the named test root; roots/N what the case names, else a 404", %{
+      s: s,
+      batch: batch
+    } do
+      a = args(s, %{root: :chain_v3, roots: %{2 => :chain_v2, 3 => :withheld}, signers: [:c3]})
+      assert {200, s.test.roots.chain_v3} == TestRoots.transform("root.json", "v1", a)
+      assert {200, s.test.roots.chain_v2} == TestRoots.transform("roots/2.json", "x", a)
+      assert {404, ""} == TestRoots.transform("roots/3.json", "x", a)
+      assert {404, ""} == TestRoots.transform("roots/1.json", "x", a)
+      assert {200, "m"} == TestRoots.transform("manifests/jason.json", "m", a)
+
+      {200, out} = TestRoots.transform("batch.json", batch, a)
+      {payload, [kid]} = decode(out)
+      assert payload == elem(decode(batch), 0)
+      {v3, _} = decode(s.test.roots.chain_v3)
+      assert v3["roles"]["batch"]["keyids"] == [kid]
+    end
+
+    test "args", %{snap: snap} do
+      for good <- [
+            %{root: :long_v2},
+            %{root: :chain_v3, roots: %{2 => :chain_v2, 3 => :withheld}},
+            %{root: :t12_two, signers: [:rotated]}
+          ],
+          do: assert(Transform.valid?({TestRoots, good}), inspect(good))
+
+      for bad <- [
+            %{},
+            %{root: :v1},
+            %{root: :long_v2, roots: %{1 => :chain_v2}},
+            %{root: :long_v2, roots: %{2 => :nope}},
+            %{root: :long_v2, signers: []},
+            %{root: :long_v2, signers: [:root]},
+            %{root: :long_v2, typo: 1}
+          ],
+          do: refute(Transform.valid?({TestRoots, bad}), inspect(bad))
+
+      assert TestRoots.test_root_only?()
+
+      assert_raise ArgumentError, fn ->
+        TestRoots.transform("root.json", "v1", args(snap, %{root: :long_v2}))
+      end
+    end
+  end
+
+  describe "ScopedFloor" do
+    test "a floor far above the snapshot, under the case root's batch role", %{
+      s: s,
+      l2: l2,
+      tmp_dir: tmp
+    } do
+      home = Path.join(tmp, "home")
+      File.mkdir_p!(home)
+      ctx = %{source: "http://127.0.0.1:1", root: l2.roots.v1, mirrors: []}
+      assert :ok = Setup.run({ScopedFloor, %{}}, home, Map.put(s, :case, ctx))
+
+      {:ok, dir} = Setup.state_dir(home, ctx.source, ctx.root)
+      assert File.read!(Path.join(dir, "state")) == "1000000000000"
+      ids = root_keyids(l2.roots.v1, "batch") |> Enum.sort() |> Enum.join(",")
+      hash = :crypto.hash(:sha256, ids <> "|1") |> Base.encode16(case: :lower)
+      assert File.read!(Path.join(dir, "state_role")) == binary_part(hash, 0, 16)
+    end
+
+    test "args and a missing root", %{snap: snap, tmp_dir: tmp} do
+      assert Setup.valid?({ScopedFloor, %{}})
+      refute Setup.valid?({ScopedFloor, %{floor: 3}})
+      assert ScopedFloor.test_root_only?()
+      ctx = %{source: "http://127.0.0.1:1", root: "/nonexistent", mirrors: []}
+      assert {:error, _} = Setup.run({ScopedFloor, %{}}, tmp, Map.put(snap, :case, ctx))
     end
   end
 end

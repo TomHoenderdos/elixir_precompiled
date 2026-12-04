@@ -19,11 +19,16 @@ defmodule ChainTest.TestKey do
                                     batch key `batch`, threshold 1
       trust/root-threshold-2.json   another test root: root key `t2_root`,
                                     batch keys `pair_a` and `pair_b`, threshold 2
+      trust/root-v1-expired.json    the test root v1's keys, expired a month ago
+      trust/root-root-threshold-2.json
+                                    a test root whose root role needs 2 of
+                                    `ra`, `rb`, `rc`; batch key `batch`
       snapshot/                     the real snapshot's manifests and files
                                     (hard links, or copies), `root.json` the
                                     test root v1, and `batch.json` (and
                                     `batches/<n>.json`) the real batch's payload,
                                     byte for byte, signed by `batch` instead
+      snapshot/roots/{1,2,3}.json   the test root v1, `chain_v2` and `chain_v3`
       snapshot/forged/<kind>.json   the manifests `ChainTest.Mirror.Forge` serves,
                                     with the extra files they name under `files/`
 
@@ -33,8 +38,19 @@ defmodule ChainTest.TestKey do
   (root and batch key `unchained`, signed by that key alone: not by v1's
   root key, T7).
 
+  `roots` holds the test roots a root-chain transform serves
+  (`root_chain_names/0`, `ChainTest.Mirror.TestRoots`), each a version 2 or
+  3 with `issued`: `rotated_v2`, `unchained_v2`, `expired_v2` (expired a
+  month ago, signed by `root`), `long_v2` (signed by `root`, living 100
+  years), `chain_v2` (root key `c2_root`, signed by `root` and `c2_root`),
+  `chain_v2_expired` (the same, expired), `chain_v3` (root key `c3_root`,
+  batch key `c3`, signed by `c2_root` and `c3_root` only), and `t12_one`
+  and `t12_two` (a v2 under the root role `ra`, `rb`, `rc` with threshold
+  2, signed by `ra` alone, or by `ra` and `rb`). The snapshot's `root.json`
+  stays v1, so a client walks only in a case that serves a newer root.
+
   Signers (`sign`'s first argument): `:batch`, `:outside` (a key no test
-  root names, T2), `:rotated`, `:unchained`, `:pair_a`, `:pair_b`.
+  root names, T2), `:rotated`, `:unchained`, `:pair_a`, `:pair_b`, `:c3`.
 
   The test-signed copy is checked by the harness's own `ChainTest.Trust`
   against the test root before any case uses it: the layer-2 control case
@@ -45,9 +61,25 @@ defmodule ChainTest.TestKey do
   alias ChainTest.{Mirror, Trust}
   alias ChainTest.Mirror.Forge
 
-  @roots %{v1: "root-v1.json", threshold_2: "root-threshold-2.json"}
-  @signers [:batch, :outside, :rotated, :unchained, :pair_a, :pair_b]
-  @key_names [:root, :rotated_root, :t2_root | @signers]
+  @roots %{
+    v1: "root-v1.json",
+    threshold_2: "root-threshold-2.json",
+    v1_expired: "root-v1-expired.json",
+    root_threshold_2: "root-root-threshold-2.json"
+  }
+  @signers [:batch, :outside, :rotated, :unchained, :pair_a, :pair_b, :c3]
+  @key_names [:root, :rotated_root, :t2_root, :c2_root, :c3_root, :ra, :rb, :rc | @signers]
+  @chain_roots [
+    :rotated_v2,
+    :unchained_v2,
+    :expired_v2,
+    :long_v2,
+    :chain_v2,
+    :chain_v2_expired,
+    :chain_v3,
+    :t12_one,
+    :t12_two
+  ]
 
   @typedoc "What a test-key case needs in memory: the signing closure and the roots."
   @type test :: %{
@@ -55,6 +87,7 @@ defmodule ChainTest.TestKey do
           payload: binary(),
           rotated_v2: String.t(),
           unchained_v2: String.t(),
+          roots: %{atom() => String.t()},
           keyids: [String.t()]
         }
 
@@ -68,6 +101,10 @@ defmodule ChainTest.TestKey do
   @doc "The test roots a case may pin the client to (`client_config: %{root: {:test_root, name}}`)."
   @spec root_names() :: [atom()]
   def root_names(), do: Map.keys(@roots) |> Enum.sort()
+
+  @doc "The test roots a root-chain transform may serve (`ChainTest.Mirror.TestRoots`)."
+  @spec root_chain_names() :: [atom()]
+  def root_chain_names(), do: @chain_roots
 
   @doc "The keys a test batch may be signed by."
   @spec signer_names() :: [atom()]
@@ -150,10 +187,46 @@ defmodule ChainTest.TestKey do
     sign = signer(keys)
     expires = DateTime.utc_now() |> DateTime.add(365, :day) |> DateTime.to_iso8601()
 
-    v1 = root_doc(keys, 1, expires, [:root], [:batch], 1, [:root])
-    t2 = root_doc(keys, 1, expires, [:t2_root], [:pair_a, :pair_b], 2, [:t2_root])
-    rotated = root_doc(keys, 2, expires, [:rotated_root], [:rotated], 1, [:root, :rotated_root])
-    unchained = root_doc(keys, 2, expires, [:unchained], [:unchained], 1, [:unchained])
+    v1 = root_doc(keys, 1, expires, [:root], [:batch], 1, [:root], [])
+    t2 = root_doc(keys, 1, expires, [:t2_root], [:pair_a, :pair_b], 2, [:t2_root], [])
+
+    rotated =
+      root_doc(keys, 2, expires, [:rotated_root], [:rotated], 1, [:root, :rotated_root], [])
+
+    unchained = root_doc(keys, 2, expires, [:unchained], [:unchained], 1, [:unchained], [])
+
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+    iso = &DateTime.to_iso8601/1
+    past = iso.(DateTime.add(now, -30, :day))
+    long = iso.(DateTime.add(now, 100 * 365, :day))
+    issued_past = DateTime.add(now, -395, :day)
+
+    v1_expired = root_doc(keys, 1, past, [:root], [:batch], 1, [:root], issued: nil)
+
+    root_t2 =
+      root_doc(keys, 1, expires, [:ra, :rb, :rc], [:batch], 1, [:ra, :rb],
+        root_threshold: 2,
+        issued: nil
+      )
+
+    chain_roots = %{
+      rotated_v2: rotated,
+      unchained_v2: unchained,
+      expired_v2:
+        root_doc(keys, 2, past, [:rotated_root], [:rotated], 1, [:root, :rotated_root],
+          issued: issued_past
+        ),
+      long_v2:
+        root_doc(keys, 2, long, [:rotated_root], [:rotated], 1, [:root, :rotated_root], []),
+      chain_v2: root_doc(keys, 2, expires, [:c2_root], [:rotated], 1, [:root, :c2_root], []),
+      chain_v2_expired:
+        root_doc(keys, 2, past, [:c2_root], [:rotated], 1, [:root, :c2_root], issued: issued_past),
+      chain_v3: root_doc(keys, 3, expires, [:c3_root], [:c3], 1, [:c2_root, :c3_root], []),
+      t12_one:
+        root_doc(keys, 2, expires, [:ra, :rb, :rc], [:rotated], 1, [:ra], root_threshold: 2),
+      t12_two:
+        root_doc(keys, 2, expires, [:ra, :rb, :rc], [:rotated], 1, [:ra, :rb], root_threshold: 2)
+    }
 
     trust = Path.join(base, "trust")
     dir = Path.join(base, "snapshot")
@@ -163,6 +236,8 @@ defmodule ChainTest.TestKey do
     roots = Map.new(@roots, fn {name, file} -> {name, Path.join(trust, file)} end)
     File.write!(roots.v1, v1)
     File.write!(roots.threshold_2, t2)
+    File.write!(roots.v1_expired, v1_expired)
+    File.write!(roots.root_threshold_2, root_t2)
 
     case File.read(Path.join(snap.dir, "batch.json")) do
       {:ok, batch} ->
@@ -174,6 +249,10 @@ defmodule ChainTest.TestKey do
         File.write!(Path.join(dir, "batch.json"), signed)
         mkdir!(Path.join(dir, "batches"))
         File.write!(Path.join(dir, "batches/#{snap.sequence}.json"), signed)
+        mkdir!(Path.join(dir, "roots"))
+        File.write!(Path.join(dir, "roots/1.json"), v1)
+        File.write!(Path.join(dir, "roots/2.json"), chain_roots.chain_v2)
+        File.write!(Path.join(dir, "roots/3.json"), chain_roots.chain_v3)
 
         keyids = keys |> Map.values() |> Enum.map(&keyid/1) |> Enum.sort()
 
@@ -182,6 +261,7 @@ defmodule ChainTest.TestKey do
           payload: payload,
           rotated_v2: rotated,
           unchained_v2: unchained,
+          roots: chain_roots,
           keyids: keyids
         }
 
@@ -216,28 +296,37 @@ defmodule ChainTest.TestKey do
     end
   end
 
-  defp root_doc(keys, version, expires, root_role, batch_role, threshold, signed_by) do
+  # `opts`: `root_threshold` (1), `issued` (a DateTime, or nil for none;
+  # by default now from version 2, none for version 1).
+  defp root_doc(keys, version, expires, root_role, batch_role, threshold, signed_by, opts) do
     named = Enum.uniq(root_role ++ batch_role)
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
 
-    payload =
-      JSON.encode!(%{
-        "version" => version,
-        "expires" => expires,
-        "keys" =>
-          Map.new(named, fn name ->
-            {pub, _} = key = keys[name]
+    doc = %{
+      "version" => version,
+      "expires" => expires,
+      "keys" =>
+        Map.new(named, fn name ->
+          {pub, _} = key = keys[name]
+          {keyid(key), %{"type" => "ed25519", "public" => Base.url_encode64(pub, padding: false)}}
+        end),
+      "roles" => %{
+        "root" => %{
+          "keyids" => Enum.map(root_role, &keyid(keys[&1])),
+          "threshold" => Keyword.get(opts, :root_threshold, 1)
+        },
+        "batch" => %{"keyids" => Enum.map(batch_role, &keyid(keys[&1])), "threshold" => threshold}
+      }
+    }
 
-            {keyid(key),
-             %{"type" => "ed25519", "public" => Base.url_encode64(pub, padding: false)}}
-          end),
-        "roles" => %{
-          "root" => %{"keyids" => Enum.map(root_role, &keyid(keys[&1])), "threshold" => 1},
-          "batch" => %{
-            "keyids" => Enum.map(batch_role, &keyid(keys[&1])),
-            "threshold" => threshold
-          }
-        }
-      })
+    # Client 1.0 needs `issued` on every root after version 1.
+    doc =
+      case Keyword.get(opts, :issued, if(version >= 2, do: now)) do
+        nil -> doc
+        %DateTime{} = at -> Map.put(doc, "issued", DateTime.to_iso8601(at))
+      end
+
+    payload = JSON.encode!(doc)
 
     sigs =
       for name <- signed_by do

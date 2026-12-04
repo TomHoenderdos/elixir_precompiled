@@ -184,4 +184,21 @@ defmodule ChainTest.TestKeyTest do
     assert {:error, _} = TestKey.prepare(%{snap | dir: empty}, Layer2Fixture.fixture_dir(tmp))
     assert Path.wildcard(Path.join(System.tmp_dir!(), "chain_layer2-*")) -- before == []
   end
+
+  test "every chained test root carries issued and the chains are what the cases need", %{
+    l2: l2
+  } do
+    test = TestKey.test!(l2.snapshot)
+    payload = fn json -> json |> TestKey.payload!() |> JSON.decode!() end
+
+    for name <- TestKey.root_chain_names() do
+      assert Map.has_key?(payload.(test.roots[name]), "issued"), inspect(name)
+    end
+
+    {:ok, v1, _} = Trust.self_verify(File.read!(l2.roots.v1))
+    assert {:ok, _} = Trust.follows(test.roots.chain_v2, v1)
+    refute match?({:ok, _}, Trust.follows(test.roots.chain_v3, v1))
+    assert payload.(test.roots.long_v2)["expires"] > payload.(test.roots.long_v2)["issued"]
+    assert File.exists?(Path.join(l2.snapshot.dir, "roots/3.json"))
+  end
 end

@@ -150,6 +150,48 @@ defmodule ChainTest.Trust do
     end
   end
 
+  @doc """
+  A root envelope that verifies under its own root role:
+  `{:ok, root, payload}`, else `{:error, why}`. Dates are not judged.
+  """
+  @spec self_verify(binary()) :: {:ok, map(), binary()} | {:error, String.t()}
+  def self_verify(body) when is_binary(body) do
+    with {:ok, payload, sigs} <- parse_envelope(body),
+         {:ok, root} <- decode_object(payload),
+         {:ok, keys, threshold} <- role(root, "root"),
+         :ok <- meets(valid_keyids(sigs, payload, keys), threshold, "its own root role") do
+      {:ok, root, payload}
+    end
+  end
+
+  @doc """
+  Whether the root envelope `body` may follow `previous` (a decoded root),
+  as the client chains roots: it verifies under its own root role and
+  under `previous`'s, and its version is higher. `{:ok, root}`, else
+  `{:error, why}`. Dates are not judged.
+  """
+  @spec follows(binary(), map()) :: {:ok, map()} | {:error, String.t()}
+  def follows(body, previous) when is_binary(body) and is_map(previous) do
+    with {:ok, root, payload} <- self_verify(body),
+         {:ok, _, sigs} <- parse_envelope(body),
+         {:ok, keys, threshold} <- role(previous, "root"),
+         :ok <- meets(valid_keyids(sigs, payload, keys), threshold, "the previous root role"),
+         :ok <- newer(root, previous) do
+      {:ok, root}
+    end
+  end
+
+  defp meets(valid, threshold, what) do
+    if length(valid) >= threshold,
+      do: :ok,
+      else: {:error, "#{length(valid)} valid signatures under #{what}, threshold #{threshold}"}
+  end
+
+  defp newer(%{"version" => v}, %{"version" => p}) when is_integer(v) and is_integer(p) and v > p,
+    do: :ok
+
+  defp newer(_root, _previous), do: {:error, "version is not higher than the previous root's"}
+
   # root
 
   defp root_pin(cfg, pinned) do
