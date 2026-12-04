@@ -826,6 +826,11 @@ defmodule Precompiled.Trust do
   @spec role_tag(root()) :: String.t()
   def role_tag(root) do
     {keys, t} = root_keys(root, "batch")
+    keys_tag(keys, t)
+  end
+
+  # 16 hex of the sha256 of the sorted keyids, `|`, the threshold.
+  defp keys_tag(keys, t) do
     ids = keys |> Map.keys() |> Enum.sort() |> Enum.join(",")
     binary_part(sha256_hex(ids <> "|" <> to_string(t)), 0, 16)
   end
@@ -836,12 +841,29 @@ defmodule Precompiled.Trust do
   # revoked key pushed up must not outlive the key); a floor with no
   # recorded role (written before 1.0) binds every role.
   @spec floor(Path.t(), String.t()) :: non_neg_integer()
-  def floor(dir, tag) do
-    stored = read_counter(Path.join(dir, "state"), "sequence")
+  def floor(dir, tag), do: scoped_floor(dir, "state", "sequence", tag)
 
-    case File.read(Path.join(dir, "state_role")) do
+  # A counter file and the `<name>_role` file next to it that names the role
+  # that set it: the counter, when that role is `tag` or none is recorded,
+  # else 0.
+  defp scoped_floor(dir, name, label, tag) do
+    stored = read_counter(Path.join(dir, name), label)
+
+    case File.read(Path.join(dir, name <> "_role")) do
       {:ok, role} -> if String.trim(role) == tag, do: stored, else: 0
       _ -> stored
+    end
+  end
+
+  # The counter first, then its role; never lowered within one role.
+  defp write_scoped(dir, name, label, seq, tag) do
+    stored = scoped_floor(dir, name, label, tag)
+
+    with :ok <- write_atomic(dir, name, Integer.to_string(max(stored, seq))),
+         :ok <- write_atomic(dir, name <> "_role", tag) do
+      :ok
+    else
+      {:error, reason} -> {:error, "state dir unwritable: #{inspect(reason)}"}
     end
   end
 
@@ -854,16 +876,7 @@ defmodule Precompiled.Trust do
   # leaves the old role's tag, so the new role reads a floor of 0 and is
   # never refused, and the next write records both.
   @spec write_state(Path.t(), integer(), String.t()) :: :ok | {:error, String.t()}
-  def write_state(dir, seq, tag) do
-    stored = floor(dir, tag)
-
-    with :ok <- write_atomic(dir, "state", Integer.to_string(max(stored, seq))),
-         :ok <- write_atomic(dir, "state_role", tag) do
-      :ok
-    else
-      {:error, reason} -> {:error, "state dir unwritable: #{inspect(reason)}"}
-    end
-  end
+  def write_state(dir, seq, tag), do: write_scoped(dir, "state", "sequence", seq, tag)
 
   # "manifests" names the manifest documents (`Precompiled.Manifest`).
   # "content", "systems" and "release_index" are optional; any other key is
@@ -941,7 +954,9 @@ defmodule Precompiled.Trust do
   a batch signature can never pass as an offline one. No clock is read: not
   for the document, which has no expiry, and not for the root. The document
   is held to its own sequence floor, `offline_state` in the state dir, apart
-  from the batch sequence, and the floor is raised to its sequence.
+  from the batch sequence, and the floor is raised to its sequence. Like
+  the batch floor, it belongs to the offline role that set it: a root that
+  replaces the offline role starts a new count.
 
   Returns the batch shape, with `content: nil`, `systems: nil` and
   `offline: true`.
@@ -991,7 +1006,7 @@ defmodule Precompiled.Trust do
            verify_envelope(body, keys, t) |> or_error("offline document signature invalid"),
          {:ok, seq, manifests} <- offline_fields(safe_decode(payload)),
          {:ok, dir} <- trusted_dir(config),
-         :ok <- offline_floor(dir, seq) do
+         :ok <- offline_floor(dir, seq, keys_tag(keys, t)) do
       {:ok,
        %{
          sequence: seq,
@@ -1045,21 +1060,17 @@ defmodule Precompiled.Trust do
   end
 
   # Checked against the floor, then the floor is raised; like write_state/3
-  # it is re-read right before the write and never lowered.
-  defp offline_floor(dir, seq) do
-    path = Path.join(dir, "offline_state")
-    floor = read_counter(path, "offline sequence")
+  # it is re-read right before the write, never lowered, and belongs to the
+  # offline role that set it (`tag`, of the keys that count for it): a root
+  # that replaces the offline role, after a leak, starts a new count, so a
+  # floor the replaced key pushed up never freezes the new key's documents.
+  # A floor with no recorded role (written before 1.0) binds every role.
+  defp offline_floor(dir, seq, tag) do
+    floor = scoped_floor(dir, "offline_state", "offline sequence", tag)
 
-    if seq < floor do
-      {:error, "offline sequence #{seq} is below #{floor}"}
-    else
-      stored = read_counter(path, "offline sequence")
-
-      case write_atomic(dir, "offline_state", Integer.to_string(max(stored, seq))) do
-        :ok -> :ok
-        {:error, reason} -> {:error, "state dir unwritable: #{inspect(reason)}"}
-      end
-    end
+    if seq < floor,
+      do: {:error, "offline sequence #{seq} is below #{floor}"},
+      else: write_scoped(dir, "offline_state", "offline sequence", seq, tag)
   end
 
   defp or_error({:ok, _} = ok, _), do: ok
