@@ -1547,4 +1547,101 @@ defmodule Precompiled.TrustTest do
       assert roots_requests() == []
     end
   end
+
+  describe "an expired root in use (TUF 5.3)" do
+    defp expired_home(dir) do
+      d = Path.join(dir, "expired")
+      File.mkdir_p!(d)
+      f = F.new(d, root_expires: iso(DateTime.add(DateTime.utc_now(), -86_400, :second)))
+
+      config = %{
+        source: F.base_url(),
+        except: [],
+        root_path: f.root_path,
+        home: Path.join(dir, "eh"),
+        fetch_retry_waits_ms: [0, 0]
+      }
+
+      {f, config}
+    end
+
+    defp run_fetch(config),
+      do: config |> Precompiled.Check.with_deadline() |> Precompiled.Check.fetch_batch()
+
+    test "a served v2 signed by the expired v1 is adopted and its batch verifies", %{
+      tmp_dir: dir
+    } do
+      {f, config} = expired_home(dir)
+      k2 = key()
+      F.serve_root(f, root_env(k2, 2, F.in_a_year(), [f.key, k2]))
+      F.publish(f, %{}, sequence: 3, signers: [k2])
+      assert {:ok, %{sequence: 3}} = run_fetch(config)
+      assert {:ok, %{"version" => 2}} = Trust.load_root(config)
+    end
+
+    test "a served v2 that is expired too: the error text is unchanged", %{tmp_dir: dir} do
+      {f, config} = expired_home(dir)
+      k2 = key()
+
+      F.serve_root(
+        f,
+        root_env(k2, 2, iso(DateTime.add(DateTime.utc_now(), -60, :second)), [f.key, k2])
+      )
+
+      assert {:error, "root document at " <> rest = why} = run_fetch(config)
+      assert rest =~ "expired at"
+      assert Trust.clock_refusal?(why)
+    end
+
+    test "offline: an error, and no request", %{tmp_dir: dir} do
+      {_f, config} = expired_home(dir)
+      F.clear_requests()
+      assert {:error, _} = run_fetch(Map.put(config, :offline, true))
+      assert F.requests() == []
+    end
+
+    test "a served v2 the expired v1 did not sign: an error", %{tmp_dir: dir} do
+      {f, config} = expired_home(dir)
+      k2 = key()
+      F.serve_root(f, root_env(k2, 2, F.in_a_year(), [k2]))
+      assert {:error, "root document at " <> _} = run_fetch(config)
+    end
+
+    test "a clock far ahead: the refresh is tried, the served root is expired at that clock too",
+         %{config: config, f: f} do
+      k2 = key()
+      F.serve_root(f, root_env(k2, 2, F.in_a_year(), [f.key, k2]))
+      F.clear_requests()
+      ahead = Map.put(config, :clock_offset_seconds, 10 * 365 * 86_400)
+      assert {:error, why} = run_fetch(ahead)
+      assert Trust.clock_refusal?(why)
+      assert Enum.any?(F.requests(), &(&1.path == "/precompiled/root.json"))
+    end
+
+    test "an expired v1 walks roots/2 to a served v3 it did not sign", %{tmp_dir: dir} do
+      {f, config} = expired_home(dir)
+      [k2, k3] = [key(), key()]
+      F.serve_roots(f, %{2 => root_env(k2, 2, F.in_a_year(), [f.key, k2])})
+      F.serve_root(f, root_env(k3, 3, F.in_a_year(), [k2, k3]))
+      F.publish(f, %{}, sequence: 4, signers: [k3])
+      assert {:ok, %{sequence: 4}} = run_fetch(config)
+      assert {:ok, %{"version" => 3}} = Trust.load_root(config)
+    end
+
+    test "an expired v3 in use (roots.json), a served v4 it signed: v4", %{config: config, f: f} do
+      k2 = key()
+      k3 = key()
+      k4 = key()
+
+      write_chain(config, [
+        root_env(k2, 2, F.in_a_year(), [f.key, k2]),
+        root_env(k3, 3, iso(DateTime.add(DateTime.utc_now(), -60, :second)), [k2, k3])
+      ])
+
+      F.serve_root(f, root_env(k4, 4, F.in_a_year(), [k3, k4]))
+      F.publish(f, %{}, sequence: 5, signers: [k4])
+      assert {:ok, %{sequence: 5}} = run_fetch(config)
+      assert {:ok, %{"version" => 4}} = Trust.load_root(config)
+    end
+  end
 end
