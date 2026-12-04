@@ -78,6 +78,35 @@ defmodule Precompiled.Fixture do
       |> DateTime.truncate(:second)
       |> DateTime.to_iso8601()
 
+  @doc """
+  A root of the shape the portal's key ceremony makes: `root`, `batch` and
+  `offline` key lists (`%{keyid, public}` each; `offline` may be `[]`),
+  threshold 1 each, and from version 2 an `issued` a year before `expires`
+  (`opts[:issued]` overrides it).
+  """
+  @spec split_root_payload([map()], [map()], [map()], String.t(), pos_integer(), keyword()) ::
+          binary()
+  def split_root_payload(root, batch, offline, expires, version, opts \\ []) do
+    entry = &{&1.keyid, %{"type" => "ed25519", "public" => b64(&1.public)}}
+    role = &%{"keyids" => Enum.map(&1, fn k -> k.keyid end), "threshold" => 1}
+    roles = %{"root" => role.(root), "batch" => role.(batch)}
+    roles = if offline == [], do: roles, else: Map.put(roles, "offline", role.(offline))
+
+    doc = %{
+      "version" => version,
+      "expires" => expires,
+      "keys" => Map.new(root ++ batch ++ offline, entry),
+      "roles" => roles
+    }
+
+    doc =
+      if version >= 2,
+        do: Map.put(doc, "issued", Keyword.get(opts, :issued, issued_for(expires))),
+        else: doc
+
+    :json.encode(doc) |> IO.iodata_to_binary()
+  end
+
   # A bundle's offline.json: `packages` (name => manifest sha) signed by
   # `opts[:signers]`, the fixture's offline key by default. `opts[:extra]`
   # adds fields to the document.

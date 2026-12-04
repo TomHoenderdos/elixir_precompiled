@@ -480,4 +480,81 @@ defmodule Precompiled.TrustOfflineTest do
       assert {:ok, ^root} = Trust.load_root(c, offline: true)
     end
   end
+
+  describe "the split root v2 of the key ceremony, from a bundle" do
+    # Firmware ships v1 (one key, no offline role). The bundle's root.json
+    # is v2: root {ra, rb}, batch {b1}, offline {o}, signed by v1's key and ra.
+    # `offline: :root_a` names the root key ra in the offline role too.
+    defp split_setup(dir, v2_opts \\ [], offline \\ nil) do
+      [k1, ra, rb, b1, o] = for _ <- 1..5, do: key()
+      fw = Path.join(dir, "fw")
+      File.mkdir_p!(fw)
+      v1 = Fixture.root_payload(k1.keyid, k1.public, Fixture.in_a_year(), 1)
+      File.write!(Path.join(fw, "root.json"), :json.encode(Fixture.sign(v1, [k1])))
+      bundle = Path.join(dir, "bundle")
+      File.mkdir_p!(bundle)
+      offline_keys = if offline == :root_a, do: [ra], else: [o]
+
+      v2 =
+        Fixture.split_root_payload([ra, rb], [b1], offline_keys, Fixture.in_a_year(), 2, v2_opts)
+
+      File.write!(Path.join(bundle, "root.json"), :json.encode(Fixture.sign(v2, [k1, ra])))
+
+      config = %{
+        source: "file://" <> bundle,
+        except: [],
+        root_path: Path.join(fw, "root.json"),
+        home: Path.join(dir, "home"),
+        bundle: true,
+        root_check_stamp: false
+      }
+
+      {:ok, v1_root} = Trust.load_root(config, offline: true)
+
+      {:ok, root} =
+        Trust.update_root(config, v1_root, &Precompiled.Fetch.get_body/1, offline: true)
+
+      %{config: config, root: root, k1: k1, ra: ra, rb: rb, b1: b1, o: o}
+    end
+
+    defp doc(o, signers),
+      do:
+        Fixture.offline_document(%{offline_key: o}, %{"recon" => String.duplicate("a", 64)},
+          signers: signers
+        )
+
+    test "v2 is adopted from the bundle; only its offline key signs an offline document", %{
+      tmp_dir: dir
+    } do
+      s = split_setup(dir)
+      assert s.root["version"] == 2
+
+      assert {:ok, %{offline: true, manifests: %{"recon" => _}}} =
+               Trust.verify_offline(s.config, s.root, doc(s.o, [s.o]))
+
+      for k <- [s.k1, s.ra, s.rb, s.b1] do
+        assert {:error, "offline document signature invalid"} =
+                 Trust.verify_offline(s.config, s.root, doc(s.o, [k]))
+      end
+    end
+
+    test "a bundle's v2 that lives over 400 days is not adopted: no offline role, every document refused",
+         %{tmp_dir: dir} do
+      issued = DateTime.utc_now() |> DateTime.add(-100, :day) |> DateTime.to_iso8601()
+      s = split_setup(dir, issued: issued)
+      assert s.root["version"] == 1
+
+      assert {:error, "root has no offline role"} =
+               Trust.verify_offline(s.config, s.root, doc(s.o, [s.o]))
+    end
+
+    # A key another role names is never an offline key.
+    test "an offline role naming a root key is no offline role", %{tmp_dir: dir} do
+      s = split_setup(dir, [], :root_a)
+      assert s.root["version"] == 2
+
+      assert {:error, "root has no offline role"} =
+               Trust.verify_offline(s.config, s.root, doc(s.ra, [s.ra]))
+    end
+  end
 end

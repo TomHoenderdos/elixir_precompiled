@@ -2256,6 +2256,26 @@ defmodule PrecompiledTest do
                Precompiled.install(:demo_exp, Keyword.put(opts, :source, "file://" <> bundle))
     end
 
+    test "a bundle carrying the ceremony's split v2 installs from offline.json signed by its offline key",
+         %{tmp_dir: dir} = ctx do
+      f = Fixture.new(dir)
+      [ra, rb, b1, offline] = for _ <- 1..4, do: new_key()
+      root2 = Fixture.split_root_payload([ra, rb], [b1], [offline], Fixture.in_a_year(), 2)
+      root2_env = Fixture.sign(root2, [f.key, ra])
+      build = publish_app(f, dir, :demo_split, "1.0.0")
+
+      bundle =
+        write_bundle!(f, dir, %{"demo_split" => manifest(%{"1.0.0" => [build]})},
+          offline: true,
+          offline_signers: [offline],
+          signers: [b1],
+          root_env: root2_env
+        )
+
+      opts = Keyword.merge(ctx.opts, source: "file://" <> bundle, root: f.root_path)
+      assert {:ok, [%{app: :demo_split}]} = Precompiled.install(:demo_split, opts)
+    end
+
     test "a bundle's newer root brings the offline role to firmware that shipped without it",
          %{tmp_dir: dir} = ctx do
       f = Fixture.new(dir)
