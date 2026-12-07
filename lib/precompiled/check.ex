@@ -366,7 +366,7 @@ defmodule Precompiled.Check do
   # provenance: removed, so Mix compiles it from source in this same run.
   defp recheck(installed, batch, env) do
     Enum.reduce(installed, {[], []}, fn dep, {revoked, replaced} ->
-      {sha, _path} = manifest_ref(batch, package(dep))
+      sha = batch.manifests[package(dep)]
 
       case recheck_one(
              dep,
@@ -871,7 +871,7 @@ defmodule Precompiled.Check do
     installed_sha = Map.get(candidate, :installed_sha)
 
     try do
-      {sha, path} = manifest_ref(batch, package(candidate))
+      sha = batch.manifests[package(candidate)]
 
       # A fresh candidate: Mix compiles it unless it is installed now, so a
       # provenance file left by an earlier install must not vouch for
@@ -882,7 +882,7 @@ defmodule Precompiled.Check do
         with sha when is_binary(sha) <-
                sha || {:miss, Reason.new(:not_in_batch, [], "not in batch")},
              {:ok, manifest} <-
-               config |> Fetch.manifest(package(candidate), sha, path) |> Reason.of_manifest(),
+               config |> Fetch.manifest(package(candidate), sha) |> Reason.of_manifest(),
              reads = scan_reads(config, env, sname, candidate.lock_entry),
              :ok <- scan_in_time(reads),
              match_ctx = ctx(candidate, env, config, config_fun, reads),
@@ -891,7 +891,7 @@ defmodule Precompiled.Check do
             put_foreign(
               %{
                 sha: sha,
-                path: path,
+                path: Fetch.manifest_dir(),
                 sequence: batch.sequence,
                 files_sha256: Match.files_hash(entry),
                 source: Map.get(config, :source)
@@ -1388,8 +1388,8 @@ defmodule Precompiled.Check do
     with {:ok, atom} <- existing_atom(app),
          {:hex, _, _, _, _, _, _, _} = entry <- env.lock[atom],
          [candidate] <- Env.hex_candidates(env.lock, [atom], Map.get(env, :dep_envs) || %{}),
-         {sha, mpath} when is_binary(sha) <- manifest_ref(run.batch, package(candidate)) do
-      case Fetch.manifest(config, package(candidate), sha, mpath) do
+         sha when is_binary(sha) <- run.batch.manifests[package(candidate)] do
+      case Fetch.manifest(config, package(candidate), sha) do
         {:ok, manifest} -> matched_modules(app, entry, candidate, manifest, run, path)
         # Re-review R5: a manifest this run could not fetch is no answer
         # for the next run.
@@ -1559,17 +1559,6 @@ defmodule Precompiled.Check do
     do: Atom.to_string(pkg)
 
   defp package(%{name: name}), do: Atom.to_string(name)
-
-  # A batch that carries the v2 map names the format-2 document; otherwise
-  # the format-1 one, which Manifest translates.
-  defp manifest_ref(%{manifests_v2: v2} = batch, name) when is_map(v2) do
-    case v2[name] do
-      nil -> {batch.manifests[name], "manifests"}
-      sha -> {sha, "v2/manifests"}
-    end
-  end
-
-  defp manifest_ref(batch, name), do: {batch.manifests[name], "manifests"}
 
   @doc false
   # Release-stripped beams (no debug_info chunk) still load and run, but

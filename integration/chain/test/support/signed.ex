@@ -75,8 +75,8 @@ defmodule ChainTest.Signed do
   A batch payload (bytes), as the portal builds one: issued now, expiring
   24 hours later.
 
-  Options: `:sequence` (7), `:issued`, `:expires`, `:manifests`,
-  `:manifests_v2` (omitted when nil).
+  Options: `:sequence` (7), `:issued`, `:expires`, `:manifests`, `:extra`
+  (fields merged into the payload).
   """
   @spec batch_payload(keyword()) :: String.t()
   def batch_payload(opts \\ []) do
@@ -90,12 +90,7 @@ defmodule ChainTest.Signed do
       "expires" => DateTime.to_iso8601(expires),
       "manifests" => Keyword.get(opts, :manifests, %{"jason" => String.duplicate("a", 64)})
     }
-    |> then(fn m ->
-      case Keyword.get(opts, :manifests_v2) do
-        nil -> m
-        v2 -> Map.put(m, "manifests_v2", v2)
-      end
-    end)
+    |> Map.merge(Keyword.get(opts, :extra, %{}))
     |> JSON.encode!()
   end
 

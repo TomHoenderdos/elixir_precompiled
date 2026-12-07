@@ -43,7 +43,7 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
   end
 
   defp snap(),
-    do: %{sequence: 7, deps: %{"jason" => %{builds: 1, manifest: "v2/manifests/jason.json"}}}
+    do: %{sequence: 7, deps: %{"jason" => %{builds: 1, manifest: "manifests/jason.json"}}}
 
   defp get(path), do: %{method: "GET", path: path, status: 200, mutated: false}
 
@@ -54,7 +54,7 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
     Case.judge(c, %{
       rows: [%Result{step: :build, check: "hit:jason", class: :pass}],
       report: Synthetic.report([{"jason", "1.4.5", "hit", ""}]),
-      requests: Keyword.get(opts, :requests, [get("batch.json"), get("v2/manifests/jason.json")]),
+      requests: Keyword.get(opts, :requests, [get("batch.json"), get("manifests/jason.json")]),
       snapshot: snap(),
       hits: [:jason],
       isolation: Keyword.get(opts, :isolation, []),
@@ -148,10 +148,10 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
     end
 
     test "after unrequested: a non-empty list of paths", %{tmp_dir: tmp} do
-      ok = Map.put(@t2, :after, %{unrequested: ["v2/manifests/nerves.json"]})
+      ok = Map.put(@t2, :after, %{unrequested: ["manifests/nerves.json"]})
       assert {:ok, _} = Case.load(write(tmp, [@l2_t0, ok]))
 
-      for bad <- [[], [""], "v2/manifests/nerves.json", [:nerves]] do
+      for bad <- [[], [""], "manifests/nerves.json", [:nerves]] do
         assert {:error, _} =
                  Case.load(write(tmp, [@l2_t0, Map.put(@t2, :after, %{unrequested: bad})])),
                inspect(bad)
@@ -160,7 +160,7 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
 
     test "unrequested fails when the client asked the case mirror for one of the paths" do
       c =
-        Map.put(@t0, :after, %{unrequested: ["v2/manifests/nerves.json", "manifests/nerves.json"]})
+        Map.put(@t0, :after, %{unrequested: ["manifests/nerves.json", "manifests/nerves.json"]})
 
       assert %Result{class: :pass} = judged(c, [])
 
@@ -168,23 +168,23 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
                judged(c,
                  requests: [
                    get("batch.json"),
-                   get("v2/manifests/jason.json"),
-                   get("v2/manifests/nerves.json")
+                   get("manifests/jason.json"),
+                   get("manifests/nerves.json")
                  ]
                )
 
-      assert d =~ "unrequested" and d =~ "v2/manifests/nerves.json"
+      assert d =~ "unrequested" and d =~ "manifests/nerves.json"
     end
 
     test "unrequested matches the base name in any logged target, on either mirror" do
-      c = Map.put(@t0, :after, %{unrequested: ["v2/manifests/chain_path_dep.json"]})
-      base = [get("batch.json"), get("v2/manifests/jason.json")]
+      c = Map.put(@t0, :after, %{unrequested: ["manifests/chain_path_dep.json"]})
+      base = [get("batch.json"), get("manifests/jason.json")]
 
       for target <- [
-            "/v2/manifests/chain_path_dep.json?x=1",
+            "/manifests/chain_path_dep.json?x=1",
             "/manifests/chain_path_dep.json",
-            "/v2/manifests/chain%5Fpath%5Fdep.json",
-            "/v2//manifests/CHAIN_PATH_DEP.JSON"
+            "/manifests/chain%5Fpath%5Fdep.json",
+            "//manifests/CHAIN_PATH_DEP.JSON"
           ] do
         assert %Result{class: :fail, detail: d} = judged(c, requests: base ++ [get(target)]),
                target
@@ -193,10 +193,10 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
       end
 
       assert %Result{class: :fail} =
-               judged(c, second_requests: [get("v2/manifests/chain_path_dep.json")])
+               judged(c, second_requests: [get("manifests/chain_path_dep.json")])
 
       assert %Result{class: :pass} =
-               judged(c, requests: base ++ [get("/v2/manifests/chain_path.json")])
+               judged(c, requests: base ++ [get("/manifests/chain_path.json")])
     end
   end
 
@@ -303,7 +303,7 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
           do: assert(by[id].client.deps.jason == {:fail, "path collision"}, id)
 
       for {id, names} <- [{"P5-path", ~w(chain_path_dep)}, {"P9", ~w(chain_absent)}] do
-        want = for n <- names, dir <- ["v2/manifests", "manifests"], do: "#{dir}/#{n}.json"
+        want = for n <- names, do: "manifests/#{n}.json"
         assert Enum.sort(by[id].after.unrequested) == Enum.sort(want), id
       end
 

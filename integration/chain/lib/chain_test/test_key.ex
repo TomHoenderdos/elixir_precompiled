@@ -169,7 +169,7 @@ defmodule ChainTest.TestKey do
         payload = payload!(batch)
         signed = envelope(%{sign: sign}, payload, [:batch])
 
-        copy_tree!(snap.dir, dir, ["manifests", "v2", "files"])
+        copy_tree!(snap.dir, dir, ["manifests", "files"])
         File.write!(Path.join(dir, "root.json"), v1)
         File.write!(Path.join(dir, "batch.json"), signed)
         mkdir!(Path.join(dir, "batches"))
@@ -297,7 +297,7 @@ defmodule ChainTest.TestKey do
     end
   end
 
-  @same [:sequence, :manifests, :manifests_v2]
+  @same [:sequence, :manifests]
 
   defp verdict({results, info}, snap) do
     served? = Enum.any?(results, &(&1.check == "served_root" and &1.class == :pass))

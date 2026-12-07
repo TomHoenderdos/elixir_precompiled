@@ -56,18 +56,20 @@ defmodule Precompiled.Fixture do
     |> IO.iodata_to_binary()
   end
 
-  # A bundle's offline.json: `packages_v2` (name => manifest sha) signed by
-  # `opts[:signers]`, the fixture's offline key by default.
+  # A bundle's offline.json: `packages` (name => manifest sha) signed by
+  # `opts[:signers]`, the fixture's offline key by default. `opts[:extra]`
+  # adds fields to the document.
   @spec offline_document(map(), map(), keyword()) :: binary()
-  def offline_document(fixture, packages_v2, opts \\ []) do
-    :json.encode(%{
+  def offline_document(fixture, packages, opts \\ []) do
+    %{
       "version" => 1,
       "kind" => "offline",
       "sequence" => Keyword.get(opts, :sequence, 1),
       "issued" => DateTime.utc_now() |> DateTime.to_iso8601(),
-      "manifests" => %{},
-      "manifests_v2" => packages_v2
-    })
+      "manifests" => packages
+    }
+    |> Map.merge(Keyword.get(opts, :extra, %{}))
+    |> :json.encode()
     |> IO.iodata_to_binary()
     |> sign(Keyword.get(opts, :signers) || [fixture.offline_key])
     |> :json.encode()
@@ -98,29 +100,25 @@ defmodule Precompiled.Fixture do
     k2
   end
 
-  # `format: 2` (the default) stores each package as a format-2 document
-  # under :manifests_v2, named by the batch's "manifests_v2" map next to an
-  # empty "manifests"; `format: 1` stores today's documents under :manifests
-  # and the batch carries no "manifests_v2". `merge: true` keeps the other
-  # format's already-published names in the batch instead of replacing them
-  # with an empty map, so a second `publish/3` call can add packages in one
-  # format alongside packages an earlier call already published in the other.
+  # Stores each package as a manifest document (`"format": 2` unless it
+  # names its own, or as given with `raw: true`) under :manifests, named by
+  # the batch's "manifests" map. `merge: true` names every manifest
+  # published so far in the batch, so a second `publish/3` call adds
+  # packages beside an earlier call's.
   @spec publish(map(), map(), keyword()) :: map()
   def publish(fixture, packages, opts \\ []) do
-    {store, docs} =
-      case Keyword.get(opts, :format, 2) do
-        2 -> {:manifests_v2, Map.new(packages, fn {n, m} -> {n, Map.put_new(m, "format", 2)} end)}
-        1 -> {:manifests, packages}
-      end
+    raw? = Keyword.get(opts, :raw, false)
 
     hashes =
-      Map.new(docs, fn {name, manifest} ->
-        bytes = manifest |> :json.encode() |> IO.iodata_to_binary()
-        put_in_map(store, name, bytes)
+      Map.new(packages, fn {name, manifest} ->
+        doc = if raw?, do: manifest, else: Map.put_new(manifest, "format", 2)
+        bytes = doc |> :json.encode() |> IO.iodata_to_binary()
+        put_in_map(:manifests, name, bytes)
         {name, sha(bytes)}
       end)
 
-    maps = batch_maps(store, hashes, Keyword.get(opts, :merge, false))
+    named = if Keyword.get(opts, :merge, false), do: published_hashes(), else: hashes
+    maps = %{"manifests" => named}
 
     payload =
       %{
@@ -209,15 +207,11 @@ defmodule Precompiled.Fixture do
 
   @spec tamper_manifest(map(), String.t()) :: :ok
   def tamper_manifest(_fixture, name) do
-    store =
-      Enum.find([:manifests_v2, :manifests], fn store ->
-        Agent.get(__MODULE__, &get_in(&1, [store, name])) != nil
-      end)
-
-    if store == nil, do: raise(ArgumentError, "no manifest #{name} to tamper")
+    if Agent.get(__MODULE__, &get_in(&1, [:manifests, name])) == nil,
+      do: raise(ArgumentError, "no manifest #{name} to tamper")
 
     Agent.update(__MODULE__, fn st ->
-      update_in(st, [store, name], fn <<c, rest::binary>> -> <<c + 1, rest::binary>> end)
+      update_in(st, [:manifests, name], fn <<c, rest::binary>> -> <<c + 1, rest::binary>> end)
     end)
   end
 
@@ -317,7 +311,7 @@ defmodule Precompiled.Fixture do
   defp reset(),
     do:
       Agent.update(__MODULE__, fn _ ->
-        %{manifests: %{}, manifests_v2: %{}, files: %{}, systems: %{}, release_docs: %{}}
+        %{manifests: %{}, files: %{}, systems: %{}, release_docs: %{}}
       end)
 
   @spec put(atom(), term()) :: :ok
@@ -326,18 +320,8 @@ defmodule Precompiled.Fixture do
   @spec put_in_map(atom(), term(), term()) :: :ok
   def put_in_map(k, key, v), do: Agent.update(__MODULE__, &put_in(&1, [k, key], v))
 
-  defp batch_maps(:manifests_v2, hashes, merge?),
-    do: %{"manifests" => other_hashes(:manifests, merge?), "manifests_v2" => hashes}
-
-  defp batch_maps(:manifests, hashes, false), do: %{"manifests" => hashes}
-
-  defp batch_maps(:manifests, hashes, true),
-    do: %{"manifests" => hashes, "manifests_v2" => other_hashes(:manifests_v2, true)}
-
-  defp other_hashes(_store, false), do: %{}
-
-  defp other_hashes(store, true) do
-    Agent.get(__MODULE__, &Map.get(&1, store, %{}))
+  defp published_hashes do
+    Agent.get(__MODULE__, &Map.get(&1, :manifests, %{}))
     |> Map.new(fn {name, bytes} -> {name, sha(bytes)} end)
   end
 end

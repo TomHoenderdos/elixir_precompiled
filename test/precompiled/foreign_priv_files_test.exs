@@ -409,7 +409,7 @@ defmodule Precompiled.ForeignPrivFilesTest do
     other = %{"ebin" => [file(f, "ebin/kino_db.app", app)], "priv" => []}
     foreign = [entry(f, "KinoDB_Cell", "archive")]
 
-    provenance = %{sha: "s", path: "v2/manifests", sequence: 1, foreign: foreign}
+    provenance = %{sha: "s", path: "manifests", sequence: 1, foreign: foreign}
 
     assert {:ok, _} =
              Fetch.install(config, :kino_db, other, @kino_lock, lib,

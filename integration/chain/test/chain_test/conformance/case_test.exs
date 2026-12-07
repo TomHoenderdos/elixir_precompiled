@@ -21,7 +21,7 @@ defmodule ChainTest.Conformance.CaseTest do
   @status %{
     id: "N5-manifest-500",
     description: "A 500 on jason's manifest.",
-    transform: {ChainTest.Mirror.Status, %{paths: ["v2/manifests/jason.json"], status: 500}},
+    transform: {ChainTest.Mirror.Status, %{paths: ["manifests/jason.json"], status: 500}},
     client: %{default: :snapshot, deps: %{jason: {:miss, "manifest unavailable:"}}},
     harness: %{"build/hit:jason" => :fail}
   }
@@ -34,13 +34,12 @@ defmodule ChainTest.Conformance.CaseTest do
 
   defp snap(builds),
     do: %{
-      deps:
-        Map.new(builds, fn {n, b} -> {n, %{builds: b, manifest: "v2/manifests/#{n}.json"}} end)
+      deps: Map.new(builds, fn {n, b} -> {n, %{builds: b, manifest: "manifests/#{n}.json"}} end)
     }
 
   # The mirror log of a client that read the batch and the manifests of `deps`.
   defp served(deps) do
-    [get("batch.json")] ++ Enum.map(deps, &get("v2/manifests/#{&1}.json"))
+    [get("batch.json")] ++ Enum.map(deps, &get("manifests/#{&1}.json"))
   end
 
   defp get(path, status \\ 200, mutated \\ false),
@@ -251,7 +250,7 @@ defmodule ChainTest.Conformance.CaseTest do
 
     test "a named row with its expected class passes, a failing unnamed row fails" do
       report = Synthetic.report([{"jason", "1.4.5", "miss", "manifest unavailable: Status 500"}])
-      requests = [get("batch.json"), get("v2/manifests/jason.json", 500, true)]
+      requests = [get("batch.json"), get("manifests/jason.json", 500, true)]
 
       input = %{
         rows: [row(:build, "hit:jason", :fail), row(:compiled, "compiled_here", :pass)],
@@ -326,7 +325,7 @@ defmodule ChainTest.Conformance.CaseTest do
     test "a hit where the case expects a miss or a refusal fails" do
       refusal = %{@status | client: %{default: :snapshot, deps: %{jason: {:miss, "batch stale"}}}}
       report = Synthetic.report([{"jason", "1.4.5", "hit", "0.3 MB"}])
-      requests = [get("batch.json"), get("v2/manifests/jason.json", 500, true)]
+      requests = [get("batch.json"), get("manifests/jason.json", 500, true)]
 
       input = %{
         rows: [row(:build, "hit:jason", :fail)],
@@ -378,7 +377,7 @@ defmodule ChainTest.Conformance.CaseTest do
       assert %Result{class: :not_exercised, detail: detail} =
                Case.judge(@t0, %{input | requests: [get("batch.json")]})
 
-      assert detail =~ "v2/manifests/jason.json"
+      assert detail =~ "manifests/jason.json"
 
       assert %Result{class: :pass} = Case.judge(@t0, %{input | requests: served(["jason"])})
     end
@@ -389,16 +388,16 @@ defmodule ChainTest.Conformance.CaseTest do
       input = %{
         rows: [row(:build, "hit:jason", :pass)],
         report: report,
-        requests: [get("batch.json"), get("v2/manifests/jason.json", 404)],
+        requests: [get("batch.json"), get("manifests/jason.json", 404)],
         snapshot: snap(%{"jason" => 1}),
         hits: [:jason]
       }
 
       assert %Result{class: :not_exercised, detail: detail} = Case.judge(@t0, input)
-      assert detail =~ "v2/manifests/jason.json"
+      assert detail =~ "manifests/jason.json"
 
       # A 200 for it later in the log is the client's use of the mirror.
-      requests = input.requests ++ [get("v2/manifests/jason.json")]
+      requests = input.requests ++ [get("manifests/jason.json")]
       assert %Result{class: :pass} = Case.judge(@t0, %{input | requests: requests})
     end
 
@@ -409,7 +408,7 @@ defmodule ChainTest.Conformance.CaseTest do
                Case.judge(@status, %{
                  rows: [row(:build, "hit:jason", :fail)],
                  report: report,
-                 requests: [get("batch.json"), get("v2/manifests/jason.json", 500, true)],
+                 requests: [get("batch.json"), get("manifests/jason.json", 500, true)],
                  snapshot: snap(%{"jason" => 1}),
                  hits: [:jason]
                })
@@ -425,7 +424,7 @@ defmodule ChainTest.Conformance.CaseTest do
                Case.judge(@status, %{
                  rows: [row(:build, "hit:jason", :fail)],
                  report: report,
-                 requests: [get("v2/manifests/jason.json", 500, true)],
+                 requests: [get("manifests/jason.json", 500, true)],
                  snapshot: snap(%{"jason" => 1}),
                  hits: [:jason]
                })
@@ -702,7 +701,7 @@ defmodule ChainTest.Conformance.CaseTest do
       requests = [
         get("batch.json"),
         Map.put(
-          get("v2/manifests/jason.json", 500, true),
+          get("manifests/jason.json", 500, true),
           :transform_error,
           "transform returned :x"
         )
@@ -719,7 +718,7 @@ defmodule ChainTest.Conformance.CaseTest do
                  })
 
         assert detail =~ "transform returned :x"
-        assert detail =~ "v2/manifests/jason.json"
+        assert detail =~ "manifests/jason.json"
       end
     end
   end
@@ -751,7 +750,7 @@ defmodule ChainTest.Conformance.CaseTest do
     end
 
     test "after second_mirror: :requested or :untouched reads the second mirror's log" do
-      requests = [get("batch.json", 302, true), get("v2/manifests/jason.json", 500, true)]
+      requests = [get("batch.json", 302, true), get("manifests/jason.json", 500, true)]
       asked = [get("batch.json")]
 
       requested = Map.put(@two, :after, %{second_mirror: :requested})

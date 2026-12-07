@@ -4,8 +4,8 @@
 #
 defmodule ChainTest.Mirror.ManifestBytes do
   @moduledoc """
-  Changes every manifest the mirror serves (`manifests/*.json` and
-  `v2/manifests/*.json`), real bytes otherwise unchanged:
+  Changes every manifest the mirror serves (`manifests/*.json`), real bytes
+  otherwise unchanged:
 
     * `change: :flip_byte` - one byte of it changed (M1): the bytes no
       longer hash to what the batch names.

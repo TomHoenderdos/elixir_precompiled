@@ -102,7 +102,7 @@ defmodule ChainTest.TestKeyTest do
 
       assert Trust.accepted?(results, info)
       assert info.sequence == snap.sequence
-      assert info.manifests_v2 == snap.info.manifests_v2
+      assert info.manifests == snap.info.manifests
 
       # The real root does not accept it.
       {results, info} = Trust.check(%{source: mirror.url})
@@ -114,7 +114,7 @@ defmodule ChainTest.TestKeyTest do
     assert File.read!(Path.join(l2.snapshot.dir, "root.json")) == File.read!(l2.roots.v1)
 
     for rel <- [
-          "v2/manifests/jason.json" | Enum.map(snap.deps["jason"].file_shas, &"files/#{&1}")
+          "manifests/jason.json" | Enum.map(snap.deps["jason"].file_shas, &"files/#{&1}")
         ],
         do:
           assert(

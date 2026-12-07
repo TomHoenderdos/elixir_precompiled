@@ -25,15 +25,15 @@ defmodule ChainTest.IntegrityTest do
     %{served: served, source: base, build_lib: build_lib, report: report}
   end
 
-  # Serves `builds` as jason's v2 manifest and installs `installed` files.
+  # Serves `builds` as jason's manifest and installs `installed` files.
   defp arrange(ctx, builds, installed \\ @files, opts \\ []) do
     bytes = Synthetic.manifest("1.4.5", builds)
-    Synthetic.serve_manifest(ctx.served, "v2/manifests", "jason", bytes)
+    Synthetic.serve_manifest(ctx.served, "manifests", "jason", bytes)
     sha = Keyword.get(opts, :sha, Synthetic.sha(bytes))
 
     Synthetic.dep(ctx.build_lib, :jason, installed, :installed, %{
       "manifest_sha256" => sha,
-      "manifest_path" => "v2/manifests",
+      "manifest_path" => "manifests",
       "batch_sequence" => 7
     })
 
@@ -146,7 +146,7 @@ defmodule ChainTest.IntegrityTest do
       Path.join(ctx.build_lib, "jason/.mix/precompiled.json"),
       JSON.encode!(%{
         "manifest_sha256" => sha,
-        "manifest_path" => "v2/manifests",
+        "manifest_path" => "manifests",
         "batch_sequence" => sequence
       })
     )
@@ -168,7 +168,7 @@ defmodule ChainTest.IntegrityTest do
   # verified batch names and the client's provenance records.
   defp moved(ctx) do
     bytes = Synthetic.manifest("1.4.5", [Synthetic.build(@files, outer: @outer, run_id: "run-2")])
-    Synthetic.serve_manifest(ctx.served, "v2/manifests", "jason", bytes)
+    Synthetic.serve_manifest(ctx.served, "manifests", "jason", bytes)
     sha = Synthetic.sha(bytes)
     write_provenance(ctx, sha, 8)
     Synthetic.info(8, %{"jason" => sha})
@@ -201,7 +201,7 @@ defmodule ChainTest.IntegrityTest do
        ctx do
     trust = arrange(ctx, [Synthetic.build(@files, outer: @outer)])
     newer = moved(ctx)
-    File.rm!(Path.join(ctx.served, "v2/manifests/jason.json"))
+    File.rm!(Path.join(ctx.served, "manifests/jason.json"))
 
     assert [%Result{class: :not_exercised, detail: detail}] =
              run(ctx, trust, %{recheck: fn -> newer end})
@@ -218,7 +218,7 @@ defmodule ChainTest.IntegrityTest do
     bytes =
       Synthetic.manifest("1.4.5", [Synthetic.build(@files, outer: other_outer, run_id: "run-2")])
 
-    Synthetic.serve_manifest(ctx.served, "v2/manifests", "jason", bytes)
+    Synthetic.serve_manifest(ctx.served, "manifests", "jason", bytes)
     sha = Synthetic.sha(bytes)
     write_provenance(ctx, sha, 8)
     newer = Synthetic.info(8, %{"jason" => sha})
@@ -310,7 +310,7 @@ defmodule ChainTest.IntegrityTest do
       Path.join(ctx.build_lib, "jason/.mix/precompiled.json"),
       JSON.encode!(%{
         "manifest_sha256" => other,
-        "manifest_path" => "v2/manifests",
+        "manifest_path" => "manifests",
         "batch_sequence" => 7
       })
     )
@@ -393,7 +393,7 @@ defmodule ChainTest.IntegrityTest do
 
       File.write!(
         Path.join(ctx.served, "batch.json"),
-        Signed.batch(key, [sequence: 8, manifests_v2: %{"jason" => recorded}] ++ batch_opts)
+        Signed.batch(key, [sequence: 8, manifests: %{"jason" => recorded}] ++ batch_opts)
       )
 
       %{root_path: pinned, library_root_path: pinned}
@@ -405,7 +405,7 @@ defmodule ChainTest.IntegrityTest do
       bytes =
         Synthetic.manifest("1.4.5", [Synthetic.build(@files, outer: @outer, run_id: "run-2")])
 
-      Synthetic.serve_manifest(ctx.served, "v2/manifests", "jason", bytes)
+      Synthetic.serve_manifest(ctx.served, "manifests", "jason", bytes)
       sha = Synthetic.sha(bytes)
       write_provenance(ctx, sha, 8)
       opts = serve_fresh(ctx, sha, [])
@@ -473,7 +473,9 @@ defmodule ChainTest.IntegrityTest do
     assert detail =~ "run-1"
   end
 
-  test "a format-1 manifest from a batch without manifests_v2 is checked", ctx do
+  # The retired target-keyed shape has no "format": the client refuses it,
+  # so a dep installed from one is a disagreement, never a pass.
+  test "a dep installed from a manifest without format is a disagreement", ctx do
     entry = Synthetic.build(@files, outer: @outer) |> Map.delete("target")
     bytes = JSON.encode!(%{"versions" => %{"1.4.5" => %{"pure_elixir" => entry}}})
     Synthetic.serve_manifest(ctx.served, "manifests", "jason", bytes)
@@ -485,8 +487,8 @@ defmodule ChainTest.IntegrityTest do
       "batch_sequence" => 7
     })
 
-    trust = %{sequence: 7, root_version: 1, manifests: %{"jason" => sha}, manifests_v2: nil}
-    assert [%Result{class: :pass}] = run(ctx, trust)
+    trust = %{sequence: 7, root_version: 1, manifests: %{"jason" => sha}}
+    assert [%Result{class: :disagreement}] = run(ctx, trust)
   end
 
   test "misses are not integrity-checked", ctx do

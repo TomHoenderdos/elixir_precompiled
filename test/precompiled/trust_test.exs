@@ -78,32 +78,49 @@ defmodule Precompiled.TrustTest do
   end
 
   test "fetches a valid batch and stores the sequence", %{config: config, f: f} do
-    F.publish(f, %{"ash" => %{"versions" => %{}}}, sequence: 5, format: 1)
+    F.publish(f, %{"ash" => %{"versions" => %{}}}, sequence: 5)
     {:ok, root} = Trust.load_root(config)
 
-    assert {:ok, %{sequence: 5, manifests: %{"ash" => _}, manifests_v2: nil}} =
+    assert {:ok, %{sequence: 5, manifests: %{"ash" => sha}} = batch} =
              Trust.fetch_batch_cached(config, root, &cond_fetch/2)
+
+    assert sha =~ ~r/\A[0-9a-f]{64}\z/
+
+    assert batch |> Map.keys() |> Enum.sort() == [
+             :content,
+             :manifests,
+             :release_index,
+             :sequence,
+             :systems
+           ]
 
     assert File.read!(Path.join(state_dir(config), "state")) =~ "5"
   end
 
-  test "a batch with manifests_v2 returns it", %{config: config, f: f} do
-    F.publish(f, %{"ash" => %{"versions" => %{}}})
-    {:ok, root} = Trust.load_root(config)
-
-    assert {:ok, %{manifests: %{}, manifests_v2: %{"ash" => sha}}} =
-             Trust.fetch_batch_cached(config, root, &cond_fetch/2)
-
-    assert sha =~ ~r/\A[0-9a-f]{64}\z/
-  end
-
-  test "a batch whose manifests_v2 is not a map is malformed", %{
-    config: config,
-    f: f
-  } do
-    F.publish(f, %{}, format: 1, batch_extra: %{"manifests_v2" => ["ash"]})
+  test "a batch whose manifests is not a map is malformed", %{config: config, f: f} do
+    F.publish(f, %{}, batch_extra: %{"manifests" => ["ash"]})
     {:ok, root} = Trust.load_root(config)
     assert {:error, "batch malformed"} = Trust.fetch_batch_cached(config, root, &cond_fetch/2)
+  end
+
+  # A portal before the single manifest format signed `manifests_v2` beside a
+  # `manifests` that names documents of the retired shape: the batch is
+  # refused whole, whatever the map holds, and its sequence is not adopted.
+  test "a batch that still carries manifests_v2 is refused", %{config: config, f: f} do
+    for retired <- [%{}, %{"ash" => String.duplicate("a", 64)}, nil, ["ash"]] do
+      F.publish(f, %{"ash" => %{"versions" => %{}}},
+        sequence: 5,
+        batch_extra: %{"manifests_v2" => retired}
+      )
+
+      {:ok, root} = Trust.load_root(config)
+
+      assert {:error, "batch is from a portal before the single manifest format"} =
+               Trust.fetch_batch_cached(config, root, &cond_fetch/2),
+             inspect(retired)
+    end
+
+    refute File.exists?(Path.join(state_dir(config), "state"))
   end
 
   test "an expired batch is refused", %{config: config, f: f} do
@@ -799,7 +816,7 @@ defmodule Precompiled.TrustTest do
     assert {:ok, %{sequence: 5}} = Trust.fetch_batch_cached(config, root, &cond_fetch/2)
     F.clear_requests()
 
-    assert {:ok, %{sequence: 5, manifests_v2: %{"ash" => _}}} =
+    assert {:ok, %{sequence: 5, manifests: %{"ash" => _}}} =
              Trust.fetch_batch_cached(config, root, &cond_fetch/2)
 
     assert [%{path: "/precompiled/batch.json", if_none_match: "\"" <> _}] = F.requests()

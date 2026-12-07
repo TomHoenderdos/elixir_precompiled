@@ -113,7 +113,7 @@ defmodule PrecompiledTest do
         do: p
   end
 
-  defp manifest_sha(name), do: Fixture.sha(Fixture.get(:manifests_v2)[name])
+  defp manifest_sha(name), do: Fixture.sha(Fixture.get(:manifests)[name])
 
   # A systems table naming nerves_system_rpi4 1.0.0, served by its sha.
   defp rpi4_systems() do
@@ -1388,7 +1388,7 @@ defmodule PrecompiledTest do
 
       assert documents_requested() == [
                "/precompiled/systems/by-sha/#{systems}.json",
-               "/precompiled/v2/manifests/by-sha/#{sha}.json"
+               "/precompiled/manifests/by-sha/#{sha}.json"
              ]
 
       assert documents(opts) == Enum.sort([sha, systems])
@@ -1410,7 +1410,7 @@ defmodule PrecompiledTest do
       Fixture.publish(f, %{"demo_dn" => manifest(%{"1.0.0" => [build]})})
 
       assert {:ok, [_]} = Precompiled.install(:demo_dn, opts)
-      assert documents_requested() == ["/precompiled/v2/manifests/demo_dn.json"]
+      assert documents_requested() == ["/precompiled/manifests/demo_dn.json"]
       assert documents(opts) == [manifest_sha("demo_dn")]
     end
 
@@ -1582,7 +1582,7 @@ defmodule PrecompiledTest do
       evil = publish_app(f, dir, :demo_tm, "6.6.6")
       Fixture.publish(f, %{"demo_tm" => manifest(%{"1.0.0" => [real]})})
       sha = manifest_sha("demo_tm")
-      true_bytes = Fixture.get(:manifests_v2)["demo_tm"]
+      true_bytes = Fixture.get(:manifests)["demo_tm"]
 
       tampered =
         %{"format" => 2}
@@ -1595,7 +1595,7 @@ defmodule PrecompiledTest do
       File.write!(Path.join(Store.documents_dir(opts[:dir]), sha), tampered)
 
       assert {:ok, [%{app: :demo_tm, version: "1.0.0"}]} = Precompiled.install(:demo_tm, opts)
-      assert documents_requested() == ["/precompiled/v2/manifests/demo_tm.json"]
+      assert documents_requested() == ["/precompiled/manifests/demo_tm.json"]
       assert File.read!(Path.join(Store.documents_dir(opts[:dir]), sha)) == true_bytes
     end
 
@@ -1622,7 +1622,7 @@ defmodule PrecompiledTest do
       File.write!(Path.join(docs, systems), binary_part(doc, 0, 10))
       File.mkdir_p!(Path.join([docs, manifest_sha("demo_ca"), "x"]))
       elsewhere = Path.join(dir, "elsewhere.json")
-      File.write!(elsewhere, Fixture.get(:manifests_v2)["demo_cb"])
+      File.write!(elsewhere, Fixture.get(:manifests)["demo_cb"])
       File.ln_s!(elsewhere, Path.join(docs, manifest_sha("demo_cb")))
 
       assert {:ok, [_, _]} = Precompiled.install([:demo_ca, :demo_cb], opts)
@@ -1634,7 +1634,7 @@ defmodule PrecompiledTest do
         assert Fixture.sha(File.read!(path)) == name
       end
 
-      assert File.read!(elsewhere) == Fixture.get(:manifests_v2)["demo_cb"]
+      assert File.read!(elsewhere) == Fixture.get(:manifests)["demo_cb"]
     end
 
     test "only a file named by its sha256 is read; any other name is swept", %{
@@ -1645,7 +1645,7 @@ defmodule PrecompiledTest do
       build = publish_app(f, dir, :demo_wn, "1.0.0")
       Fixture.publish(f, %{"demo_wn" => manifest(%{"1.0.0" => [build]})})
       sha = manifest_sha("demo_wn")
-      bytes = Fixture.get(:manifests_v2)["demo_wn"]
+      bytes = Fixture.get(:manifests)["demo_wn"]
       :ok = Store.ensure_root(opts[:dir])
       docs = Store.documents_dir(opts[:dir])
       File.mkdir_p!(docs)
@@ -1654,7 +1654,7 @@ defmodule PrecompiledTest do
           do: File.write!(Path.join(docs, name), bytes)
 
       assert {:ok, [_]} = Precompiled.install(:demo_wn, opts)
-      assert documents_requested() == ["/precompiled/v2/manifests/demo_wn.json"]
+      assert documents_requested() == ["/precompiled/manifests/demo_wn.json"]
       assert documents(opts) == [sha]
     end
 
@@ -1671,7 +1671,7 @@ defmodule PrecompiledTest do
         "demo_eb" => manifest(%{"1.0.0" => [b]})
       })
 
-      size = &byte_size(Fixture.get(:manifests_v2)[&1])
+      size = &byte_size(Fixture.get(:manifests)[&1])
       bound = max(size.("demo_ea"), size.("demo_eb"))
       opts = Keyword.put(opts, :max_document_bytes, bound)
 
@@ -1689,7 +1689,7 @@ defmodule PrecompiledTest do
       assert :ok = Precompiled.uninstall(:demo_eb, store(opts))
       Fixture.clear_requests()
       assert {:ok, [_]} = Precompiled.install(:demo_eb, Keyword.put(opts, :max_document_bytes, 0))
-      assert documents_requested() == ["/precompiled/v2/manifests/demo_eb.json"]
+      assert documents_requested() == ["/precompiled/manifests/demo_eb.json"]
       assert documents(opts) == []
     end
 
@@ -1761,7 +1761,7 @@ defmodule PrecompiledTest do
       dry = Keyword.put(opts, :dry_run, true)
 
       assert {:ok, %Precompiled.Plan{}} = Precompiled.install(:demo_dd, dry)
-      assert documents_requested() == ["/precompiled/v2/manifests/demo_dd.json"]
+      assert documents_requested() == ["/precompiled/manifests/demo_dd.json"]
       refute File.exists?(Store.documents_dir(opts[:dir]))
 
       assert {:ok, [_]} = Precompiled.install(:demo_dd, opts)
@@ -1843,13 +1843,13 @@ defmodule PrecompiledTest do
       # No sweep in a dry run: only the read itself stands between the
       # link and the plan.
       elsewhere = Path.join(dir, "elsewhere.json")
-      File.write!(elsewhere, Fixture.get(:manifests_v2)["demo_dl"])
+      File.write!(elsewhere, Fixture.get(:manifests)["demo_dl"])
       File.ln_s!(elsewhere, Path.join(docs, manifest_sha("demo_dl")))
 
       assert {:ok, %Precompiled.Plan{}} =
                Precompiled.install(:demo_dl, Keyword.put(opts, :dry_run, true))
 
-      assert documents_requested() == ["/precompiled/v2/manifests/demo_dl.json"]
+      assert documents_requested() == ["/precompiled/manifests/demo_dl.json"]
     end
 
     @tag :non_root
@@ -1914,7 +1914,7 @@ defmodule PrecompiledTest do
       )
 
       opts = opts |> on_rpi4() |> Keyword.put(:quiet, false)
-      documents = byte_size(Fixture.get(:manifests_v2)["demo_tr"]) + byte_size(doc)
+      documents = byte_size(Fixture.get(:manifests)["demo_tr"]) + byte_size(doc)
       files = Enum.sum(for e <- build["ebin"] ++ build["priv"], do: e["size"])
       app = Enum.find(build["ebin"], &String.ends_with?(&1["path"], ".app"))["size"]
       # The root and the batch are documents too, though never kept here.
@@ -1973,14 +1973,14 @@ defmodule PrecompiledTest do
       assert transfer =~ ~r/\Aprecompiled: downloaded \d+ KB \(documents \d+ KB, files \d+ KB\)/
       assert no =~ ~r/\Aprecompiled: demo_tn +NO/
       assert %{documents: %{fetched: fetched}} = recorded_transfer(opts)
-      assert fetched >= byte_size(Fixture.get(:manifests_v2)["demo_tn"])
+      assert fetched >= byte_size(Fixture.get(:manifests)["demo_tn"])
     end
 
     test "a dry run's plan says what it moved", %{fixture: f, opts: opts, tmp_dir: dir} do
       build = publish_app(f, dir, :demo_tp, "1.0.0")
       Fixture.publish(f, %{"demo_tp" => manifest(%{"1.0.0" => [build]})})
       app = Enum.find(build["ebin"], &String.ends_with?(&1["path"], ".app"))["size"]
-      manifest = byte_size(Fixture.get(:manifests_v2)["demo_tp"])
+      manifest = byte_size(Fixture.get(:manifests)["demo_tp"])
 
       assert {:ok, %Precompiled.Plan{transfer: transfer}} =
                Precompiled.install(:demo_tp, Keyword.put(opts, :dry_run, true))
@@ -2167,7 +2167,7 @@ defmodule PrecompiledTest do
 
       assert Fixture.requests() == []
 
-      batch = %{sequence: 1, manifests: %{}, manifests_v2: %{}, content: ["https://cdn.invalid"]}
+      batch = %{sequence: 1, manifests: %{}, content: ["https://cdn.invalid"]}
       {:ok, file} = Source.config(Keyword.put(opts, :source, "file://" <> bundle))
       assert %{content: [], by_sha: false} = Source.with_batch(file, batch)
       {:ok, net} = Source.config(opts)
@@ -2232,7 +2232,7 @@ defmodule PrecompiledTest do
     } do
       a = publish_app(f, dir, :demo_tm, "1.0.0")
       bundle = write_bundle!(f, dir, %{"demo_tm" => manifest(%{"1.0.0" => [a]})}, offline: true)
-      path = Path.join([bundle, "v2", "manifests", "demo_tm.json"])
+      path = Path.join([bundle, "manifests", "demo_tm.json"])
       File.write!(path, File.read!(path) <> " ")
 
       assert {:error, {:no_build, "demo_tm", "manifest hash differs from batch"}} =

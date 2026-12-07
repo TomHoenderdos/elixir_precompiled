@@ -8,24 +8,20 @@ defmodule Precompiled.ManifestTest do
 
   @entry %{"ebin" => [], "priv" => [], "build" => %{"elixir" => "1.20.3", "otp" => "29"}}
 
-  test "format 1 becomes a build list with the key as target and dep_env prod" do
-    {:ok, m} =
-      Manifest.normalize(%{
-        "versions" => %{"1.0.0" => %{"pure_elixir" => @entry, "nerves_system_rpi4" => @entry}}
-      })
+  # The retired target-keyed shape carried no "format": it is refused,
+  # never translated into builds.
+  test "a document without format is refused, never read" do
+    retired = %{
+      "versions" => %{"1.0.0" => %{"pure_elixir" => @entry, "nerves_system_rpi4" => @entry}}
+    }
 
-    assert m["format"] == 2
-    builds = m["versions"]["1.0.0"]["builds"]
+    assert {:fail, "manifest malformed"} = Manifest.normalize(retired)
 
-    assert Enum.map(builds, & &1["target"]) |> Enum.sort() == [
-             "nerves_system_rpi4",
-             "pure_elixir"
-           ]
-
-    assert Enum.all?(builds, &(&1["build"]["dep_env"] == "prod"))
+    assert {:fail, "manifest malformed"} =
+             Manifest.normalize(%{"versions" => %{"1.0.0" => %{"builds" => []}}})
   end
 
-  test "format 2 passes through and keeps its dep_env" do
+  test "a document passes through and keeps its dep_env" do
     doc = %{
       "format" => 2,
       "versions" => %{
@@ -40,11 +36,8 @@ defmodule Precompiled.ManifestTest do
     assert {:ok, ^doc} = Manifest.normalize(doc)
   end
 
-  test "a build's manager passes through, in either format" do
+  test "a build's manager passes through" do
     entry = put_in(@entry, ["build", "manager"], "rebar3")
-
-    {:ok, m} = Manifest.normalize(%{"versions" => %{"1.0.0" => %{"pure_elixir" => entry}}})
-    assert [%{"build" => %{"manager" => "rebar3"}}] = m["versions"]["1.0.0"]["builds"]
 
     doc = %{
       "format" => 2,
@@ -54,9 +47,11 @@ defmodule Precompiled.ManifestTest do
     assert {:ok, ^doc} = Manifest.normalize(doc)
   end
 
-  test "a newer format is refused" do
-    assert {:fail, "manifest format 3 not supported"} =
-             Manifest.normalize(%{"format" => 3, "versions" => %{}})
+  test "any format but 2 is refused" do
+    for format <- [1, 3, "2", 2.0, nil] do
+      text = "manifest format #{inspect(format)} not supported"
+      assert {:fail, ^text} = Manifest.normalize(%{"format" => format, "versions" => %{}})
+    end
   end
 
   test "garbage is refused" do
@@ -69,14 +64,16 @@ defmodule Precompiled.ManifestTest do
              })
   end
 
-  test "a format-1 entry whose build is not a map passes through for Match to judge" do
-    {:ok, m} =
-      Manifest.normalize(%{"versions" => %{"1.0.0" => %{"pure_elixir" => %{"build" => "x"}}}})
+  test "a build whose build is not a map passes through for Match to judge" do
+    doc = %{
+      "format" => 2,
+      "versions" => %{"1.0.0" => %{"builds" => [%{"target" => "pure_elixir", "build" => "x"}]}}
+    }
 
-    assert [%{"target" => "pure_elixir", "build" => "x"}] = m["versions"]["1.0.0"]["builds"]
+    assert {:ok, ^doc} = Manifest.normalize(doc)
   end
 
-  test "format 2 accepts builds_with_inputs beside builds, and refuses a non-list" do
+  test "builds_with_inputs is accepted beside builds, and a non-list refused" do
     ok = %{
       "format" => 2,
       "versions" => %{"1.0.0" => %{"builds" => [], "builds_with_inputs" => []}}
@@ -93,7 +90,7 @@ defmodule Precompiled.ManifestTest do
 
   # builds_closure (0.7.0) holds world builds. One that is not a list is
   # dropped: the version's other builds still serve.
-  test "format 2 accepts builds_closure, and drops a non-list one" do
+  test "builds_closure is accepted, and a non-list one dropped" do
     ok = %{
       "format" => 2,
       "versions" => %{"1.0.0" => %{"builds" => [], "builds_closure" => [%{"target" => "x"}]}}
@@ -111,7 +108,7 @@ defmodule Precompiled.ManifestTest do
   # builds_host_native (#85) holds host-native builds, read only with the
   # host_native opt-in. One that is not a list is dropped: the version's
   # other builds still serve.
-  test "format 2 accepts builds_host_native, and drops a non-list one" do
+  test "builds_host_native is accepted, and a non-list one dropped" do
     ok = %{
       "format" => 2,
       "versions" => %{
@@ -140,7 +137,7 @@ defmodule Precompiled.ManifestTest do
   # foreign_priv (0.8.0) holds the builds whose compile wrote Kino.JS
   # archives into kino's priv, and kino's own. A malformed one is dropped
   # alone: the version and its other lists still serve.
-  test "format 2 keeps a well-formed foreign_priv, and drops a malformed one alone" do
+  test "a well-formed foreign_priv is kept, and a malformed one dropped alone" do
     good = %{
       "builds" => [%{"target" => "pure_elixir"}],
       "builds_closure" => [%{"target" => "pure_elixir"}]

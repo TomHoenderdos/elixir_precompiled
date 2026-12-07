@@ -372,46 +372,54 @@ defmodule Precompiled.Fetch do
 
   defp describe_error(reason), do: inspect(reason)
 
+  # Where the API serves manifests under a source or content origin
+  # (`manifests/<name>.json`, `manifests/by-sha/<sha>.json`), which is also
+  # the `manifest_path` a provenance file records and a bundle's layout.
+  @manifest_dir "manifests"
+
+  @doc false
+  @spec manifest_dir() :: String.t()
+  def manifest_dir, do: @manifest_dir
+
   @doc """
-  The manifest the batch names by `expected_sha`, under `path`: "manifests"
-  for a format-1 document, "v2/manifests" for a format-2 one. Either comes
-  back as format 2 (see `Precompiled.Manifest`).
+  The manifest the batch names by `expected_sha`.
 
   Looked up, in order: the cache (`<home>/manifests/<sha>.json`, or on a
   device the store's document cache, re-hashed on every read); where
-  by-sha paths exist, `<origin>/<path>/by-sha/<sha>.json`
+  by-sha paths exist, `<origin>/manifests/by-sha/<sha>.json`
   for each content origin and then the source; and last the source's
-  `<path>/<name>.json`, whose answer decides the result. Whatever bytes come
+  `manifests/<name>.json`, whose answer decides the result. Whatever bytes come
   back are used only if they hash to `expected_sha`.
 
   `{:unreachable, why}`: the manifest is not cached and the network could
   not deliver it (offline, a transport error, a 5xx, the run deadline), as
   opposed to a source that answered and refused.
   """
-  @spec manifest(map(), String.t(), String.t(), String.t()) ::
+  @spec manifest(map(), String.t(), String.t()) ::
           {:ok, map()} | {:miss, String.t()} | {:fail, String.t()} | {:unreachable, String.t()}
-  def manifest(config, name, expected_sha, path \\ "manifests") do
+  def manifest(config, name, expected_sha) do
     with true <- sha256?(expected_sha) || {:fail, "manifest hash malformed"},
          {:ok, _dir} <- cache_dir(config, "manifests") do
       case cached_manifest(config, expected_sha) do
         {:ok, bytes} -> decode_manifest(bytes)
-        :absent -> uncached_manifest(config, name, expected_sha, path)
+        :absent -> uncached_manifest(config, name, expected_sha)
         {:fail, _} = fail -> fail
       end
     end
   end
 
-  defp uncached_manifest(config, name, sha, path) do
+  defp uncached_manifest(config, name, sha) do
     if Map.get(config, :offline, false),
       do: {:unreachable, "offline: manifest not cached"},
-      else: fetch_manifest(config, name, sha, path)
+      else: fetch_manifest(config, name, sha)
   end
 
-  defp fetch_manifest(config, name, sha, path) do
-    by_sha = for origin <- by_sha_origins(config), do: "#{origin}/#{path}/by-sha/#{sha}.json"
+  defp fetch_manifest(config, name, sha) do
+    by_sha =
+      for origin <- by_sha_origins(config), do: "#{origin}/#{@manifest_dir}/by-sha/#{sha}.json"
 
     Enum.find_value(by_sha, &try_manifest(config, &1, sha)) ||
-      named_manifest(config, name, sha, path)
+      named_manifest(config, name, sha)
   end
 
   # By-sha paths exist where the signed batch advertises content origins:
@@ -437,9 +445,9 @@ defmodule Precompiled.Fetch do
     end
   end
 
-  defp named_manifest(config, name, sha, path) do
+  defp named_manifest(config, name, sha) do
     case raw_get(
-           "#{config.source}/#{path}/#{name}.json",
+           "#{config.source}/#{@manifest_dir}/#{name}.json",
            [max_bytes: @max_manifest_bytes] ++ content_opts(config)
          ) do
       {:ok, bytes} ->

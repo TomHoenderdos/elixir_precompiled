@@ -8,7 +8,7 @@ defmodule ChainTest.Mirror.Status do
   unchanged. The paths are either:
 
     * `paths` - a list of snapshot paths
-      (`%{paths: ["v2/manifests/jason.json"], status: 500}`); or
+      (`%{paths: ["manifests/jason.json"], status: 500}`); or
     * `files_of` - a dep's name: every `files/<sha256>` the snapshot holds
       for that dep (`%{files_of: "jason", status: 404}`). A trap (C0): the
       case expects the client never to ask for them, its cache holding

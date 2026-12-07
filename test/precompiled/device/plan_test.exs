@@ -13,7 +13,7 @@ defmodule Precompiled.Device.PlanTest do
     do: fn name ->
       case map[name] do
         nil -> {:fail, "not in batch"}
-        m -> {:ok, m, %{sha: "sha-" <> name, path: "v2/manifests"}}
+        m -> {:ok, m, %{sha: "sha-" <> name, path: "manifests"}}
       end
     end
 
@@ -31,7 +31,7 @@ defmodule Precompiled.Device.PlanTest do
                   version: "2.5.6",
                   role: :requested,
                   target: "pure_elixir",
-                  manifest: %{sha: "sha-recon", path: "v2/manifests"},
+                  manifest: %{sha: "sha-recon", path: "manifests"},
                   deferred_env: []
                 }
               ]

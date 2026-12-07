@@ -583,14 +583,14 @@ defmodule Precompiled.ForeignPrivCheckTest do
     {{:ok, _}, _} = run(env)
     publish(f, kino_entry(f, "a newer kino beam"), writer_entry(f), 2)
     {config, batch} = fetch_batch!()
-    kino_sha = batch.manifests_v2["kino"]
-    assert {:ok, _} = Fetch.manifest(config, "kino", kino_sha, "v2/manifests")
+    kino_sha = batch.manifests["kino"]
+    assert {:ok, _} = Fetch.manifest(config, "kino", kino_sha)
 
     File.rm!(
       Path.join([
         System.get_env("PRECOMPILED_HOME"),
         "manifests",
-        batch.manifests_v2["kino_vega_lite"] <> ".json"
+        batch.manifests["kino_vega_lite"] <> ".json"
       ])
     )
 

@@ -216,8 +216,16 @@ Without a usable batch, nothing installs and everything compiles.
 | `batch stale: ...`, `batch expired at ...` | The batch is too old. | Usually the source stopped publishing; try again later. |
 | `batch sequence N is older than M` | The source served an older batch than this machine already saw. | A rollback or a stale mirror; it is refused on purpose. |
 | `batch lifetime ...`, `batch malformed` | The batch is not valid. | Report it. |
+| `batch is from a portal before the single manifest format` | The source still serves a batch an older portal release signed; this client reads only the one manifest format. | Wait for the source's next batch after its upgrade; report it if it repeats. |
 
 See [Trust](trust.md#batch-checks) for every batch check.
+
+## A dependency fails: its manifest
+
+| Line | Meaning | What to do |
+| --- | --- | --- |
+| `FAIL  manifest format N not supported` | The manifest the batch names carries a `format` this client does not read. | Upgrade `precompiled`, or report it. |
+| `FAIL  manifest malformed` | The manifest has no `format`, or its versions are not build lists (the shape older portals served). | Report it if it repeats. |
 
 ## Working offline
 
@@ -226,6 +234,7 @@ See [Trust](trust.md#batch-checks) for every batch check.
 | `source unreachable (<why>); using the cached batch` | The network failed; a cached batch that still passes every check stood in. | Nothing. Files that are not in the cache miss straight away; the source is not asked again in that run. On a device, manifests kept in the store's document cache still plan, so a build in the store installs. |
 | `batch unavailable: offline, no cached batch` | `PRECOMPILED_OFFLINE=1` is set and this machine has no batch yet. | Run once online to fill the cache. |
 | `no fresh batch (<why>); N installed builds kept, not rechecked` | Earlier installs stay as they are. | Nothing; they are rechecked once a batch is available again. |
+| `offline document is from a signer before the single manifest format` | On a device: the bundle's `offline.json` was signed by a portal release before the one manifest format. | Build a new bundle with this client (`mix precompiled.bundle`) from the current portal, then sign that one. The signer refuses the old bundle: its batch is of the retired shape, and it already holds an `offline.json`. |
 
 ## Clock
 

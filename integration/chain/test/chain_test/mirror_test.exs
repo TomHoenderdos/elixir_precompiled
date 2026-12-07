@@ -16,7 +16,7 @@ defmodule ChainTest.MirrorTest do
     "batch.json" => ~s({"batch":7}),
     "batches/7.json" => ~s({"batch":7}),
     "manifests/jason.json" => ~s({"v":1}),
-    "v2/manifests/jason.json" => ~s({"v":2}),
+    "manifests/jason.json" => ~s({"v":2}),
     ("files/" <> @sha) => "file bytes"
   }
 
@@ -280,18 +280,18 @@ defmodule ChainTest.MirrorTest do
 
   test "the transform answers per request, and mutated responses are logged", %{dir: dir} do
     t = fn
-      "v2/manifests/jason.json", _bytes -> {500, ""}
+      "manifests/jason.json", _bytes -> {500, ""}
       _path, bytes -> {200, bytes}
     end
 
     mirror = start!(dir, transform: t)
 
-    assert {:error, reason} = HTTP.get(mirror.url <> "/v2/manifests/jason.json", 5_000)
+    assert {:error, reason} = HTTP.get(mirror.url <> "/manifests/jason.json", 5_000)
     assert reason =~ "500"
     assert {:ok, _} = HTTP.get(mirror.url <> "/batch.json", 5_000)
 
     assert [
-             %{method: "GET", path: "v2/manifests/jason.json", status: 500, mutated: true},
+             %{method: "GET", path: "manifests/jason.json", status: 500, mutated: true},
              %{method: "GET", path: "batch.json", status: 200, mutated: false}
            ] = Mirror.requests(mirror)
   end
@@ -307,7 +307,7 @@ defmodule ChainTest.MirrorTest do
         end
       )
 
-    assert raw(mirror, "GET /v2/manifests/plug.json HTTP/1.1") == 404
+    assert raw(mirror, "GET /manifests/plug.json HTTP/1.1") == 404
     refute_received {:called, _}
   end
 
@@ -572,8 +572,8 @@ defmodule ChainTest.MirrorTest do
     assert Mirror.route("/root.json") == {:ok, "root.json"}
     assert Mirror.route("/batches/12.json") == {:ok, "batches/12.json"}
 
-    assert Mirror.route("/v2/manifests/nerves_pack.json") ==
-             {:ok, "v2/manifests/nerves_pack.json"}
+    assert Mirror.route("/manifests/nerves_pack.json") ==
+             {:ok, "manifests/nerves_pack.json"}
 
     assert Mirror.route("/files/" <> @sha) == {:ok, "files/" <> @sha}
     assert Mirror.route("/batches/x.json") == :error

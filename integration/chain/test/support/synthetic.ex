@@ -5,7 +5,7 @@
 defmodule ChainTest.Synthetic do
   @moduledoc """
   Synthetic fixture trees: a `mix.lock`, a `_build/<target>_dev/lib` with
-  installed or compiled deps, format-2 manifests and a verified-batch info
+  installed or compiled deps, manifests and a verified-batch info
   map, so the build-side checks run without Nerves, a network or a device.
   """
 
@@ -78,7 +78,7 @@ defmodule ChainTest.Synthetic do
     do: %{"path" => path, "sha256" => sha(bytes), "size" => byte_size(bytes), "mode" => mode}
 
   @doc """
-  One format-2 build. `opts`: `:target` (default `"pure_elixir"`),
+  One manifest build. `opts`: `:target` (default `"pure_elixir"`),
   `:system_version`, `:elixir`, `:otp`, `:outer`, `:run_id`.
   """
   @spec build(%{String.t() => binary()} | [{String.t(), binary()}], keyword()) :: map()
@@ -102,7 +102,7 @@ defmodule ChainTest.Synthetic do
     }
   end
 
-  @doc "A format-2 manifest document with `builds` for `version`."
+  @doc "A manifest document with `builds` for `version`."
   @spec manifest(String.t(), [map()]) :: String.t()
   def manifest(version, builds),
     do: JSON.encode!(%{"format" => 2, "versions" => %{version => %{"builds" => builds}}})
@@ -116,9 +116,9 @@ defmodule ChainTest.Synthetic do
   end
 
   @doc "A verified-batch info map, as `ChainTest.Trust.check/1` returns it."
-  @spec info(integer(), map(), map()) :: map()
-  def info(sequence, v2, v1 \\ %{}),
-    do: %{sequence: sequence, root_version: 1, manifests: v1, manifests_v2: v2}
+  @spec info(integer(), map()) :: map()
+  def info(sequence, manifests),
+    do: %{sequence: sequence, root_version: 1, manifests: manifests}
 
   @doc "A client report map with `lines` of `{name, version, status, detail}`."
   @spec report([{String.t(), String.t(), String.t(), String.t()}]) :: map()

@@ -118,7 +118,7 @@ defmodule ChainTest.Conformance.Case do
         each of them proxied (the control, N2-proxy, showing the route
         works).
       * `unrequested` - a non-empty list of snapshot paths
-        (`"v2/manifests/chain_path_dep.json"`) the client must never have
+        (`"manifests/chain_path_dep.json"`) the client must never have
         asked either mirror for (P5-path, P9: a manifest it must not even
         consider): no logged target, decoded, its query dropped, in any
         case, may end in a listed path's base name.

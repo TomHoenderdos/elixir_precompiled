@@ -22,8 +22,8 @@ defmodule Mix.Tasks.Precompiled.Bundle do
       root when it chains from the trusted one, else the trusted root
       itself (`--root`, or the root this library ships);
     * `batch.json` - the signed batch, byte for byte as verified;
-    * `v2/manifests/<pkg>.json` - for each planned package, the exact bytes
-      the batch's hash names (`manifests/<pkg>.json` for a format-1 one);
+    * `manifests/<pkg>.json` - for each planned package, the exact bytes
+      the batch's hash names;
     * `files/<sha256>` - every file of every planned build.
 
   Every byte is checked against its signed hash before it is written, and
@@ -76,7 +76,6 @@ defmodule Mix.Tasks.Precompiled.Bundle do
   @base_apps [:kernel, :stdlib, :elixir, :logger, :crypto]
   @package ~r/\A[a-z][a-z0-9_]*\z/
   @sha ~r/\A[0-9a-f]{64}\z/
-  @manifest_paths ["v2/manifests", "manifests"]
   @max_manifest_bytes 67_108_864
   @max_report_bytes 1_048_576
   @max_closure 25
@@ -487,22 +486,23 @@ defmodule Mix.Tasks.Precompiled.Bundle do
   # The bytes whose sha256 the batch names for this package: by its hash
   # where the source has by-sha paths, else by its name; any other bytes
   # are refused.
-  defp manifest!(staging, %{app: app, manifest: %{sha: sha, path: path}}, config) do
+  defp manifest!(staging, %{app: app, manifest: %{sha: sha}}, config) do
     name = Atom.to_string(app)
+    dir = Fetch.manifest_dir()
 
-    if path not in @manifest_paths or not (name =~ @package) or not (sha =~ @sha),
+    if not (name =~ @package) or not (sha =~ @sha),
       do: Mix.raise("precompiled.bundle: #{name}: unexpected manifest reference")
 
     by_sha =
       if config.by_sha,
-        do: for(o <- config.content ++ [config.source], do: "#{o}/#{path}/by-sha/#{sha}.json"),
+        do: for(o <- config.content ++ [config.source], do: "#{o}/#{dir}/by-sha/#{sha}.json"),
         else: []
 
-    urls = by_sha ++ ["#{config.source}/#{path}/#{name}.json"]
+    urls = by_sha ++ ["#{config.source}/#{dir}/#{name}.json"]
     opts = [max_bytes: @max_manifest_bytes] ++ Fetch.content_opts(config)
 
     case first_verified(urls, opts, sha, nil) do
-      {:ok, bytes} -> write!(staging, "#{path}/#{name}.json", bytes)
+      {:ok, bytes} -> write!(staging, "#{dir}/#{name}.json", bytes)
       {:fail, why} -> Mix.raise("precompiled.bundle: manifest #{name}: #{why}")
     end
   end

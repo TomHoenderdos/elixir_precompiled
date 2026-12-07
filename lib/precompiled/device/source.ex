@@ -216,9 +216,9 @@ defmodule Precompiled.Device.Source do
              | {:fail, String.t()})
   def manifest_fun(config, batch) do
     fn name ->
-      case manifest_ref(batch, name) do
-        {nil, _} -> {:miss, not_listed(batch)}
-        {sha, path} -> manifest(config, name, sha, path)
+      case (batch.manifests || %{})[name] do
+        nil -> {:miss, not_listed(batch)}
+        sha -> manifest(config, name, sha)
       end
     end
   end
@@ -226,23 +226,14 @@ defmodule Precompiled.Device.Source do
   defp not_listed(%{offline: true}), do: "not in the offline document"
   defp not_listed(_), do: "not in batch"
 
-  defp manifest(config, name, sha, path) do
-    case Fetch.manifest(config, name, sha, path) do
-      {:ok, manifest} -> {:ok, manifest, %{sha: sha, path: path}}
+  defp manifest(config, name, sha) do
+    case Fetch.manifest(config, name, sha) do
+      {:ok, manifest} -> {:ok, manifest, %{sha: sha, path: Fetch.manifest_dir()}}
       {:miss, why} -> {:miss, why}
       {:fail, why} -> {:fail, why}
       {:unreachable, why} -> {:fail, why}
     end
   end
-
-  defp manifest_ref(%{manifests_v2: v2} = batch, name) when is_map(v2) do
-    case v2[name] do
-      nil -> {(batch.manifests || %{})[name], "manifests"}
-      sha -> {sha, "v2/manifests"}
-    end
-  end
-
-  defp manifest_ref(batch, name), do: {(batch.manifests || %{})[name], "manifests"}
 
   ## .app files
 

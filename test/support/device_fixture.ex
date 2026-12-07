@@ -4,7 +4,7 @@
 #
 defmodule Precompiled.DeviceFixture do
   @moduledoc false
-  # Builders for the device layer's tests: format-2 build entries and
+  # Builders for the device layer's tests: manifest build entries and
   # manifests, a running device (Device.Env) and a Device.Rules context.
 
   alias Precompiled.Device.Env
@@ -226,7 +226,7 @@ defmodule Precompiled.DeviceFixture do
 
   @doc """
   Compiles a real app with `compile_app/5` into `<dir>/src`, stores its
-  files with `Fixture.file/2`, and returns a format-2 `pure_elixir` build
+  files with `Fixture.file/2`, and returns a manifest `pure_elixir` build
   for it on this VM's Elixir and OTP, with package checksum `sum-<app>`.
 
   Options:
@@ -372,15 +372,15 @@ defmodule Precompiled.DeviceFixture do
 
     Fixture.publish(fixture, packages, publish_opts)
     bundle = Path.join(dir, "bundle")
-    File.mkdir_p!(Path.join([bundle, "v2", "manifests"]))
+    File.mkdir_p!(Path.join(bundle, "manifests"))
     File.mkdir_p!(Path.join(bundle, "files"))
     write_json!(Path.join(bundle, "root.json"), own[:root_env] || Fixture.get(:root))
     write_json!(Path.join(bundle, "batch.json"), Fixture.get(:batch))
-    stored = Fixture.get(:manifests_v2)
+    stored = Fixture.get(:manifests)
     files = Fixture.get(:files)
 
     for {name, manifest} <- packages do
-      File.write!(Path.join([bundle, "v2", "manifests", name <> ".json"]), stored[name])
+      File.write!(Path.join([bundle, "manifests", name <> ".json"]), stored[name])
 
       for {_v, %{"builds" => builds}} <- manifest["versions"],
           b <- builds,
@@ -417,7 +417,7 @@ defmodule Precompiled.DeviceFixture do
   end
 
   @doc """
-  A build entry the portal served (the public format-2 manifests of
+  A build entry the portal served (the public manifests of
   2026-11-29, batch 3380), its file shas kept: the firmware-judged
   `builds_with_inputs` entry of `circuits_gpio` 2.3.1 or `circuits_i2c`
   2.1.1 for `nerves_system_rpi3` 2.2.4. Both carry a `set_by: "nerves"`

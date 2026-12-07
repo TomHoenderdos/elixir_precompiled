@@ -39,19 +39,25 @@ defmodule ChainTest.TrustTest do
   defp class(results, check), do: Map.fetch!(by_check(results), check).class
 
   test "a correctly signed root and batch pass every check", ctx do
-    v2 = %{"jason" => String.duplicate("b", 64)}
-    {results, info} = run(ctx, Signed.root(ctx.key), Signed.batch(ctx.key, manifests_v2: v2))
+    manifests = %{"jason" => String.duplicate("b", 64)}
+    {results, info} = run(ctx, Signed.root(ctx.key), Signed.batch(ctx.key, manifests: manifests))
 
     assert Enum.map(results, & &1.check) == @checks
     assert Enum.all?(results, &match?(%Result{step: :trust, class: :pass}, &1)), inspect(results)
     assert Result.exit_code(results) == 0
 
-    assert %{sequence: 7, root_version: 1, manifests: %{"jason" => _}, manifests_v2: ^v2} = info
+    assert %{sequence: 7, root_version: 1, manifests: ^manifests} = info
   end
 
-  test "a batch without manifests_v2 reports nil for it", ctx do
-    {_, info} = run(ctx, Signed.root(ctx.key), Signed.batch(ctx.key))
-    assert info.manifests_v2 == nil
+  # A portal before the single manifest format signed `manifests_v2` beside
+  # a `manifests` of the retired shape; the client refuses such a batch.
+  test "a batch that still carries manifests_v2 fails batch_format", ctx do
+    batch = Signed.batch(ctx.key, extra: %{"manifests_v2" => %{}})
+    {results, info} = run(ctx, Signed.root(ctx.key), batch)
+
+    assert class(results, "batch_format") == :fail
+    assert by_check(results)["batch_format"].detail =~ "manifests_v2"
+    assert info == nil
   end
 
   test "batch_path verifies a numbered batch instead of batch.json", ctx do
@@ -333,16 +339,11 @@ defmodule ChainTest.TrustTest do
   end
 
   describe "manifest_sha/2" do
-    test "prefers the v2 document, as the client does" do
-      info = %{manifests: %{"a" => "s1", "b" => "s2"}, manifests_v2: %{"a" => "v2a"}}
-      assert Trust.manifest_sha(info, "a") == {"v2a", "v2/manifests"}
+    test "names the document the batch's manifests names, under manifests" do
+      info = %{manifests: %{"a" => "s1", "b" => "s2"}}
+      assert Trust.manifest_sha(info, "a") == {"s1", "manifests"}
       assert Trust.manifest_sha(info, "b") == {"s2", "manifests"}
       assert Trust.manifest_sha(info, "c") == nil
-    end
-
-    test "uses format 1 when the batch has no v2 map" do
-      info = %{manifests: %{"a" => "s1"}, manifests_v2: nil}
-      assert Trust.manifest_sha(info, "a") == {"s1", "manifests"}
     end
   end
 end

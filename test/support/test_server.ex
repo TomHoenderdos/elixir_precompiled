@@ -138,23 +138,11 @@ defmodule Precompiled.TestServer do
     serve_json(conn, Precompiled.Fixture.get(:batch))
   end
 
-  get "/precompiled/manifests/:name" do
-    name = String.replace_suffix(name, ".json", "")
-
-    case get_in(Precompiled.Fixture.get(:manifests) || %{}, [name]) do
-      nil ->
-        send_resp(conn, 404, "not found")
-
-      bytes ->
-        conn |> put_resp_content_type("application/json") |> send_resp(200, corrupt(conn, bytes))
-    end
-  end
-
-  # Content-addressed manifests: `:file` is one segment, so this never
-  # clashes with the by-name route below.
-  get "/precompiled/v2/manifests/by-sha/:file" do
+  # Content-addressed manifests: `:file` is one segment after `by-sha`, so
+  # this never clashes with the by-name route below.
+  get "/precompiled/manifests/by-sha/:file" do
     sha = String.replace_suffix(file, ".json", "")
-    docs = Precompiled.Fixture.get(:manifests_v2) || %{}
+    docs = Precompiled.Fixture.get(:manifests) || %{}
 
     case Enum.find(docs, fn {_name, bytes} -> Precompiled.Fixture.sha(bytes) == sha end) do
       nil ->
@@ -165,10 +153,10 @@ defmodule Precompiled.TestServer do
     end
   end
 
-  get "/precompiled/v2/manifests/:name" do
+  get "/precompiled/manifests/:name" do
     name = String.replace_suffix(name, ".json", "")
 
-    case get_in(Precompiled.Fixture.get(:manifests_v2) || %{}, [name]) do
+    case get_in(Precompiled.Fixture.get(:manifests) || %{}, [name]) do
       nil ->
         send_resp(conn, 404, "not found")
 

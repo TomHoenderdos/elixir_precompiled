@@ -103,6 +103,7 @@ A batch must pass all of these, on top of its signature:
 | Future | `issued` more than 5 minutes ahead of your clock | `clock: ...` |
 | Lifetime | valid for more than 30 days past `issued` | `batch lifetime over 30 days ...` |
 | Format | `issued` does not parse | `batch malformed` |
+| Manifest format | carries `manifests_v2`: signed by a portal before the single manifest format | `batch is from a portal before the single manifest format` |
 | Your clock | earlier than the moment this library was built | `clock is before ...` |
 
 A batch the source never delivered (a network error, a 4xx or 5xx, a

@@ -2,6 +2,10 @@
 
 ## v0.11.0 - unreleased
 
+* One manifest format: the batch and an offline document name manifests in `manifests` only,
+  served at `manifests/<package>.json` and `manifests/by-sha/<sha>.json` with `"format": 2`; a
+  batch or offline document that carries `manifests_v2`, or a manifest without that `format`, is
+  refused, and 0.10.x clients must upgrade to read the portal's offline documents.
 * Exact-origin host-native builds are read by default. On a Linux glibc host (x86_64 or aarch64)
   that is no Nerves target, a version's `builds_host_native` entries with `exact: true` are
   considered without `config :precompiled, host_native: true`. Such a build is of a package that

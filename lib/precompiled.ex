@@ -1137,13 +1137,10 @@ defmodule Precompiled do
 
   # Every package name the verified batch (or offline document) lists.
   defp listed(batch) do
-    for key <- [:manifests, :manifests_v2],
-        names = Map.get(batch, key),
-        is_map(names),
-        name <- Map.keys(names),
-        is_binary(name),
-        uniq: true,
-        do: name
+    case Map.get(batch, :manifests) do
+      names when is_map(names) -> for name <- Map.keys(names), is_binary(name), do: name
+      _ -> []
+    end
   end
 
   # A requested app the device has, and that this library did not load,

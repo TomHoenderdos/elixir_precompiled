@@ -37,7 +37,7 @@ defmodule Precompiled.ProbeCache do
       env |> plain() |> Map.drop([:probe]) |> Enum.sort(),
       inert(env),
       Map.get(batch, :sequence),
-      Map.get(batch, :manifests_v2),
+      Map.get(batch, :manifests),
       Map.get(batch, :release_index),
       Map.take(config, [:toolchain, :source, :native_host]),
       System.get_env() |> Map.to_list() |> Enum.sort(),

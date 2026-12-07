@@ -31,6 +31,10 @@ defmodule Precompiled.Trust do
   @stale "batch stale: issued "
   @batch_expired "batch expired at "
 
+  # A batch or offline document signed before the single manifest format.
+  @retired_batch "batch is from a portal before the single manifest format"
+  @retired_offline "offline document is from a signer before the single manifest format"
+
   @doc false
   # True for a refusal the clock explains: an expired batch or root, a
   # batch issued in the future or more than 24 h ago, a clock before this
@@ -452,7 +456,6 @@ defmodule Precompiled.Trust do
           optional(:offline) => true,
           required(:sequence) => integer(),
           required(:manifests) => %{String.t() => String.t()},
-          required(:manifests_v2) => %{String.t() => String.t()} | nil,
           required(:content) => [String.t()] | nil,
           required(:systems) => String.t() | nil,
           optional(:release_index) => release_index() | nil
@@ -648,7 +651,7 @@ defmodule Precompiled.Trust do
 
     with {:ok, payload} <- verify_envelope(body, keys, t) |> or_error("batch signature invalid"),
          {:ok, decoded} <- safe_decode(payload) |> or_error("batch malformed"),
-         {:ok, seq, issued, exp, manifests, v2, extra} <- batch_fields(decoded),
+         {:ok, seq, issued, exp, manifests, extra} <- batch_fields(decoded),
          now = now(config),
          :ok <- sane_clock(now),
          {:ok, issued_at} <- parse_instant(issued),
@@ -659,7 +662,7 @@ defmodule Precompiled.Trust do
          :ok <- not_expired(expires_at, now),
          :ok <- monotonic(dir, seq),
          :ok <- write_state(dir, seq) do
-      {:ok, Map.merge(%{sequence: seq, manifests: manifests, manifests_v2: v2}, extra)}
+      {:ok, Map.merge(%{sequence: seq, manifests: manifests}, extra)}
     end
   end
 
@@ -717,9 +720,13 @@ defmodule Precompiled.Trust do
     end
   end
 
-  # "manifests" names format-1 documents; "manifests_v2", when present,
-  # names format-2 ones under v2/manifests. Both live in a version-1 batch.
-  # "content" and "systems" are optional; a key not named here is ignored.
+  # "manifests" names the manifest documents (`Precompiled.Manifest`).
+  # "content", "systems" and "release_index" are optional; any other key is
+  # ignored, except "manifests_v2": a portal before the single manifest
+  # format signed that map beside a "manifests" that names documents of the
+  # retired shape, so such a batch is refused whole rather than read.
+  defp batch_fields(%{"manifests_v2" => _}), do: {:error, @retired_batch}
+
   defp batch_fields(
          %{
            "version" => 1,
@@ -730,19 +737,13 @@ defmodule Precompiled.Trust do
          } = decoded
        )
        when is_integer(seq) and is_binary(issued) and is_binary(exp) and is_map(manifests) do
-    case Map.get(decoded, "manifests_v2") do
-      v2 when is_map(v2) or is_nil(v2) ->
-        extra = %{
-          content: content(Map.get(decoded, "content")),
-          systems: systems(Map.get(decoded, "systems")),
-          release_index: release_index(Map.get(decoded, "release_index"))
-        }
+    extra = %{
+      content: content(Map.get(decoded, "content")),
+      systems: systems(Map.get(decoded, "systems")),
+      release_index: release_index(Map.get(decoded, "release_index"))
+    }
 
-        {:ok, seq, issued, exp, manifests, v2, extra}
-
-      _ ->
-        {:error, "batch malformed"}
-    end
+    {:ok, seq, issued, exp, manifests, extra}
   end
 
   defp batch_fields(_), do: {:error, "batch malformed"}
@@ -843,14 +844,13 @@ defmodule Precompiled.Trust do
   defp offline_doc(config, keys, t, body) do
     with {:ok, payload} <-
            verify_envelope(body, keys, t) |> or_error("offline document signature invalid"),
-         {:ok, seq, manifests, v2} <- offline_fields(safe_decode(payload)),
+         {:ok, seq, manifests} <- offline_fields(safe_decode(payload)),
          {:ok, dir} <- trusted_dir(config),
          :ok <- offline_floor(dir, seq) do
       {:ok,
        %{
          sequence: seq,
          manifests: manifests,
-         manifests_v2: v2,
          content: nil,
          systems: nil,
          offline: true
@@ -869,19 +869,22 @@ defmodule Precompiled.Trust do
     _ -> {:error, "cannot read trusted root"}
   end
 
+  # An offline document a signer before the single manifest format wrote:
+  # refused whole, as such a batch is (`batch_fields/1`).
+  defp offline_fields({:ok, %{"manifests_v2" => _}}), do: {:error, @retired_offline}
+
   defp offline_fields(
          {:ok,
           %{
             "version" => 1,
             "kind" => "offline",
             "sequence" => seq,
-            "manifests" => manifests,
-            "manifests_v2" => v2
+            "manifests" => manifests
           }}
        )
-       when is_integer(seq) and seq > 0 and is_map(manifests) and is_map(v2) do
-    if plain_entries?(manifests) and plain_entries?(v2),
-      do: {:ok, seq, manifests, v2},
+       when is_integer(seq) and seq > 0 and is_map(manifests) do
+    if plain_entries?(manifests),
+      do: {:ok, seq, manifests},
       else: {:error, "offline document malformed"}
   end
 

@@ -12,7 +12,7 @@ defmodule ChainTest.Snapshot do
       batches/<sequence>.json   the batch's bytes again
       batches/<n>.json          the older batches below, when the portal has them
       <dir>/<name>.json         the manifest the batch names for each Hex dep
-                                of the fixture lock (dir: manifests or v2/manifests)
+                                of the fixture lock (dir: manifests)
       files/<sha256>            every file of every build the client could
                                 select for the target and this Elixir/OTP
       snapshot.json             what was taken, written last

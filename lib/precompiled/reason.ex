@@ -181,7 +181,7 @@ defmodule Precompiled.Reason do
     new(code, [], why <> suffix)
   end
 
-  # Fetch.manifest/4: a 404 or a network error is a download that failed; a
+  # Fetch.manifest/3: a 404 or a network error is a download that failed; a
   # local cache refusing its own file is an install error; anything else it
   # refuses is the manifest failing a check.
   @spec of_manifest(term()) :: term()

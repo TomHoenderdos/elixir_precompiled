@@ -135,12 +135,12 @@ defmodule ChainTest.Integrity do
           otp: String.t()
         }
 
-  @doc "Manifest bytes as a format-2 document (format 1 translated as the client does)."
+  @doc "Manifest bytes as the document the client reads: `\"format\": 2` only."
   @spec normalize_manifest(binary()) :: {:ok, map()} | {:error, String.t()}
   def normalize_manifest(bytes) do
     case normalize(bytes) do
       {:ok, doc} -> {:ok, doc}
-      {_class, _why} -> {:error, "not a format-1 or format-2 manifest"}
+      {_class, _why} -> {:error, "not a manifest the client reads"}
     end
   end
 
@@ -360,36 +360,17 @@ defmodule ChainTest.Integrity do
     end
   end
 
-  # Format 2 as is; format 1 (versions => target => entry) translated as the
-  # client does, with dep_env "prod".
+  # The one document the client reads, `"format": 2`; anything else it
+  # refuses, so a harness that could read it would disagree.
   defp normalize(bytes) do
     case JSON.decode(bytes) do
       {:ok, %{"format" => 2, "versions" => versions} = doc} when is_map(versions) ->
         {:ok, doc}
 
-      {:ok, %{"versions" => versions} = doc}
-      when is_map(versions) and not is_map_key(doc, "format") ->
-        {:ok, %{"format" => 2, "versions" => Map.new(versions, &format1_version/1)}}
-
       _ ->
         {:disagreement, "the client accepted a manifest the harness cannot read"}
     end
   end
-
-  defp format1_version({vsn, entries}) when is_map(entries) do
-    builds =
-      for {target, entry} <- entries, is_map(entry) do
-        build = if is_map(entry["build"]), do: entry["build"], else: %{}
-
-        entry
-        |> Map.put("target", target)
-        |> Map.put("build", Map.put_new(build, "dep_env", "prod"))
-      end
-
-    {vsn, %{"builds" => builds}}
-  end
-
-  defp format1_version({vsn, _}), do: {vsn, %{"builds" => []}}
 
   # selection
 

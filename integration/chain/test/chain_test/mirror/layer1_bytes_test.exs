@@ -27,10 +27,10 @@ defmodule ChainTest.Mirror.Layer1BytesTest do
   # A snapshot dir with two held deps' manifests and three files (one empty).
   setup %{tmp_dir: tmp} do
     dir = Path.join(tmp, "snap")
-    File.mkdir_p!(Path.join(dir, "v2/manifests"))
+    File.mkdir_p!(Path.join(dir, "manifests"))
     File.mkdir_p!(Path.join(dir, "files"))
-    File.write!(Path.join(dir, "v2/manifests/ash.json"), ~s({"ash":1}))
-    File.write!(Path.join(dir, "v2/manifests/jason.json"), ~s({"jason":1}))
+    File.write!(Path.join(dir, "manifests/ash.json"), ~s({"ash":1}))
+    File.write!(Path.join(dir, "manifests/jason.json"), ~s({"jason":1}))
 
     files = ["ebin bytes of jason", "ebin bytes of ash", ""]
     for f <- files, do: File.write!(Path.join(dir, "files/" <> sha(f)), f)
@@ -40,12 +40,12 @@ defmodule ChainTest.Mirror.Layer1BytesTest do
       sequence: 9,
       deps: %{
         "jason" => %{
-          manifest: "v2/manifests/jason.json",
+          manifest: "manifests/jason.json",
           builds: 1,
           file_shas: [sha("ebin bytes of jason"), sha("")]
         },
         "ash" => %{
-          manifest: "v2/manifests/ash.json",
+          manifest: "manifests/ash.json",
           builds: 1,
           file_shas: [sha("ebin bytes of ash")]
         },
@@ -61,10 +61,10 @@ defmodule ChainTest.Mirror.Layer1BytesTest do
 
   describe "ManifestBytes (M1, M2)" do
     test "flip_byte changes exactly one byte of every manifest, nothing else", ctx do
-      bytes = File.read!(Path.join(ctx.snap.dir, "v2/manifests/jason.json"))
+      bytes = File.read!(Path.join(ctx.snap.dir, "manifests/jason.json"))
       a = args(%{change: :flip_byte}, ctx.snap)
 
-      for path <- ["v2/manifests/jason.json", "manifests/jason.json"] do
+      for path <- ["manifests/jason.json"] do
         assert {200, out} = ManifestBytes.transform(path, bytes, a)
         assert byte_size(out) == byte_size(bytes)
 
@@ -81,20 +81,20 @@ defmodule ChainTest.Mirror.Layer1BytesTest do
     end
 
     test "swap serves another held dep's manifest in place of each", ctx do
-      jason = File.read!(Path.join(ctx.snap.dir, "v2/manifests/jason.json"))
-      ash = File.read!(Path.join(ctx.snap.dir, "v2/manifests/ash.json"))
+      jason = File.read!(Path.join(ctx.snap.dir, "manifests/jason.json"))
+      ash = File.read!(Path.join(ctx.snap.dir, "manifests/ash.json"))
       a = args(%{change: :swap}, ctx.snap)
 
-      assert ManifestBytes.transform("v2/manifests/jason.json", jason, a) == {200, ash}
-      assert ManifestBytes.transform("v2/manifests/ash.json", ash, a) == {200, jason}
+      assert ManifestBytes.transform("manifests/jason.json", jason, a) == {200, ash}
+      assert ManifestBytes.transform("manifests/ash.json", ash, a) == {200, jason}
     end
 
     test "swap with a single manifest raises: nothing to swap with", ctx do
       snap = %{ctx.snap | deps: Map.take(ctx.snap.deps, ["jason"])}
-      jason = File.read!(Path.join(ctx.snap.dir, "v2/manifests/jason.json"))
+      jason = File.read!(Path.join(ctx.snap.dir, "manifests/jason.json"))
 
       assert_raise ArgumentError, fn ->
-        ManifestBytes.transform("v2/manifests/jason.json", jason, args(%{change: :swap}, snap))
+        ManifestBytes.transform("manifests/jason.json", jason, args(%{change: :swap}, snap))
       end
     end
 
@@ -168,8 +168,8 @@ defmodule ChainTest.Mirror.Layer1BytesTest do
 
       m = args(%{paths: :manifests, mirrors: 2}, ctx.snap)
 
-      assert {:redirect, 302, "http://127.0.0.1:2/v2/manifests/jason.json"} =
-               Redirect.transform("v2/manifests/jason.json", "m", m)
+      assert {:redirect, 302, "http://127.0.0.1:2/manifests/jason.json"} =
+               Redirect.transform("manifests/jason.json", "m", m)
     end
 
     test "args need the second mirror" do
@@ -230,12 +230,12 @@ defmodule ChainTest.Mirror.Layer1BytesTest do
         Map.put(
           ctx.snap,
           :previous,
-          {:ok, %{sequence: 8, manifests: %{"jason" => %{dir: "v2/manifests", sha256: sha(old)}}}}
+          {:ok, %{sequence: 8, manifests: %{"jason" => %{dir: "manifests", sha256: sha(old)}}}}
         )
 
       a = args(%{}, snap)
-      assert OlderManifest.transform("v2/manifests/jason.json", "new", a) == {200, old}
-      assert OlderManifest.transform("v2/manifests/ash.json", "a", a) == {200, "a"}
+      assert OlderManifest.transform("manifests/jason.json", "new", a) == {200, old}
+      assert OlderManifest.transform("manifests/ash.json", "a", a) == {200, "a"}
     end
 
     test "OlderBatch recheck: true needs a previous batch that differs" do
@@ -347,7 +347,7 @@ defmodule ChainTest.Mirror.Layer1BytesTest do
 
       [ash] = ctx.snap.deps["ash"].file_shas
       assert Status.transform("files/" <> ash, "y", a) == {200, "y"}
-      assert Status.transform("v2/manifests/jason.json", "m", a) == {200, "m"}
+      assert Status.transform("manifests/jason.json", "m", a) == {200, "m"}
       assert Status.transform("batch.json", "b", a) == {200, "b"}
     end
 

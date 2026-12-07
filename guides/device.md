@@ -475,9 +475,13 @@ issue. An offline document has no expiry and needs no clock. The device
 honours it only from a `file://` source, only when its root has an
 `offline` role (a device can adopt a newer root from the bundle's
 `root.json`, when that root chains from the one it trusts), and never with
-a sequence below the highest it has seen. The root this library ships has
-no `offline` role yet, so for now a bundle is valid for its batch's 24
-hours.
+a sequence below the highest it has seen. An `offline.json` that a portal
+release before the single manifest format signed is refused (`offline
+document is from a signer before the single manifest format`): build a new
+bundle with this client from the current portal and sign that one; the
+signer refuses the old bundle (its batch is of the retired shape, and it
+already holds an `offline.json`). The root this library ships has no
+`offline` role yet, so for now a bundle is valid for its batch's 24 hours.
 
 ## Trust and CA certificates
 

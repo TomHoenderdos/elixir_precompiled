@@ -87,7 +87,7 @@ defmodule ChainTest.Mirror.Layer2Test do
       assert {200, "v1"} == TestBatch.transform("root.json", "v1", args(s, %{signers: [:batch]}))
 
       assert {200, "m"} ==
-               TestBatch.transform("v2/manifests/jason.json", "m", args(s, %{root: :withheld}))
+               TestBatch.transform("manifests/jason.json", "m", args(s, %{root: :withheld}))
     end
 
     test "raises on a snapshot signed with the real root", %{snap: snap, batch: batch} do
@@ -156,29 +156,29 @@ defmodule ChainTest.Mirror.Layer2Test do
           end
 
         assert Enum.sort(names) == expected, "#{kind}"
-        assert Map.take(payload["manifests_v2"], names) == named, "#{kind}"
+        assert Map.take(payload["manifests"], names) == named, "#{kind}"
 
-        assert Map.drop(payload["manifests_v2"], names) == Map.drop(real["manifests_v2"], names)
-        assert Map.drop(payload, ["manifests_v2"]) == Map.drop(real, ["manifests_v2"])
+        assert Map.drop(payload["manifests"], names) == Map.drop(real["manifests"], names)
+        assert Map.drop(payload, ["manifests"]) == Map.drop(real, ["manifests"])
       end
     end
 
     test "jason's manifest is the forged one; a dep the batch newly names is served from disk",
          %{s: s} do
       assert {200, forged(s, :dotdot)} ==
-               Forge.transform("v2/manifests/jason.json", "real", args(s, %{forge: :dotdot}))
+               Forge.transform("manifests/jason.json", "real", args(s, %{forge: :dotdot}))
 
       assert {200, "real"} ==
-               Forge.transform("v2/manifests/jason.json", "real", args(s, %{forge: :path_dep}))
+               Forge.transform("manifests/jason.json", "real", args(s, %{forge: :path_dep}))
 
-      assert File.read!(Path.join(s.dir, "v2/manifests/chain_absent.json")) ==
+      assert File.read!(Path.join(s.dir, "manifests/chain_absent.json")) ==
                forged(s, :unlocked_package)
     end
 
     test "P5: the fixture's path dep gets a build at its own identity, so only the git/path rule can stop it",
          %{s: s, tmp_dir: tmp} do
       rel = Map.fetch!(Forge.forged(s, :path_dep), "chain_path_dep")
-      assert rel == "v2/manifests/chain_path_dep.json"
+      assert rel == "manifests/chain_path_dep.json"
       doc = JSON.decode!(File.read!(Path.join(s.dir, rel)))
       assert %{"format" => 2, "versions" => %{"0.1.0" => %{"builds" => [build]}}} = doc
       assert build["target"] == "pure_elixir"
@@ -196,7 +196,7 @@ defmodule ChainTest.Mirror.Layer2Test do
 
     test "forging never writes over a file that exists (hard links into the real snapshot)",
          %{snap: snap, s: s} do
-      real = Path.join(snap.dir, "v2/manifests/jason.json")
+      real = Path.join(snap.dir, "manifests/jason.json")
       before = File.read!(real)
 
       # A second prepare over the same layer-2 snapshot finds every file in place.

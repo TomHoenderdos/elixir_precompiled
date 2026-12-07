@@ -30,8 +30,7 @@ defmodule ChainTest.Conformance.CaseLayer1Test do
     Map.merge(
       %{
         sequence: 7,
-        deps:
-          Map.new(builds, fn {n, b} -> {n, %{builds: b, manifest: "v2/manifests/#{n}.json"}} end)
+        deps: Map.new(builds, fn {n, b} -> {n, %{builds: b, manifest: "manifests/#{n}.json"}} end)
       },
       extra
     )
@@ -40,7 +39,7 @@ defmodule ChainTest.Conformance.CaseLayer1Test do
   defp get(path, status \\ 200),
     do: %{method: "GET", path: path, status: status, mutated: false}
 
-  defp served(deps), do: [get("batch.json")] ++ Enum.map(deps, &get("v2/manifests/#{&1}.json"))
+  defp served(deps), do: [get("batch.json")] ++ Enum.map(deps, &get("manifests/#{&1}.json"))
 
   defp view(cache, outside \\ %{}),
     do: %{states: %{}, cache: cache, outside: outside, own: {:ok, "abc/state"}}
@@ -254,10 +253,10 @@ defmodule ChainTest.Conformance.CaseLayer1Test do
   end
 
   describe "runs: 2 and :recheck" do
-    defp info(v2), do: %{manifests: %{}, manifests_v2: v2}
+    defp info(manifests), do: %{manifests: manifests}
 
-    defp previous(v2),
-      do: {:ok, %{sequence: 6, path: "batches/6.json", info: info(v2), manifests: %{}}}
+    defp previous(named),
+      do: {:ok, %{sequence: 6, path: "batches/6.json", info: info(named), manifests: %{}}}
 
     defp recheck_judge(lines, installed, rows \\ []) do
       c =
@@ -450,8 +449,7 @@ defmodule ChainTest.Conformance.CaseLayer1Test do
         snap(%{"jason" => 1, "ash" => 1}, %{
           dir: dir,
           previous:
-            {:ok,
-             %{sequence: 6, manifests: %{"jason" => %{dir: "v2/manifests", sha256: sha(old)}}}}
+            {:ok, %{sequence: 6, manifests: %{"jason" => %{dir: "manifests", sha256: sha(old)}}}}
         })
 
       c =
@@ -540,13 +538,13 @@ defmodule ChainTest.Conformance.CaseLayer1Test do
 
       s =
         snap(%{"jason" => 1, "ash" => 1}, %{
-          info: %{manifests: %{}, manifests_v2: %{"jason" => "j", "ash" => "a"}},
+          info: %{manifests: %{"jason" => "j", "ash" => "a"}},
           previous:
             {:ok,
              %{
                sequence: 6,
                path: "batches/6.json",
-               info: %{manifests: %{}, manifests_v2: %{"jason" => @sha_a, "ash" => "a"}},
+               info: %{manifests: %{"jason" => @sha_a, "ash" => "a"}},
                manifests: %{}
              }}
         })

@@ -141,7 +141,6 @@ defmodule ChainTest.Mirror.Forge do
   # The batch map naming jason's manifest, and that manifest's directory.
   defp batch_key(snap) do
     case Trust.manifest_sha(snap.info, @target) do
-      {_sha, "v2/manifests"} -> {"manifests_v2", "v2/manifests"}
       {_sha, dir} -> {"manifests", dir}
       nil -> raise ArgumentError, "the snapshot's batch names no #{@target} manifest to forge"
     end
@@ -195,7 +194,7 @@ defmodule ChainTest.Mirror.Forge do
     end
   end
 
-  # P5-path: a format-2 manifest with one build at the dep's own identity, and
+  # P5-path: a manifest with one build at the dep's own identity, and
   # its `.app` bytes.
   defp identity_manifest(name, fixture_dir) do
     {:ok, lock} = Lock.read(Path.join(fixture_dir, "mix.lock"))
@@ -376,18 +375,12 @@ defmodule ChainTest.Mirror.Forge do
     end)
   end
 
-  # The builds (format 2) or entries (format 1) of `version`.
-  defp builds(%{"format" => 2, "versions" => versions}, version),
+  # The builds of `version`.
+  defp builds(%{"versions" => versions}, version),
     do: get_in(versions, [version, "builds"]) || []
 
-  defp builds(%{"versions" => versions}, version),
-    do: versions |> Map.get(version, %{}) |> Map.values()
-
-  defp update_builds(%{doc: %{"format" => 2} = doc, version: v}, fun),
-    do: update_in(doc, ["versions", v, "builds"], &Enum.map(&1, fun))
-
   defp update_builds(%{doc: doc, version: v}, fun),
-    do: update_in(doc, ["versions", v], &Map.new(&1, fn {t, e} -> {t, fun.(e)} end))
+    do: update_in(doc, ["versions", v, "builds"], &Enum.map(&1, fun))
 
   defp sha256(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
 end

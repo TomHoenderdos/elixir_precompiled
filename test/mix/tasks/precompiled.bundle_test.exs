@@ -97,8 +97,8 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
     refute File.exists?(Path.join(out, "offline.json"))
 
     held =
-      for {name, sha} <- batch["manifests_v2"],
-          {:ok, bytes} <- [File.read(Path.join([out, "v2", "manifests", name <> ".json"]))],
+      for {name, sha} <- batch["manifests"],
+          {:ok, bytes} <- [File.read(Path.join([out, "manifests", name <> ".json"]))],
           into: %{} do
         assert Fixture.sha(bytes) == sha, "#{name} does not match the batch"
         {name, sha}
@@ -132,10 +132,10 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
     assert File.read!(Path.join(out, "root.json")) ==
              :json.encode(Fixture.get(:root)) |> IO.iodata_to_binary()
 
-    assert File.read!(Path.join(out, "v2/manifests/bun_a.json")) ==
-             Fixture.get(:manifests_v2)["bun_a"]
+    assert File.read!(Path.join(out, "manifests/bun_a.json")) ==
+             Fixture.get(:manifests)["bun_a"]
 
-    refute File.exists?(Path.join(out, "v2/manifests/bun_other.json"))
+    refute File.exists?(Path.join(out, "manifests/bun_other.json"))
     assert bundle_files(out) == shas([a])
     refute File.exists?(Path.join(out, "offline.json"))
 
@@ -200,7 +200,7 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
 
     {:ok, root} = Trust.load_root(config, offline: true)
     body = File.read!(Path.join(out, "offline.json"))
-    assert {:ok, %{offline: true, manifests_v2: ^held}} = Trust.verify_offline(config, root, body)
+    assert {:ok, %{offline: true, manifests: ^held}} = Trust.verify_offline(config, root, body)
 
     Fixture.clear_requests()
 
@@ -296,8 +296,8 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
 
     # bun_rdep 1.0.0 is on the device: only bun_rtop is bundled.
     assert bundle_files(out) == shas([top])
-    refute File.exists?(Path.join(out, "v2/manifests/bun_rdep.json"))
-    assert File.regular?(Path.join(out, "v2/manifests/bun_rtop.json"))
+    refute File.exists?(Path.join(out, "manifests/bun_rdep.json"))
+    assert File.regular?(Path.join(out, "manifests/bun_rtop.json"))
   end
 
   test "an app the report has at another version is bundled", %{tmp_dir: dir} do

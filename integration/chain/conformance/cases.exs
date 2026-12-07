@@ -103,7 +103,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
       "The mirror answers 500 for jason's manifest: the client compiles jason and says why.",
     transform:
       {ChainTest.Mirror.Status,
-       %{paths: ["v2/manifests/jason.json", "manifests/jason.json"], status: 500}},
+       %{paths: ["manifests/jason.json"], status: 500}},
     client: %{default: :snapshot, deps: %{jason: {:miss, "manifest unavailable: Status 500"}}},
     harness: %{"build/hit:jason" => :fail}
   },
@@ -404,7 +404,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
       "The cache holds every file of every build, jason's manifest is not served: jason is not installed from the cache.",
     transform:
       {ChainTest.Mirror.Status,
-       %{paths: ["v2/manifests/jason.json", "manifests/jason.json"], status: 404}},
+       %{paths: ["manifests/jason.json"], status: 404}},
     setup: {ChainTest.Conformance.Setup.Cache, %{plant: :all_files}},
     client: %{default: :snapshot, deps: %{jason: {:miss, "no manifest"}}},
     harness: %{},
@@ -565,7 +565,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
     # installs as in L2-T0, nothing more.
     # The client must not even ask for the manifests of `names`.
     ignored = fn id, kind, names, description ->
-      unrequested = for n <- names, dir <- ["v2/manifests", "manifests"], do: "#{dir}/#{n}.json"
+      unrequested = for n <- names, do: "manifests/#{n}.json"
 
       l2.(
         Map.merge(accepted, %{

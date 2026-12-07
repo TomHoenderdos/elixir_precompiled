@@ -76,8 +76,9 @@ end
 
 defmodule ChainTest.BadTransform do
   @moduledoc """
-  A `ChainTest.Mirror.Transform` for tests that answers jason's v2 manifest
-  with a typo'd v2 shape (`bad:` names which) and serves the rest unchanged.
+  A `ChainTest.Mirror.Transform` for tests that answers jason's manifest
+  with a typo'd response shape (`bad:` names which) and serves the rest
+  unchanged.
   """
   @behaviour ChainTest.Mirror.Transform
 
@@ -92,7 +93,7 @@ defmodule ChainTest.BadTransform do
   def valid_args?(_), do: false
 
   @impl true
-  def transform("v2/manifests/jason.json", bytes, %{bad: bad}), do: bad(bad, bytes)
+  def transform("manifests/jason.json", bytes, %{bad: bad}), do: bad(bad, bytes)
   def transform(_path, bytes, _args), do: {200, bytes}
 
   defp bad(:truncate_whole, bytes), do: {:truncate, 200, bytes, byte_size(bytes)}

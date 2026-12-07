@@ -80,8 +80,7 @@ defmodule Precompiled.TrustOfflineTest do
         "kind" => "offline",
         "sequence" => 5,
         "issued" => "2026-11-09T00:00:00Z",
-        "manifests" => %{},
-        "manifests_v2" => %{"recon" => @sha}
+        "manifests" => %{"recon" => @sha}
       },
       overrides
     )
@@ -95,8 +94,7 @@ defmodule Precompiled.TrustOfflineTest do
               %{
                 offline: true,
                 sequence: 10,
-                manifests: %{},
-                manifests_v2: %{"recon" => @sha},
+                manifests: %{"recon" => @sha},
                 content: nil,
                 systems: nil
               }} = Trust.verify_offline(c, root, body)
@@ -202,7 +200,7 @@ defmodule Precompiled.TrustOfflineTest do
       env = Fixture.offline_document(f, %{"recon" => @sha}, sequence: 4) |> :json.decode()
 
       forged =
-        doc(%{"sequence" => 4, "manifests_v2" => %{"recon" => String.duplicate("b", 64)}})
+        doc(%{"sequence" => 4, "manifests" => %{"recon" => String.duplicate("b", 64)}})
         |> :json.encode()
         |> IO.iodata_to_binary()
 
@@ -350,8 +348,7 @@ defmodule Precompiled.TrustOfflineTest do
         :json.encode(%{
           "version" => 1,
           "sequence" => 3,
-          "manifests" => %{},
-          "manifests_v2" => %{}
+          "manifests" => %{}
         })
         |> IO.iodata_to_binary()
 
@@ -368,10 +365,10 @@ defmodule Precompiled.TrustOfflineTest do
             %{"sequence" => 0},
             %{"sequence" => -1},
             %{"manifests" => []},
-            %{"manifests_v2" => nil},
-            %{"manifests_v2" => %{"recon" => "short"}},
-            %{"manifests_v2" => %{"recon" => String.duplicate("A", 64)}},
-            %{"manifests_v2" => %{"../recon" => @sha}},
+            %{"manifests" => nil},
+            %{"manifests" => %{"recon" => "short"}},
+            %{"manifests" => %{"recon" => String.duplicate("A", 64)}},
+            %{"manifests" => %{"../recon" => @sha}},
             %{"manifests" => %{"recon" => 1}}
           ] do
         body = envelope(doc(overrides), [f.offline_key])
@@ -380,9 +377,24 @@ defmodule Precompiled.TrustOfflineTest do
                "accepted #{inspect(overrides)}"
       end
 
-      for key <- ["kind", "version", "sequence", "manifests", "manifests_v2"] do
+      for key <- ["kind", "version", "sequence", "manifests"] do
         body = envelope(Map.delete(doc(%{}), key), [f.offline_key])
         assert {:error, "offline document malformed"} = Trust.verify_offline(c, root, body)
+      end
+
+      refute File.exists?(Path.join(Trust.state_dir(c, root), "offline_state"))
+    end
+
+    # A signer before the single manifest format wrote `manifests_v2` beside
+    # a `manifests` that names documents of the retired shape: refused whole,
+    # and its sequence is not adopted.
+    test "a document that still carries manifests_v2 is refused",
+         %{fixture: f, config: c, root: root} do
+      for retired <- [%{}, %{"recon" => @sha}] do
+        body = Fixture.offline_document(f, %{}, sequence: 3, extra: %{"manifests_v2" => retired})
+
+        assert {:error, "offline document is from a signer before the single manifest format"} =
+                 Trust.verify_offline(c, root, body)
       end
 
       refute File.exists?(Path.join(Trust.state_dir(c, root), "offline_state"))

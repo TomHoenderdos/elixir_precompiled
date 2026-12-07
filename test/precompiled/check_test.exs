@@ -892,66 +892,67 @@ defmodule Precompiled.CheckTest do
     assert [_ | _] = File.ls!(Path.join(config.home, "files"))
   end
 
-  test "a format-1 manifest still hits", %{f: f, config: config, env: env, lib: lib} do
-    e = Map.delete(good_entry(f, "ash", "1.31.0"), "target")
-    e = update_in(e["build"], &Map.delete(&1, "dep_env"))
-
-    F.publish(f, %{"ash" => %{"versions" => %{"3.5.2" => %{"nerves_system_rpi4" => e}}}},
-      format: 1
-    )
-
-    batch = F.get(:batch)["payload"] |> Base.url_decode64!(padding: false) |> :json.decode()
-    refute Map.has_key?(batch, "manifests_v2")
-    assert Map.has_key?(batch["manifests"], "ash")
-
-    out = run_capturing(config, env)
-    assert_received {:report, {:ok, %{hits: 1}}}
-    assert out =~ ~r/precompiled: ash 3\.5\.2\s+HIT/
-    assert File.exists?(Path.join(lib, "ash/.mix/compile.elixir_scm"))
-  end
-
-  test "a batch with manifests_v2 fetches the v2 document", %{f: f, config: config, env: env} do
-    F.publish(f, %{
-      "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [good_entry(f, "ash", "1.31.0")]}}}
-    })
-
-    # Nothing under /precompiled/manifests: a fetch there would be a MISS.
-    assert F.get(:manifests) == %{}
-
-    out = run_capturing(config, env)
-    assert_received {:report, {:ok, %{hits: 1}}}
-    assert out =~ ~r/precompiled: ash 3\.5\.2\s+HIT/
-  end
-
-  test "manifests_v2 present but missing a package falls back to the format-1 document", %{
+  # The retired target-keyed shape (no "format") is refused, never read
+  # as builds: a FAIL, and nothing installed.
+  test "a manifest without format is a FAIL and installs nothing", %{
     f: f,
     config: config,
     env: env,
     lib: lib
   } do
     e = Map.delete(good_entry(f, "ash", "1.31.0"), "target")
-    e = update_in(e["build"], &Map.delete(&1, "dep_env"))
-
-    F.publish(f, %{"other" => %{"versions" => %{}}}, format: 2)
 
     F.publish(f, %{"ash" => %{"versions" => %{"3.5.2" => %{"nerves_system_rpi4" => e}}}},
-      format: 1,
-      merge: true
+      raw: true
     )
 
-    # ash is published only in format 1: a v2 fetch for it would 404 and MISS.
-    refute Map.has_key?(F.get(:manifests_v2), "ash")
-    assert Map.has_key?(F.get(:manifests), "ash")
+    out = run_capturing(config, env)
+    assert_received {:report, {:ok, %{fails: 1, hits: 0}}}
+    assert out =~ ~r/ash 3\.5\.2\s+FAIL\s+manifest malformed/
+    refute File.exists?(Path.join(lib, "ash"))
+  end
+
+  test "the batch's manifests names the document, fetched under manifests/", %{
+    f: f,
+    config: config,
+    env: env
+  } do
+    F.publish(f, %{
+      "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [good_entry(f, "ash", "1.31.0")]}}}
+    })
 
     batch = F.get(:batch)["payload"] |> Base.url_decode64!(padding: false) |> :json.decode()
-    assert batch["manifests_v2"] != %{}
-    refute Map.has_key?(batch["manifests_v2"], "ash")
-    assert Map.has_key?(batch["manifests"], "ash")
+    assert Map.keys(batch["manifests"]) == ["ash"]
+    F.clear_requests()
 
     out = run_capturing(config, env)
     assert_received {:report, {:ok, %{hits: 1}}}
     assert out =~ ~r/precompiled: ash 3\.5\.2\s+HIT/
-    assert File.exists?(Path.join(lib, "ash/.mix/compile.elixir_scm"))
+
+    assert Enum.any?(F.requests(), &String.starts_with?(&1.path, "/precompiled/manifests/"))
+  end
+
+  # A portal before the single manifest format: its batch names the retired
+  # documents under `manifests` and the current ones under `manifests_v2`.
+  # The batch is refused, so every candidate fails and nothing installs.
+  test "a batch that still carries manifests_v2 fails every candidate", %{
+    f: f,
+    config: config,
+    env: env,
+    lib: lib
+  } do
+    e = Map.delete(good_entry(f, "ash", "1.31.0"), "target")
+    current = F.sha(:json.encode(%{"format" => 2, "versions" => %{}}) |> IO.iodata_to_binary())
+
+    F.publish(f, %{"ash" => %{"versions" => %{"3.5.2" => %{"nerves_system_rpi4" => e}}}},
+      raw: true,
+      batch_extra: %{"manifests_v2" => %{"ash" => current}}
+    )
+
+    out = run_capturing(config, env)
+    assert_received {:report, {:ok, %{fails: 2, hits: 0}}}
+    assert out =~ ~r/FAIL\s+batch is from a portal before the single manifest format/
+    refute File.exists?(Path.join(lib, "ash"))
   end
 
   test "a tampered manifest is a FAIL and installs nothing", %{
@@ -1295,7 +1296,7 @@ defmodule Precompiled.CheckTest do
       run_capturing(Map.put(config, :content_override, [cdn]), env)
       assert_received {:report, {:ok, %{hits: 1}}}
       paths = Enum.map(F.requests(), & &1.path)
-      assert "/precompiled/v2/manifests/ash.json" in paths
+      assert "/precompiled/manifests/ash.json" in paths
       refute Enum.any?(paths, &String.contains?(&1, "by-sha"))
       assert Enum.any?(F.requests(), &(&1.port == cdn_port and &1.path =~ "/files/"))
 
@@ -1313,8 +1314,8 @@ defmodule Precompiled.CheckTest do
       run_capturing(config, env)
       assert_received {:report, {:ok, %{hits: 1}}}
       paths = Enum.map(F.requests(), & &1.path)
-      assert Enum.any?(paths, &String.starts_with?(&1, "/precompiled/v2/manifests/by-sha/"))
-      refute "/precompiled/v2/manifests/ash.json" in paths
+      assert Enum.any?(paths, &String.starts_with?(&1, "/precompiled/manifests/by-sha/"))
+      refute "/precompiled/manifests/ash.json" in paths
     end
 
     test "a build the batch still names is left alone, silently", %{
@@ -1691,7 +1692,7 @@ defmodule Precompiled.CheckTest do
                |> File.read!()
                |> :json.decode()
 
-      assert sha == new_sha["manifests_v2"]["ash"]
+      assert sha == new_sha["manifests"]["ash"]
     end
 
     test "a new portal run of the same inputs does not churn the installed bytes", %{
