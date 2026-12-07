@@ -62,8 +62,10 @@ key that signs batches is on the portal host. Whoever controls that host
 can sign batches, and so ship code to every project and device that uses
 the library, until the next root names a new batch key, which online
 clients follow within an hour; they cannot sign a root.
-*Impact:* high while it lasts, and it lasts until the batch key is
-rotated plus at most an hour. See
+*Impact:* high while it lasts, and for an online client it lasts until
+the batch key is rotated plus at most an hour; a client that is offline
+or cut off from the source keeps a cached batch up to 24 hours after
+its issue. See
 [Who you are trusting today](trust.md#who-you-are-trusting-today).
 
 **A fresh machine can't spot an older batch.** With no trust state yet
