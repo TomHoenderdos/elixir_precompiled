@@ -27,7 +27,7 @@ end
 
 defp deps do
   [
-    {:precompiled, "~> 0.11.0", runtime: false},
+    {:precompiled, "~> 1.0", runtime: false},
     ...
   ]
 end

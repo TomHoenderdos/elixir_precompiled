@@ -89,6 +89,11 @@ in config only.
   source, or a miss. It can never cause a wrong install.
 - Redirects are followed only within the same origin, or to a listed
   content origin.
+- A content origin, even one a signed batch names, can cost availability
+  or see which hashes a client fetches, but cannot change what is
+  installed: every file and by-sha manifest is used only if it matches the
+  hash the signed chain names, and only `https` origins are taken from a
+  batch.
 
 ## Batch checks
 
@@ -172,6 +177,17 @@ Rotation follows [TUF](https://theupdateframework.io):
   its threshold, and carry a higher version;
 - only the root in use must be unexpired, so an old root that expires
   after a newer one was adopted does not break the chain.
+- when the served root is more than one version ahead, the client walks
+  `roots/{N}.json` upward first (at most 64 steps); a missing step is
+  reported once:
+
+  ```
+  precompiled: the source serves root version 4, but roots/3.json is missing or does not follow root version 2; staying on root version 2
+  ```
+
+- every root after version 1 carries `issued`; one that lives more than
+  400 days, or is issued more than 5 minutes ahead of the clock, is
+  refused.
 
 Once a root is adopted, its version becomes a floor. If the stored roots
 go missing (deleted, truncated, rolled back), the run reports an error
@@ -188,13 +204,17 @@ as a warning and treated as 0.
 
 ## Who you are trusting today
 
-> **Today the root and batch roles share one Ed25519 key, threshold 1,
-> held online by the portal.** Whoever controls the portal host can rotate
-> the root and ship code to every opted-in host and device, until a
-> library release ships a new root.
+The root shipped with this release names two root keys, either of which
+can sign a new root, and one batch key. The root keys are kept offline:
+no portal host holds one. The batch key is online on the host that signs
+a batch every 15 minutes. Whoever controls that host can sign batches
+until the next root names a new batch key, which online clients follow
+within an hour; they cannot sign a root, so they cannot keep their access
+past that rotation or change which keys a release trusts.
 
-The proposals for splitting the roles are in the compatibility
-repository's `docs/PRECOMPILED_SIGNING_PROPOSALS.md`.
+A root lives one year and is re-signed every six months. A release keeps
+working past its shipped root's expiry as long as the source serves the
+signed successors.
 
 ## Trust on the device
 

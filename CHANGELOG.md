@@ -1,7 +1,26 @@
 # Changelog
 
-## v0.11.0 - unreleased
+## v1.0.0 - unreleased
 
+* A new root of trust. This release ships root version 2: two offline root keys (either one
+  signs a new root) and one online batch key, where 0.x shipped version 1, whose single key
+  was both. The trust state moves to a new directory under `PRECOMPILED_HOME` on the first
+  run (it is named by the smallest root keyid), with a fresh batch sequence; the old one can
+  be deleted.
+* Roots are followed across key changes: when the source serves a root more than one version
+  ahead, the client walks `roots/{N}.json` up to it (at most 64 steps), and reports a missing
+  step in one line. Only the root it ends on must be unexpired; an expired root in use is
+  never a dead end while the source serves its signed successor.
+* Root dates: every root after version 1 must carry `issued` and live at most 400 days, and is
+  refused when issued more than 5 minutes ahead of the clock ("clock: root issued at ...").
+  Root expiry uses the same clock as batch checks.
+* The batch sequence floor belongs to the batch role that set it: after a batch key is
+  replaced, a sequence a revoked key pushed up no longer refuses honest batches.
+* Offline bundles no longer last 24 hours only: root version 2 has an `offline` role, so a
+  bundle whose `offline.json` the portal's offline key signed installs with no expiry and no
+  clock (from a `file://` source only). Firmware built with 0.10.x refuses these documents.
+* Releases before 1.0 keep working with the portal until it publishes root version 3 (about
+  six months after version 2); from then on their fresh installs compile from source. Upgrade.
 * One manifest format: the batch and an offline document name manifests in `manifests` only,
   served at `manifests/<package>.json` and `manifests/by-sha/<sha>.json` with `"format": 2`; a
   batch or offline document that carries `manifests_v2`, or a manifest without that `format`, is

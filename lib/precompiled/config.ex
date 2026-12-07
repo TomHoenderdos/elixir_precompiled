@@ -37,7 +37,7 @@ defmodule Precompiled.Config do
   a Nerves target, a dependency whose NIF the package downloads at compile
   time (rustler_precompiled, elixir_make's cc_precompiler) and no other
   build serves may install a build made for this machine's triple, beams
-  and `priv` libraries together. By default (0.11.0) only exact-origin
+  and `priv` libraries together. By default (1.0.0) only exact-origin
   builds: their downloader's inputs (the raw system architecture and NIF
   version, the `TARGET_*` and force-build variables and config) equal this
   machine's and project's, and the archive they unpacked is the one this

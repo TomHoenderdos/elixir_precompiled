@@ -142,7 +142,7 @@ defmodule Precompiled.ConfigTest do
     assert out =~ "except"
   end
 
-  # 0.11.0: unset (nil) reads exact-origin builds only; true all, false none.
+  # 1.0.0: unset (nil) reads exact-origin builds only; true all, false none.
   test "host_native is nil by default, true or false when set; anything else is false" do
     configure(source: "https://x")
     assert Config.load().host_native == nil

@@ -214,7 +214,7 @@ defmodule Precompiled.Match do
   # beams and priv libraries that load on another machine of that triple.
   # Read on a host project that is no Nerves target (ctx.host_native, set by
   # Check unless the project set host_native: false), after the regular
-  # builds missed; never on a device. 0.11.0: without the opt-in
+  # builds missed; never on a device. 1.0.0: without the opt-in
   # (host_native: true) only exact-origin builds (exact: true), whose files
   # are the bytes the project's own compile would extract; with it, all.
   defp host_native_builds(manifest, %{host_native: %{} = host, system: {"host", ""}} = ctx) do
@@ -708,7 +708,7 @@ defmodule Precompiled.Match do
   # needed library and symbol version here, and every downloaded library's
   # archive pinned by the package's checksum file.
   #
-  # 0.11.0, an exact-origin build: its record first (HostNative.exact_reason/1),
+  # 1.0.0, an exact-origin build: its record first (HostNative.exact_reason/1),
   # its NIF version equal to this VM's, and its system_info items (the raw
   # system_architecture and NIF version the downloader read) equal to this
   # host's, byte for byte, with every other rule as above.

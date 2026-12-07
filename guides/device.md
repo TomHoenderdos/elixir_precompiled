@@ -19,7 +19,7 @@ the library ships in the firmware, and `castore` when the system has no
 CA certificates of its own (see [CA certificates](trust.md#ca-certificates)):
 
 ```elixir
-{:precompiled, "~> 0.11.0", targets: @all_targets},
+{:precompiled, "~> 1.0", targets: @all_targets},
 {:castore, "~> 1.0", targets: @all_targets}
 ```
 
@@ -480,8 +480,8 @@ release before the single manifest format signed is refused (`offline
 document is from a signer before the single manifest format`): build a new
 bundle with this client from the current portal and sign that one; the
 signer refuses the old bundle (its batch is of the retired shape, and it
-already holds an `offline.json`). The root this library ships has no
-`offline` role yet, so for now a bundle is valid for its batch's 24 hours.
+already holds an `offline.json`). The root this library ships (version 2) has
+an `offline` role.
 
 ## Trust and CA certificates
 

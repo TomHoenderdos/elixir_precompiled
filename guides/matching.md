@@ -417,7 +417,7 @@ build missed: a NIF package's beams and `.so` files built together for one
 triple (`x86_64-linux-gnu`, `aarch64-linux-gnu`, read from
 `:erlang.system_info(:system_architecture)`).
 
-By default (0.11.0) only exact-origin builds (`exact: true`): the package
+By default (1.0.0) only exact-origin builds (`exact: true`): the package
 downloads its `.so` at compile time (rustler_precompiled, elixir_make's
 cc_precompiler), and the build recorded everything its downloader picked
 the archive by. Such a build installs only when, beyond the rules below:

@@ -183,7 +183,7 @@ defmodule Precompiled.HostNativeCheckTest do
     refute File.exists?(Path.join(c.lib, "x"))
   end
 
-  # 0.11.0: an exact-origin build (`exact: true`, its selection and the
+  # 1.0.0: an exact-origin build (`exact: true`, its selection and the
   # downloader's system_info reads) is read without the opt-in, on a host
   # of a host-native triple; `host_native: false` reads none.
   defp exact(c, over \\ %{}) do

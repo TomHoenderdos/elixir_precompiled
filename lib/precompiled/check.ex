@@ -197,7 +197,7 @@ defmodule Precompiled.Check do
   # The machine host-native builds are matched against, read once per run on
   # a host project (no Nerves system, MIX_TARGET host): with the opt-in
   # (`host_native: true`) always, its `opt_in` set, so every build is read;
-  # by default (0.11.0) only on a machine of a host-native triple (Linux
+  # by default (1.0.0) only on a machine of a host-native triple (Linux
   # glibc x86_64 or aarch64), where exact-origin builds are read. With
   # `host_native: false`, or anywhere else, none, and no host-native build is
   # ever read.

@@ -11,7 +11,7 @@ defmodule Precompiled.HostNative do
   # dirs) and holds the rules only those builds have; Match applies them
   # with the rules every host build passes.
   #
-  # 0.11.0: an exact-origin build (`exact: true`) is read on every Linux
+  # 1.0.0: an exact-origin build (`exact: true`) is read on every Linux
   # glibc host project unless it set `host_native: false`: it records what
   # its NIF downloader picked the archive by (the raw system_architecture
   # and NIF version as system_info items, which CompileInputs compares with

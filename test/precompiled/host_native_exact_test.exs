@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 defmodule Precompiled.HostNativeExactTest do
-  # 0.11.0: exact-origin host-native builds (`build.exact`) are read without
+  # 1.0.0: exact-origin host-native builds (`build.exact`) are read without
   # the host_native opt-in. Such a build records what its NIF downloader
   # read to pick the archive: the raw system_architecture and NIF version
   # (system_info items, compared byte for byte with this VM's), every

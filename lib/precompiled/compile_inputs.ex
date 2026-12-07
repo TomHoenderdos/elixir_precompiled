@@ -31,7 +31,7 @@ defmodule Precompiled.CompileInputs do
   # builder's whole config of one app, which the build's compile read with
   # Application.get_all_env/1 (tz): this project's config of that app must
   # be the same map; only the app reaches a reason.
-  # A system_info item (0.11.0) is what the builder's VM returned for a NIF
+  # A system_info item (1.0.0) is what the builder's VM returned for a NIF
   # downloader's :erlang.system_info(key) read (system_architecture,
   # nif_version, wordsize): this VM's must be the same string, byte for
   # byte; on a device, which cannot check the VM its firmware was compiled

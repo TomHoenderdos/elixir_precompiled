@@ -57,12 +57,10 @@ dependency, that path is the dependency's.
 
 ## Trust
 
-**One key signs everything.** The portal holds one online key for both
-the root and the batches. Whoever controls the portal host could ship code
-to every project and device that uses the library, until a library
-release ships a new root.
-*Status:* proposals to split the roles are in the compatibility
-repository's `docs/PRECOMPILED_SIGNING_PROPOSALS.md`. See
+**The batch key is online.** The root keys are kept offline, but the
+key that signs batches is on the portal host. Whoever controls that host
+can sign batches until the next root names a new batch key; they cannot
+sign a root. See
 [Who you are trusting today](trust.md#who-you-are-trusting-today).
 
 **A fresh machine can't spot an older batch.** With no trust state yet
@@ -109,10 +107,9 @@ consolidated, and Dialyzer has no types for them. A run says how many.
 
 See also [Not supported](device.md#not-supported) in the device guide.
 
-**Offline bundles last 24 hours for now.** A bundle that is good for
-longer needs a signed `offline.json`, and the root this library ships has
-no `offline` role yet.
-*Until then:* build the bundle the same day you install it.
+**An offline bundle needs its `offline.json` signed.** Without one, a
+bundle is its online batch and lasts 24 hours; with one (signed by the
+root's `offline` role, which root version 2 has), it has no expiry.
 
 **An unsynced clock weakens a bundle's expiry check.** A device without
 NTP judges a bundle's batch by its own clock, which only has to be later
