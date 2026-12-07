@@ -30,9 +30,9 @@ defmodule ChainTest.Report do
   ]
 
   @known_gaps [
-    "A compromised portal key: it can sign valid builds. Only the reproduce layer and the " <>
-      "on-device checks catch that, and only partly. Today one online key holds both the root " <>
-      "and the batch role.",
+    "A compromised portal host: its online batch key can sign valid builds until the next " <>
+      "root names a new batch key. Only the reproduce layer and the on-device checks catch " <>
+      "that, and only partly. The root keys are offline.",
     "A freeze attack: an old but unexpired batch cannot be told from the current one until it " <>
       "expires. The window is at most the batch lifetime (24 hours under the portal's policy).",
     "The client's own known gaps: the max_bytes cap applies to streamed 2xx bodies only; Mix's " <>

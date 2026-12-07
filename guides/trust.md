@@ -17,7 +17,7 @@ Each step is verified by the one above it:
 
 ```
 root.json        shipped in this library (priv/precompiled/root.json)
-   │ names the signing key of
+   │ names the batch key of
    ▼
 batch.json       signed index, published every 15 minutes
    │ names the SHA-256 of
@@ -28,7 +28,8 @@ manifest         one per package: its builds and their files
 file             a beam, .app or priv file
 ```
 
-- The root is an Ed25519 key, valid until 2027-10-22.
+- The root (version 2) names two Ed25519 root keys, threshold 1, one
+  batch key and one offline key; it is valid until 2027-12-07.
 - Plain `http` sources are refused, except on loopback.
 
 ## Relocated installs (0.9.0)
@@ -179,7 +180,7 @@ Rotation follows [TUF](https://theupdateframework.io):
   after a newer one was adopted does not break the chain.
 - when the served root is more than one version ahead, the client walks
   `roots/{N}.json` upward first (at most 64 steps); a missing step is
-  reported once:
+  reported in one line:
 
   ```
   precompiled: the source serves root version 4, but roots/3.json is missing or does not follow root version 2; staying on root version 2
@@ -211,6 +212,12 @@ a batch every 15 minutes. Whoever controls that host can sign batches
 until the next root names a new batch key, which online clients follow
 within an hour; they cannot sign a root, so they cannot keep their access
 past that rotation or change which keys a release trusts.
+
+The root also names one offline key, kept offline like the root keys,
+which signs only the `offline.json` of an offline bundle, honoured from a
+`file://` source only (see
+[Bundles](device.md#bundles-installing-with-no-network)). It cannot sign
+a root or a batch.
 
 A root lives one year and is re-signed every six months. A release keeps
 working past its shipped root's expiry as long as the source serves the

@@ -12,7 +12,8 @@
   step in one line. Only the root it ends on must be unexpired; an expired root in use is
   never a dead end while the source serves its signed successor.
 * Root dates: every root after version 1 must carry `issued` and live at most 400 days, and is
-  refused when issued more than 5 minutes ahead of the clock ("clock: root issued at ...").
+  refused when issued more than 5 minutes ahead of the clock (the shipped root with "clock:
+  root issued at ..."; a served one is not adopted).
   Root expiry uses the same clock as batch checks.
 * The batch sequence floor belongs to the batch role that set it: after a batch key is
   replaced, a sequence a revoked key pushed up no longer refuses honest batches.

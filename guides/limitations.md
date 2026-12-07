@@ -59,8 +59,11 @@ dependency, that path is the dependency's.
 
 **The batch key is online.** The root keys are kept offline, but the
 key that signs batches is on the portal host. Whoever controls that host
-can sign batches until the next root names a new batch key; they cannot
-sign a root. See
+can sign batches, and so ship code to every project and device that uses
+the library, until the next root names a new batch key, which online
+clients follow within an hour; they cannot sign a root.
+*Impact:* high while it lasts, and it lasts until the batch key is
+rotated plus at most an hour. See
 [Who you are trusting today](trust.md#who-you-are-trusting-today).
 
 **A fresh machine can't spot an older batch.** With no trust state yet
@@ -115,8 +118,8 @@ root's `offline` role, which root version 2 has), it has no expiry.
 NTP judges a bundle's batch by its own clock, which only has to be later
 than this library's build time. A batch that has really expired can still
 pass. The batch must still be signed and not older than one the device
-already saw. This goes away once bundles carry a signed `offline.json`,
-which needs no clock.
+already saw. A bundle with a signed `offline.json` does not have this
+problem: that document needs no clock.
 
 **A Kino.JS writer never installs on a device.** Its archives belong in
 kino's own directory, which a device's store cannot take.
