@@ -3,12 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 defmodule Precompiled.Env do
-  @moduledoc """
-  What the two places the client runs answer differently: a Mix project at
-  build time (`Precompiled.Env.MixProject`) and the project
-  `Mix.install/2` keeps on a device (`Precompiled.Env.MixInstall`).
-  Everything else in the client is shared.
-  """
+  @moduledoc false
+  # What the two places the client runs answer differently: a Mix project at
+  # build time (`Precompiled.Env.MixProject`) and the project
+  # `Mix.install/2` keeps on a device (`Precompiled.Env.MixInstall`).
+  # Everything else in the client is shared.
 
   @type candidate :: %{
           name: atom(),

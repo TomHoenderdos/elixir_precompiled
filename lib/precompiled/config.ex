@@ -3,50 +3,49 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 defmodule Precompiled.Config do
-  @moduledoc """
-  The client's configuration. The source defaults to the official API,
-  `https://compatibility.nerves-project.org/api/precompiled`, checked
-  against the root this library ships; `config :precompiled, source: url`
-  and `root: path` replace them, and `content: [url]` adds mirrors, in the
-  project's config only: no option, call or environment variable can,
-  since a source or mirror learns which dependencies a project has and a
-  root decides whose builds it runs.
-  `except: [dep, ...]` skips dependencies; `Precompiled.Host.install/2`
-  takes `:except` and `:home` as options.
-
-  Environment variables: `PRECOMPILED=0` disables a run;
-  `PRECOMPILED_HOME` moves the cache; `PRECOMPILED_OFFLINE=1`
-  is offline mode (below); `PRECOMPILED_CACERTS_PATH` (else
-  `HEX_CACERTS_PATH`) names a CA bundle that replaces the OS store;
-  `PRECOMPILED_DEBUG=1` prints why each dependency was not a
-  candidate.
-
-  Also: `deadline_seconds:` (default 300) bounds a whole run, after which
-  every dependency still waiting compiles from source; `root_check_seconds:`
-  (default 3600) is how often the served root is fetched; `content: [url]`
-  names CDN or mirror origins the files may come from (https only);
-  `cache_max_mb:` (default 4096) bounds the download cache, least recently
-  used entries going first (checked at most once a day);
-  `fetch_retry_waits_ms:` (default `[500, 2000]`) are the waits before each
-  retry of a request that failed transiently (a 500, 502, 503 or 504, a
-  refused, closed or timed-out connection), `[]` never retrying.
-  `PRECOMPILED_OFFLINE=1` makes no request: the last verified batch
-  and the cache only, and only while that batch is still fresh.
-
-  Host-native builds: on a Linux glibc host (x86_64 or aarch64) that is not
-  a Nerves target, a dependency whose NIF the package downloads at compile
-  time (rustler_precompiled, elixir_make's cc_precompiler) and no other
-  build serves may install a build made for this machine's triple, beams
-  and `priv` libraries together. By default (1.0.0) only exact-origin
-  builds: their downloader's inputs (the raw system architecture and NIF
-  version, the `TARGET_*` and force-build variables and config) equal this
-  machine's and project's, and the archive they unpacked is the one this
-  project's own checksum file pins, so the files are the bytes the
-  project's own compile would extract. `host_native: true` also takes the
-  other host-native builds, which are ABI-compatible with this machine, not
-  those bytes; `host_native: false` takes none. Under `Mix.install/2`:
-  `config: [precompiled: [host_native: false]]`.
-  """
+  @moduledoc false
+  # The client's configuration. The source defaults to the official API,
+  # `https://compatibility.nerves-project.org/api/precompiled`, checked
+  # against the root this library ships; `config :precompiled, source: url`
+  # and `root: path` replace them, and `content: [url]` adds mirrors, in the
+  # project's config only: no option, call or environment variable can,
+  # since a source or mirror learns which dependencies a project has and a
+  # root decides whose builds it runs.
+  # `except: [dep, ...]` skips dependencies; `Precompiled.Host.install/2`
+  # takes `:except` and `:home` as options.
+  #
+  # Environment variables: `PRECOMPILED=0` disables a run;
+  # `PRECOMPILED_HOME` moves the cache; `PRECOMPILED_OFFLINE=1`
+  # is offline mode (below); `PRECOMPILED_CACERTS_PATH` (else
+  # `HEX_CACERTS_PATH`) names a CA bundle that replaces the OS store;
+  # `PRECOMPILED_DEBUG=1` prints why each dependency was not a
+  # candidate.
+  #
+  # Also: `deadline_seconds:` (default 300) bounds a whole run, after which
+  # every dependency still waiting compiles from source; `root_check_seconds:`
+  # (default 3600) is how often the served root is fetched; `content: [url]`
+  # names CDN or mirror origins the files may come from (https only);
+  # `cache_max_mb:` (default 4096) bounds the download cache, least recently
+  # used entries going first (checked at most once a day);
+  # `fetch_retry_waits_ms:` (default `[500, 2000]`) are the waits before each
+  # retry of a request that failed transiently (a 500, 502, 503 or 504, a
+  # refused, closed or timed-out connection), `[]` never retrying.
+  # `PRECOMPILED_OFFLINE=1` makes no request: the last verified batch
+  # and the cache only, and only while that batch is still fresh.
+  #
+  # Host-native builds: on a Linux glibc host (x86_64 or aarch64) that is not
+  # a Nerves target, a dependency whose NIF the package downloads at compile
+  # time (rustler_precompiled, elixir_make's cc_precompiler) and no other
+  # build serves may install a build made for this machine's triple, beams
+  # and `priv` libraries together. By default (1.0.0) only exact-origin
+  # builds: their downloader's inputs (the raw system architecture and NIF
+  # version, the `TARGET_*` and force-build variables and config) equal this
+  # machine's and project's, and the archive they unpacked is the one this
+  # project's own checksum file pins, so the files are the bytes the
+  # project's own compile would extract. `host_native: true` also takes the
+  # other host-native builds, which are ABI-compatible with this machine, not
+  # those bytes; `host_native: false` takes none. Under `Mix.install/2`:
+  # `config: [precompiled: [host_native: false]]`.
 
   @type t :: %{
           source: String.t(),

@@ -192,9 +192,9 @@ own. The `Mix` it defines has three functions:
 - `install/2`, which is `Precompiled.mix_install/2`;
 - `install_project_dir/0`, which always returns a path, where Elixir's
   returns `nil` until `Mix.install/2` has run, so code that joins onto it
-  works: the cache home `Precompiled.Config` names
-  (`config :precompiled, home:`, `PRECOMPILED_HOME`, else the user cache
-  dir), or `/data/precompiled` when there is none. It never raises. Livebook's runtime calls it after an evaluation while a `Mix`
+  works: the cache home (`config :precompiled, home:`,
+  `PRECOMPILED_HOME`, else the user cache dir; see
+  [Configuration](configuration.md)), or `/data/precompiled` when there is none. It never raises. Livebook's runtime calls it after an evaluation while a `Mix`
   module is loaded and keeps it for a later runtime, where only Elixir's
   Mix reads it;
 - `installed?/0`, which says whether a `Precompiled.mix_install/2` call

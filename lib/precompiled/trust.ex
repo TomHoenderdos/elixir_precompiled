@@ -3,23 +3,22 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 defmodule Precompiled.Trust do
-  @moduledoc """
-  The trust chain's top: a root document shipped with this library names the
-  keys allowed to sign batches; a batch names every manifest by hash. Both
-  travel in an envelope signed over raw bytes. Sequence numbers only go up.
-
-  Every entry point here parses attacker-reachable input (a shipped file, a
-  cached file, or whatever a server hands back), so every helper is written
-  to return an error tuple instead of raising, and the public functions that
-  touch the network or disk also carry a function-level `rescue` as a second
-  line of defense. A raise caught there is reported as this library
-  crashing (`"trust check crashed: "`), never as the input being refused.
-
-  A batch read from a bundle (`bundle: true`) is bounded by its own expiry
-  instead of the 24 h staleness rule. A bundle's `offline.json`
-  (`verify_offline/3`) has no expiry at all, and on that path the root's
-  expiry is not checked either (`offline: true`).
-  """
+  @moduledoc false
+  # The trust chain's top: a root document shipped with this library names the
+  # keys allowed to sign batches; a batch names every manifest by hash. Both
+  # travel in an envelope signed over raw bytes. Sequence numbers only go up.
+  #
+  # Every entry point here parses attacker-reachable input (a shipped file, a
+  # cached file, or whatever a server hands back), so every helper is written
+  # to return an error tuple instead of raising, and the public functions that
+  # touch the network or disk also carry a function-level `rescue` as a second
+  # line of defense. A raise caught there is reported as this library
+  # crashing (`"trust check crashed: "`), never as the input being refused.
+  #
+  # A batch read from a bundle (`bundle: true`) is bounded by its own expiry
+  # instead of the 24 h staleness rule. A bundle's `offline.json`
+  # (`verify_offline/3`) has no expiry at all, and on that path the root's
+  # expiry is not checked either (`offline: true`).
 
   alias Precompiled.Output
 

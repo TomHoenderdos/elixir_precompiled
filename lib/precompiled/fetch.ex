@@ -3,14 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 defmodule Precompiled.Fetch do
-  @moduledoc """
-  Bytes in, verified files in the project's `_build` out. Manifests are checked against
-  the hash the batch names; files against the hash the manifest names,
-  before anything reaches the build directory. Install is atomic per
-  dependency: staged under `_build/<t>/lib/.precompiled/<dep>.<os pid>-<n>`
-  (one dir per install), renamed into place with Mix's "already compiled"
-  marker.
-  """
+  @moduledoc false
+  # Bytes in, verified files in the project's `_build` out. Manifests are checked against
+  # the hash the batch names; files against the hash the manifest names,
+  # before anything reaches the build directory. Install is atomic per
+  # dependency: staged under `_build/<t>/lib/.precompiled/<dep>.<os pid>-<n>`
+  # (one dir per install), renamed into place with Mix's "already compiled"
+  # marker.
 
   alias Precompiled.Device.Documents
   alias Precompiled.Device.Transfer

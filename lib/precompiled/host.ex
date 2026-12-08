@@ -17,10 +17,9 @@ defmodule Precompiled.Host do
 
   alias Precompiled.{Check, Config, Env, Fetch, Install, MixShim, Output, Report}
 
-  @typedoc """
-  What a run did: counts of hits, misses and failures, the bytes
-  installed, the time taken and one printed line per candidate.
-  """
+  # What a run did: counts of hits, misses and failures, the bytes
+  # installed, the time taken and one printed line per candidate.
+  @typedoc false
   @type report :: %{
           hits: non_neg_integer(),
           misses: non_neg_integer(),
@@ -194,8 +193,8 @@ defmodule Precompiled.Host do
   which compiles only the rest. Starts Mix first, as `Mix.install/2` does,
   so it works in a fresh runtime such as Livebook's.
 
-  Takes `Mix.install/2`'s options plus `:except` and `:home` (see
-  `Precompiled.Config`). The source is the official API unless the
+  Takes `Mix.install/2`'s options plus `:except` and `:home` (see the
+  Configuration guide). The source is the official API unless the
   config names another; `:source`, `:root` and `:content` are config only
   and raise `ArgumentError` here (see the Trust guide). With `PRECOMPILED=0` it is a
   plain `Mix.install/2`.

@@ -99,13 +99,22 @@ defmodule Precompiled.MixProject do
   defp docs do
     [
       main: "readme",
-      # Internal modules the public docs name for context. They stay hidden,
-      # so render these as plain code instead of warning about the link.
+      # Internal modules the public docs name for context, and those the
+      # CHANGELOG names from before 1.0, when more modules were public. They
+      # stay hidden, so render these as plain code instead of warning about
+      # the link.
       skip_code_autolink_to: [
         "Precompiled.Check",
+        "Precompiled.Config",
+        "Precompiled.Elf",
+        "Precompiled.Env",
         "Precompiled.Env.MixProject",
         "Precompiled.Env.MixInstall",
+        "Precompiled.Fetch",
+        "Precompiled.Host.run/1",
         "Precompiled.Manifest",
+        "Precompiled.Match",
+        "Precompiled.Trust",
         "Mix.Dep.ElixirSCM",
         "Mix.Hex.ensure_installed?/1"
       ],

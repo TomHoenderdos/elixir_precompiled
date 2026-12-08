@@ -23,9 +23,8 @@ defmodule Precompiled.MixShim do
       raises `Precompiled.InstallError`;
     * `install_project_dir/0` always returns a path, where Elixir's
       returns `nil` until `Mix.install/2` has run, so code that joins
-      onto it works: the cache home `Precompiled.Config` names
-      (`config :precompiled, home:`, `PRECOMPILED_HOME`, else the user
-      cache dir), or `/data/precompiled` when there is none. It never
+      onto it works: the cache home (`config :precompiled, home:`,
+      `PRECOMPILED_HOME`, else the user cache dir), or `/data/precompiled` when there is none. It never
       raises. Livebook's runtime calls it after an evaluation while a
       `Mix` module is loaded and keeps it for a later runtime, whose
       `Mix.install/2` starts from it only when that is Elixir's Mix;

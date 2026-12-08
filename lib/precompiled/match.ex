@@ -3,11 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 defmodule Precompiled.Match do
-  @moduledoc """
-  The key: when a precompiled build may stand in for a local compile. Pure
-  functions over the project's lock, the manifest entry and the toolchain,
-  so every rule is testable without a network or a build.
-  """
+  @moduledoc false
+  # The key: when a precompiled build may stand in for a local compile. Pure
+  # functions over the project's lock, the manifest entry and the toolchain,
+  # so every rule is testable without a network or a build.
 
   alias Precompiled.{ForeignPriv, HostNative, Reason}
 
