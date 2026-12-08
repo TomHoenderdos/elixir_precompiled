@@ -56,6 +56,27 @@
 * A `system_info` item on a device is a miss; a device never reads host-native builds.
 * `ldconfig -p` runs only when a host-native build's libraries are checked, not on every run of
   a Linux host project.
+* Removed, with no replacement: the names from before the rename. `config :nerves_precompiled`,
+  `config :nerves, :precompiled`, `NERVES_PRECOMPILED`, `NERVES_PRECOMPILED_HOME`,
+  `NERVES_PRECOMPILED_DEBUG` and `NERVES_PRECOMPILED_OFFLINE` are no longer read; use
+  `config :precompiled` and the `PRECOMPILED*` variables. `Precompiled.mix_install/2`'s `config:`
+  no longer refuses `:nerves_precompiled` and `:nerves`, which it protected only for those names.
+* Removed: the hook-era `Precompiled.Host.run/1`. It is now internal to `mix precompiled.deps`,
+  takes no option (`host?:`, `allow_host:` and the test options `:env`, `:config_fun` and
+  `:native_host` raise `ArgumentError`), and no longer skips the host target.
+* Removed: the device options `:lock_retries` and `:fetch_retry_waits_ms`, documented "for tests".
+  `install/2`, `mix_install/2`, `uninstall/2`, `list/1` and `clean/1` refuse them as
+  `{:bad_option, key}`; a busy store is still retried 60 times. The host's
+  `config :precompiled, fetch_retry_waits_ms:` stays.
+* Removed: `config :precompiled, clock_offset_seconds:`, a test-only clock skew for the batch checks,
+  is ignored outside this library's own test suite.
+* Removed: a loaded `nerves_system_*` application no longer names a device's system under
+  `Precompiled.Host.install/2`; only `os-release` does.
+* The public modules are `Precompiled`, `Precompiled.Host`, `Precompiled.MixShim`,
+  `Precompiled.InstallError`, `Precompiled.Installed`, `Precompiled.Plan` and the
+  `mix precompiled.*` tasks. `Precompiled.Config`, `Precompiled.Elf`, `Precompiled.Env`,
+  `Precompiled.Fetch`, `Precompiled.Match` and `Precompiled.Trust` are no longer documented and may
+  change in any release; the Configuration guide documents the configuration.
 
 ## v0.10.6 - 2026-11-30
 
