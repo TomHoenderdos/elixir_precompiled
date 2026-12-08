@@ -1,0 +1,291 @@
+# SPDX-FileCopyrightText: 2026 Tom Hoenderdos
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+defmodule Precompiled.MatchTierTest do
+  # Format 3 (one build list per version): Match judges a version's builds
+  # in tiers by kind, regular, host-native, foreign, relocated, each read
+  # only when every earlier one missed, and picks inside a tier only
+  # (nearest_release/2, then rank/2). Never one pooled pick across kinds:
+  # a nearer release of a later tier must not push out a regular build.
+  use ExUnit.Case, async: true
+
+  alias Precompiled.{Match, Reason, Relocate}
+
+  @moduletag :tmp_dir
+
+  @kino {:hex, :kino, "0.19.1", "i", [:mix], [], "hexpm", "KOUTER"}
+  @writer {:hex, :kino_vega_lite, "0.1.13", "i", [:mix],
+           [{:kino, "~> 0.19", [hex: :kino, repo: "hexpm", optional: false]}], "hexpm", "WOUTER"}
+  @libz Path.expand("../fixtures/elf/libz_aarch64.so.1", __DIR__)
+  @archive "libkino_vega_lite-v1.0.0-nif-2.16-aarch64-unknown-linux-gnu.so.tar.gz"
+  @archive_sha String.duplicate("ab", 32)
+  @slots %{"deps" => "/home/u/app/deps", "build" => "/home/u/app/_build/dev"}
+
+  setup %{tmp_dir: dir} do
+    lib = Path.join(dir, "lib")
+    File.mkdir_p!(lib)
+    File.cp!(@libz, Path.join(lib, "libz.so.1"))
+    deps = Path.join(dir, "deps")
+    File.mkdir_p!(Path.join(deps, "kino_vega_lite"))
+
+    File.write!(
+      Path.join([deps, "kino_vega_lite", "checksum.exs"]),
+      ~s|%{"#{@archive}" => "sha256:#{@archive_sha}"}|
+    )
+
+    %{lib: lib, deps: deps}
+  end
+
+  defp ctx(c, over) do
+    mode = Keyword.get(over, :mode)
+    env = %{"HOME" => c.tmp_dir, "ERL_COMPILER_OPTIONS" => mode}
+
+    Precompiled.Fixture.from_hex(%{
+      name: "kino_vega_lite",
+      version: "0.1.13",
+      lock_entry: @writer,
+      lock: %{kino: @kino, kino_vega_lite: @writer},
+      system: Keyword.get(over, :system, {"host", ""}),
+      elixir: "1.20.3",
+      otp: "29",
+      dep_env: "prod",
+      config: fn _app, _path -> :error end,
+      prefer: nil,
+      manager: "mix",
+      machine_env: &Map.get(env, &1),
+      elixir_compiler_options: fn -> :undefined end,
+      getenv: fn _ -> nil end,
+      env_closure: [:kino],
+      relocate: {:ok, @slots},
+      host_native: Keyword.get(over, :host_native, host(c))
+    })
+  end
+
+  defp host(c),
+    do: %{
+      triple: "aarch64-linux-gnu",
+      system_architecture: "aarch64-unknown-linux-gnu",
+      otp_full: "29.0.1",
+      nif_version: "2.17",
+      lib_roots: [c.lib],
+      deps_path: c.deps,
+      opt_in: true
+    }
+
+  defp build(over),
+    do:
+      Map.merge(
+        %{
+          "elixir" => "1.20.3",
+          "otp" => "29",
+          "otp_full" => "29.0",
+          "nif_version" => "2.17",
+          "dep_env" => "prod",
+          "system_version" => nil,
+          "run_id" => "r1",
+          "image_digest" => "d",
+          "deps" => %{"kino" => %{"version" => "0.19.1", "checksum" => "KOUTER"}},
+          "compile_env" => [],
+          "package_checksum" => "WOUTER",
+          "mix_target" => "host"
+        },
+        over
+      )
+
+  defp entry(id, target, build_over, entry_over \\ %{}) do
+    beam = %{
+      "path" => "ebin/Elixir.Kino.VegaLite.beam",
+      "sha256" => Base.encode16(:crypto.hash(:sha256, id), case: :lower),
+      "size" => 1,
+      "mode" => 33_188
+    }
+
+    app = %{
+      "path" => "ebin/kino_vega_lite.app",
+      "sha256" => String.duplicate("c", 64),
+      "size" => 1,
+      "mode" => 33_188
+    }
+
+    Map.merge(
+      %{"target" => target, "ebin" => [beam, app], "priv" => [], "build" => build(build_over)},
+      entry_over
+    )
+  end
+
+  defp foreign(id, build_over),
+    do:
+      entry(id, "pure_elixir", Map.put(build_over, "foreign_priv_rule", "kino_js_v1"), %{
+        "foreign_priv" => [
+          %{
+            "app" => "kino",
+            "path" => "priv/assets/Kino_VegaLite/uxwh53kfq2wszgf23hqwgkuiza.tar.gz",
+            "sha256" => String.duplicate("a", 64),
+            "size" => 10,
+            "mode" => 33_188
+          }
+        ]
+      })
+
+  defp relocated(id, target, build_over) do
+    record =
+      1
+      |> Relocate.pinned_record()
+      |> Map.put("files", [
+        %{
+          "path" => "ebin/Elixir.Kino.VegaLite.beam",
+          "occurrences" => [
+            %{
+              "chunk" => "LitT",
+              "index" => 0,
+              "term" => [],
+              "kind" => "binary",
+              "parts" => ["", "deps", "/x/c_include"]
+            }
+          ]
+        }
+      ])
+
+    entry(id, target, build_over, %{"relocation" => record})
+  end
+
+  defp host_native(id, build_over),
+    do:
+      entry(
+        id,
+        "host_native",
+        Map.merge(
+          %{
+            "triple" => "aarch64-linux-gnu",
+            "libc" => "glibc",
+            "compile_inputs" => [],
+            "native" => true,
+            "elf" => %{"needs" => %{"libz.so.1" => ["ZLIB_1.2.9"]}},
+            "origins" => [
+              %{
+                "path" => "priv/native/libx.so",
+                "checksum_file" => "checksum.exs",
+                "archive" => @archive,
+                "archive_sha256" => @archive_sha
+              }
+            ]
+          },
+          build_over
+        ),
+        %{
+          "priv" => [
+            %{
+              "path" => "priv/native/libx.so",
+              "sha256" => String.duplicate("b", 64),
+              "size" => 1,
+              "mode" => 33_261
+            }
+          ]
+        }
+      )
+
+  defp doc(builds), do: %{"format" => 3, "versions" => %{"0.1.13" => %{"builds" => builds}}}
+
+  defp id(build), do: hd(build["ebin"])["sha256"]
+
+  defp picked(builds, c, over) do
+    assert {:ok, build, _target} = Match.select_reason(doc(builds), ctx(c, over))
+    build
+  end
+
+  # Design 3.4: on rpi4 2.2.2 a regular build made for 2.2.0 (no native
+  # code, so it stands in across releases) and a foreign or relocated
+  # build made for 2.2.2 both pass. The regular tier hits first; pooled
+  # with the later kinds, nearest_release/2 would keep only the 2.2.2 one.
+  test "a regular build for another release beats a later kind's build for this release", c do
+    rpi4 = [system: {"nerves_system_rpi4", "2.2.2"}, host_native: nil]
+
+    regular =
+      entry("regular", "nerves_system_rpi4", %{"system_version" => "2.2.0", "native" => false})
+
+    exact = %{"system_version" => "2.2.2"}
+
+    for later <- [
+          foreign("foreign", exact) |> Map.put("target", "nerves_system_rpi4"),
+          relocated("relocated", "nerves_system_rpi4", exact)
+        ] do
+      assert id(picked([later], c, rpi4)) == id(later)
+
+      for builds <- [[regular, later], [later, regular]] do
+        assert id(picked(builds, c, rpi4)) == id(regular), inspect(Match.kind(later))
+      end
+    end
+  end
+
+  # Host-native builds are read right after the regular ones, before the
+  # foreign and relocated ones.
+  test "a host-native build is taken before a foreign or relocated one", c do
+    hn = host_native("host_native", %{})
+
+    for later <- [foreign("foreign", %{}), relocated("relocated", "pure_elixir", %{})] do
+      assert id(picked([later], c, [])) == id(later)
+
+      for builds <- [[later, hn], [hn, later]] do
+        assert id(picked(builds, c, [])) == id(hn), inspect(Match.kind(later))
+      end
+    end
+
+    # A foreign build is taken before a relocated one.
+    rel = relocated("relocated", "pure_elixir", %{})
+    fp = foreign("foreign", %{})
+    assert id(picked([rel, fp], c, [])) == id(fp)
+  end
+
+  # Host-native builds are read in either ERL_COMPILER_OPTIONS mode, as the
+  # format-2 host-native list was; their rules (deterministic_ok/2) judge
+  # the option. Only the regular and foreign tiers split by mode.
+  test "a host-native build is read in deterministic mode", c do
+    det = [mode: "deterministic"]
+    sibling = host_native("host_native", %{"erl_compiler_options" => ["deterministic"]})
+    assert id(picked([sibling], c, det)) == id(sibling)
+
+    plain = host_native("plain", %{})
+
+    assert {:miss, %Reason{code: :erl_compiler_options}} =
+             Match.select_reason(doc([plain]), ctx(c, det))
+  end
+
+  # A relocated build has no deterministic sibling: in deterministic mode
+  # none is read at all.
+  test "no relocated build is read in deterministic mode", c do
+    det = [mode: "deterministic"]
+    rel = relocated("relocated", "pure_elixir", %{})
+    sibling = relocated("sibling", "pure_elixir", %{"erl_compiler_options" => ["deterministic"]})
+    assert id(picked([rel], c, [])) == id(rel)
+
+    for builds <- [[rel], [sibling], [rel, sibling]] do
+      assert {:miss, %Reason{code: :not_built_version}} =
+               Match.select_reason(doc(builds), ctx(c, det))
+    end
+  end
+
+  # "host" is a host project's system name, not a build target: an entry
+  # naming it is malformed (Match.kind/1). Judged as a regular build, one
+  # without native code would pass the target rule on any host.
+  test "an entry whose target is \"host\" is never read", c do
+    for over <- [%{"native" => false}, %{"system_version" => ""}] do
+      bad = entry("host", "host", over)
+      assert Match.kind(bad) == :malformed
+
+      assert {:miss, %Reason{code: :not_built_version}} =
+               Match.select_reason(doc([bad]), ctx(c, host_native: nil))
+    end
+  end
+
+  # Inside the host-native tier every build keeps release key {0, nil}, so
+  # rank/2 alone picks: the newest run.
+  test "of passing host-native builds the newest run is picked, in any order", c do
+    r1 = host_native("r1", %{"run_id" => "r1"})
+    r2 = host_native("r2", %{"run_id" => "r2"})
+
+    for builds <- [[r1, r2], [r2, r1]] do
+      assert id(picked(builds, c, [])) == id(r2)
+    end
+  end
+end
