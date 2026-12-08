@@ -198,7 +198,6 @@ defmodule Precompiled do
     quiet: false,
     lock_retries: 60
   ]
-  @not_options [:persist, :deps_identity]
   @common_keys [:dir, :quiet, :lock_retries]
   @install_keys @common_keys ++
                   [
@@ -836,7 +835,6 @@ defmodule Precompiled do
   # firmware's config alone.
   defp normalize_opts(opts, known) when is_list(opts) do
     with true <- Keyword.keyword?(opts) || {:error, {:bad_option, opts}},
-         nil <- Enum.find(@not_options, &Keyword.has_key?(opts, &1)),
          nil <- Enum.find(Keyword.keys(opts), &(&1 not in known)) do
       merged =
         @defaults
