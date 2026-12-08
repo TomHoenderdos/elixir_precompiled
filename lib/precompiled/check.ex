@@ -39,13 +39,14 @@ defmodule Precompiled.Check do
           lines: [line()]
         }
 
-  # opts:
+  # opts are test seams, read only when this library is built in its own
+  # test env (seam/2); built as a dependency every run uses the defaults:
   # - `:config_fun`: how a compile_env key is looked up (default
   #   `CompileEnv.lookup/2`);
-  # - `:toolchain`: `{elixir, otp}` in place of the running ones. Test only:
-  #   it lets a test change the toolchain under an unchanged batch.
+  # - `:toolchain`: `{elixir, otp}` in place of the running ones: it lets a
+  #   test change the toolchain under an unchanged batch;
   # - `:native_host`: the machine host-native builds are matched against
-  #   (`HostNative.host/0`) in place of this one. Test only.
+  #   (`HostNative.host/0`) in place of this one.
   @spec check(map(), Env.t(), keyword()) :: :nothing_to_do | {:ok, report()}
   def check(config, %Env{} = env, opts \\ []) do
     # 0.10.0: each dep's exact module list, kept for the run.
@@ -105,7 +106,7 @@ defmodule Precompiled.Check do
     # this home mid-write keeps its own.
     Fetch.sweep_tmp(config, System.os_time(:second) - 3600)
     debug_skipped(skipped)
-    config_fun = config_view(Keyword.get(opts, :config_fun, &CompileEnv.lookup/2), env)
+    config_fun = config_view(seam(opts, :config_fun, fn -> &CompileEnv.lookup/2 end), env)
 
     # An excepted install is removed this run, so Mix compiles it: Phase B
     # places nothing into a kino that goes (0.8.0).
@@ -183,15 +184,25 @@ defmodule Precompiled.Check do
     end
   end
 
-  # The Elixir and OTP builds are matched against; `:toolchain` in opts
-  # stands in for the running ones (tests).
+  # The Elixir and OTP builds are matched against; the `:toolchain` seam
+  # stands in for the running ones.
   defp with_toolchain(config, opts) do
     Map.put(
       config,
       :toolchain,
-      Keyword.get(opts, :toolchain) ||
+      seam(opts, :toolchain, fn ->
         {System.version(), to_string(:erlang.system_info(:otp_release))}
+      end)
     )
+  end
+
+  # A test seam's value, else `default`'s. The client re-review's R8: only
+  # when this library is built in its own test env (as Relocate's
+  # relocation_prefix).
+  if Mix.env() == :test do
+    defp seam(opts, key, default), do: Keyword.get_lazy(opts, key, default)
+  else
+    defp seam(_opts, _key, default), do: default.()
   end
 
   # The machine host-native builds are matched against, read once per run on
@@ -206,7 +217,7 @@ defmodule Precompiled.Check do
 
     host =
       if mode != false and host_project?(env),
-        do: Keyword.get_lazy(opts, :native_host, &HostNative.host/0)
+        do: seam(opts, :native_host, &HostNative.host/0)
 
     cond do
       host == nil -> Map.delete(config, :native_host)

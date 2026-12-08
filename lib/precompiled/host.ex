@@ -7,11 +7,10 @@ defmodule Precompiled.Host do
   Install signed, verified precompiled dependency builds instead of
   compiling them.
 
-  On by default, against the official API (`Precompiled.Config`). In a
-  Mix project the `mix precompiled.deps` task, reached through the project's
-  `deps.loadpaths` alias, calls `run/1` before Mix compiles the
-  dependencies (the Nerves `nerves.init` hook calls it the same way);
-  `install/2` wraps `Mix.install/2`. Every candidate dependency prints HIT,
+  On by default, against the official API. In a Mix project the
+  `mix precompiled.deps` task, reached through the project's
+  `deps.loadpaths` alias, installs them before Mix compiles the
+  dependencies; `install/2` wraps `Mix.install/2`. Every candidate dependency prints HIT,
   MISS or FAIL with a reason, and the same list lands in
   `_build/<target>_<env>/lib/.precompiled/report.json`.
   """
@@ -53,14 +52,30 @@ defmodule Precompiled.Host do
             when reason in [:normal, :shutdown] or
                    (is_tuple(reason) and tuple_size(reason) == 2 and elem(reason, 0) == :shutdown)
 
-  @doc """
-  The build-time step: check every dependency Mix is about to compile and
-  install the matching builds. `:disabled` when turned off, and on the host
-  target unless `allow_host: true` (what `mix precompiled.deps` passes);
-  `host?: true | false` forces either.
-  """
+  # Test seams, taken only when this library is built in its own test env
+  # (as Relocate's relocation_prefix): `:env`, the project to check in
+  # place of the Mix project's (never memoised); `:config_fun` and
+  # `:native_host`, Check's. Built as a dependency, run/1 takes no option.
+  if Mix.env() == :test do
+    @seams [:env, :config_fun, :native_host]
+  else
+    @seams []
+  end
+
+  @doc false
+  # The build-time step `mix precompiled.deps` runs: check every dependency
+  # Mix is about to compile and install the matching builds. `:disabled`
+  # when turned off. Never raises for what happens in the run; an unknown
+  # option raises ArgumentError.
   @spec run(keyword()) :: :disabled | :nothing_to_do | {:ok, report()}
   def run(opts \\ []) do
+    case Enum.find(Keyword.keys(opts), &(&1 not in @seams)) do
+      nil -> safe_run(opts)
+      key -> raise ArgumentError, "precompiled: #{inspect(key)} is not an option of Host.run/1"
+    end
+  end
+
+  defp safe_run(opts) do
     do_run(opts)
   rescue
     e -> internal_error(Exception.message(e))
@@ -78,9 +93,6 @@ defmodule Precompiled.Host do
 
       config == nil ->
         off(opts)
-
-      host_disabled?(opts) ->
-        :disabled
 
       true ->
         once(opts, fn ->
@@ -110,27 +122,15 @@ defmodule Precompiled.Host do
   defp build_lib(), do: Path.join(Mix.Project.build_path(), "lib")
 
   @doc false
-  # A Mix-project run (no :env: the fork's nerves.init hook, or the task)
-  # under a top-level task that never compiles deps or only inspects or
+  # A Mix-project run (no :env: the task) under a top-level task that never compiles deps or only inspects or
   # undoes installs (precompiled.*) does nothing, as the task itself
   # already decides for its own call.
   @spec skipped_task?(keyword(), String.t()) :: boolean()
   def skipped_task?(opts, task),
     do: not Keyword.has_key?(opts, :env) and Mix.Tasks.Precompiled.Deps.skip?(task)
 
-  # `host?:` (the old option) wins; `allow_host: true` is what the Mix task
-  # passes, so a plain project on the host target gets pure_elixir builds;
-  # nerves.init's bare run() keeps skipping the host target.
-  defp host_disabled?(opts) do
-    cond do
-      Keyword.has_key?(opts, :host?) -> Keyword.fetch!(opts, :host?)
-      Keyword.get(opts, :allow_host, false) -> false
-      true -> Mix.target() == :host
-    end
-  end
-
-  # The fork's nerves.init hook and the alias can both call in one VM;
-  # the second call returns the first one's result without a request, but
+  # The alias can run this more than once in one VM (`mix precompiled.deps`
+  # reenables itself for every deps.loadpaths); the second call returns the first one's result without a request, but
   # only while the build lib still looks as the first run left it: `mix do
   # clean --deps + compile` deletes _build between the two, and the second
   # call must install again.

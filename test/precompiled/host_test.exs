@@ -20,9 +20,8 @@ defmodule Precompiled.HostTest do
     %{env: %Env{candidates: [], lock: %{}, build_lib: "/nonexistent", deps_path: "/nonexistent"}}
   end
 
-  test "a run from the nerves.init hook skips the tasks precompiled.deps skips" do
-    # The fork's hook calls run/1 with no :env; precompiled.status and
-    # precompiled.clean only inspect or undo installs.
+  test "a run with no :env skips the tasks precompiled.deps skips" do
+    # precompiled.status and precompiled.clean only inspect or undo installs.
     for task <- ~w(precompiled.status precompiled.clean help clean),
         do: assert(Precompiled.Host.skipped_task?([], task))
 
@@ -34,7 +33,7 @@ defmodule Precompiled.HostTest do
   end
 
   test "on without a source configured: the official API", %{env: env} do
-    assert Precompiled.Host.run(env: env, host?: false) == :nothing_to_do
+    assert Precompiled.Host.run(env: env) == :nothing_to_do
   end
 
   test "install/2 refuses :source, :root and :content, never ignoring them" do
@@ -49,18 +48,18 @@ defmodule Precompiled.HostTest do
     end
   end
 
-  test "disabled on the host target even with a source", %{env: env} do
-    Application.put_env(:precompiled, :source, "https://example.test/x")
-    assert Precompiled.Host.run(env: env, host?: true) == :disabled
-  end
-
-  test "allow_host: true runs on the host target; host? still wins", %{env: env} do
+  test "runs on the host target like any other", %{env: env} do
     Application.put_env(:precompiled, :source, "https://example.test/x")
     assert Mix.target() == :host
-    assert Precompiled.Host.run(env: env) == :disabled
-    assert Precompiled.Host.run(env: env, allow_host: true) == :nothing_to_do
-    assert Precompiled.Host.run(env: env, allow_host: true, host?: true) == :disabled
-    assert Precompiled.Host.run(env: env, allow_host: false, host?: false) == :nothing_to_do
+    assert Precompiled.Host.run(env: env) == :nothing_to_do
+  end
+
+  # 1.0.0: the hook-era options are gone; run/1 takes test seams only.
+  test "host?: and allow_host: are refused, not ignored", %{env: env} do
+    for opt <- [host?: false, host?: true, allow_host: true, other: 1] do
+      e = assert_raise ArgumentError, fn -> Precompiled.Host.run([{:env, env}, opt]) end
+      assert e.message =~ inspect(elem(opt, 0))
+    end
   end
 
   test "without :env, a second run in one VM returns the first result while it holds", %{env: env} do
@@ -74,22 +73,22 @@ defmodule Precompiled.HostTest do
 
     # The first call loads this project's own deps: all compiled, nothing to do.
     :persistent_term.erase(key)
-    assert Precompiled.Host.run(allow_host: true) == :nothing_to_do
+    assert Precompiled.Host.run() == :nothing_to_do
     assert {:nothing_to_do, {dirs, []}} = :persistent_term.get(key)
     assert "precompiled" in dirs
 
     :persistent_term.put(key, {:first_result, {dirs, []}})
-    assert Precompiled.Host.run(allow_host: true) == :first_result
+    assert Precompiled.Host.run() == :first_result
 
     # The build lib no longer looks as the first run left it (mix clean,
     # an installed dep gone): run again.
     :persistent_term.put(key, {:first_result, {["gone" | dirs], []}})
-    assert Precompiled.Host.run(allow_host: true) == :nothing_to_do
+    assert Precompiled.Host.run() == :nothing_to_do
     :persistent_term.put(key, {:first_result, {dirs, [false]}})
-    assert Precompiled.Host.run(allow_host: true) == :nothing_to_do
+    assert Precompiled.Host.run() == :nothing_to_do
 
     # An explicit :env is never memoised.
-    assert Precompiled.Host.run(env: env, allow_host: true) == :nothing_to_do
+    assert Precompiled.Host.run(env: env) == :nothing_to_do
   end
 
   @tag :tmp_dir
@@ -116,7 +115,7 @@ defmodule Precompiled.HostTest do
 
   test "with a source and a target, an empty env is nothing to do", %{env: env} do
     Application.put_env(:precompiled, :source, "https://example.test/x")
-    assert Precompiled.Host.run(env: env, host?: false) == :nothing_to_do
+    assert Precompiled.Host.run(env: env) == :nothing_to_do
   end
 
   test "an internal error is one warning and :disabled, never a raise" do
@@ -124,7 +123,7 @@ defmodule Precompiled.HostTest do
 
     out =
       ExUnit.CaptureIO.capture_io(fn ->
-        assert Precompiled.Host.run(env: :not_an_env, host?: false) == :disabled
+        assert Precompiled.Host.run(env: :not_an_env) == :disabled
       end)
 
     assert out =~ "precompiled: internal error, compiling from source"
@@ -157,7 +156,7 @@ defmodule Precompiled.HostTest do
     out =
       ExUnit.CaptureIO.capture_io(fn ->
         ExUnit.CaptureIO.capture_io(:stderr, fn ->
-          assert {:ok, %{fails: 1}} = Precompiled.Host.run(env: env, host?: false)
+          assert {:ok, %{fails: 1}} = Precompiled.Host.run(env: env)
         end)
       end)
 
@@ -177,12 +176,12 @@ defmodule Precompiled.HostTest do
     end
 
     for reason <- [:normal, :shutdown, {:shutdown, :stop}] do
-      assert catch_exit(Precompiled.Host.run(env: exiting.(reason), host?: false)) == reason
+      assert catch_exit(Precompiled.Host.run(env: exiting.(reason))) == reason
     end
 
     out =
       ExUnit.CaptureIO.capture_io(fn ->
-        assert Precompiled.Host.run(env: exiting.(:boom), host?: false) == :disabled
+        assert Precompiled.Host.run(env: exiting.(:boom)) == :disabled
       end)
 
     assert out =~ "precompiled: internal error, compiling from source"
@@ -209,7 +208,7 @@ defmodule Precompiled.HostTest do
 
     out =
       ExUnit.CaptureIO.capture_io(fn ->
-        assert Precompiled.Host.run(env: env, host?: false) == :disabled
+        assert Precompiled.Host.run(env: env) == :disabled
       end)
 
     assert out =~ "precompiled: disabled; removed 1 installed build, Mix compiles it from source"
@@ -247,7 +246,7 @@ defmodule Precompiled.HostTest do
 
     out =
       ExUnit.CaptureIO.capture_io(fn ->
-        assert Precompiled.Host.run(env: env, host?: false) == :disabled
+        assert Precompiled.Host.run(env: env) == :disabled
       end)
 
     assert out =~ "removed 1 installed build"
@@ -256,27 +255,8 @@ defmodule Precompiled.HostTest do
     assert File.regular?(Path.join(outside, ".mix/precompiled.json"))
   end
 
-  @tag :tmp_dir
-  test "the host target leaves installs alone", %{tmp_dir: dir} do
-    lib = Path.join(dir, "_build/dev/lib")
-    File.mkdir_p!(Path.join(lib, "ash/.mix"))
-    File.write!(Path.join(lib, "ash/.mix/precompiled.json"), "{}")
-    Application.put_env(:precompiled, :source, "https://example.test/x")
-
-    env = %Env{
-      candidates: [],
-      lock: %{},
-      build_lib: lib,
-      deps_path: dir,
-      installed: [:ash]
-    }
-
-    assert Precompiled.Host.run(env: env, host?: true) == :disabled
-    assert File.exists?(Path.join(lib, "ash"))
-  end
-
-  # Off means off on the host target too: host builds (pure_elixir, from
-  # `mix precompiled.deps`'s allow_host) are removed as well.
+  # Off means off on the host target too: host builds (pure_elixir) are
+  # removed as well.
   @tag :tmp_dir
   test "turned off, the host target's installs are removed too", %{tmp_dir: dir} do
     lib = Path.join(dir, "_build/dev/lib")
@@ -288,7 +268,7 @@ defmodule Precompiled.HostTest do
 
     out =
       ExUnit.CaptureIO.capture_io(fn ->
-        assert Precompiled.Host.run(env: env, host?: true) == :disabled
+        assert Precompiled.Host.run(env: env) == :disabled
       end)
 
     assert out =~ "removed 1 installed build"

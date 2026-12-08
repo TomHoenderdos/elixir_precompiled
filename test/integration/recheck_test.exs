@@ -12,7 +12,7 @@ defmodule Precompiled.Integration.RecheckTest do
   @moduletag timeout: 300_000
 
   # A tiny Mix project whose deps.loadpaths alias calls the library first,
-  # where nerves.init calls it in a Nerves project. The library is on the
+  # as `mix precompiled.deps` does. The library is on the
   # code path (-pa), not a dep, so it never compiles in the child.
   @mix_exs """
   defmodule Proj.MixProject do
@@ -29,7 +29,7 @@ defmodule Precompiled.Integration.RecheckTest do
 
     defp precompiled(_args) do
       if System.get_env("PRECOMPILED") != "0" and Code.ensure_loaded?(Precompiled.Host),
-        do: apply(Precompiled.Host, :run, [[host?: false]])
+        do: apply(Precompiled.Host, :run, [[]])
     end
   end
   """
