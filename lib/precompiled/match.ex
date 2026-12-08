@@ -33,7 +33,7 @@ defmodule Precompiled.Match do
           optional(:elixir_compiler_options) => (-> term()),
           optional(:compile_order) => Precompiled.Env.compile_order() | nil,
           # The package's transitive deps as Mix loads them in the current
-          # env (Env.closure/2), nil when unknown: then the lock decides.
+          # env (Env.closure/2), nil when unknown: then no build matches.
           optional(:env_closure) => [atom()] | nil,
           # Where Mix loads each dep from (Env.dep_sources/0), nil or absent
           # when unknown: then no build that names a dependency matches.
@@ -1314,11 +1314,12 @@ defmodule Precompiled.Match do
   # misses.
   #
   # Under Mix.install the tree is the one Mix loads in the install project
-  # (Install.resolve/4), so the same holds. Where no tree was read (deps
-  # that did not load) `env_closure` is nil and
-  # the lock decides: every dep the package declares that the lock has must
-  # be in the build, and nothing deeper is compared. The device layer does
-  # not use this rule (Precompiled.Device.Rules).
+  # (Install.resolve/4), so the same holds. Where no tree was read
+  # `env_closure` is nil, and the lock cannot stand in for it (it cannot see
+  # the deps above), so every build misses (1.0.0; before, the lock decided
+  # at depth 1). A closure-only build is not even read then (tier/4), so a
+  # version of those alone stays not built. The device layer does not use
+  # this rule (Precompiled.Device.Rules).
   defp closure_ok(_lock_entry, built, lock, env_closure) when is_list(env_closure) do
     built = built |> Map.keys() |> MapSet.new()
     wanted = MapSet.new(env_closure, &Atom.to_string/1)
@@ -1341,15 +1342,8 @@ defmodule Precompiled.Match do
     end
   end
 
-  defp closure_ok({:hex, _, _, _, _, declared, _, _}, built, lock, nil) do
-    Enum.reduce_while(declared, :ok, fn {name, _req, _opts}, :ok ->
-      entry = lock[name]
-
-      if entry == nil or Map.has_key?(built, Atom.to_string(name)),
-        do: {:cont, :ok},
-        else: {:halt, {:miss, without(Atom.to_string(name), entry)}}
-    end)
-  end
+  defp closure_ok(_lock_entry, _built, _lock, nil),
+    do: {:miss, Reason.new(:closure_unknown, [])}
 
   # 0.9.1 (the client review's B1): every dependency the rules above
   # compared by its lock entry must be one Mix loads here from Hex with that

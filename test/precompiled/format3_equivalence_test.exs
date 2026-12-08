@@ -14,6 +14,13 @@ defmodule Precompiled.Format3EquivalenceTest do
   # `current/1` is the document the code under test reads: the format-2
   # manifest itself before format 3, ManifestV3.from_v2/1 after it.
   #
+  # Slice C4 (no lock-only closure fallback) changes the expectation of the
+  # host cases whose env closure is nil, and of no other: there the oracle
+  # is MatchV2C4, MatchV2's source with exactly that one clause replaced by
+  # the client's (`closure_unknown`), compiled in setup_all. Every such case
+  # where the two oracles differ is counted by its transition, and no host
+  # case with a nil closure may hit.
+  #
   # Delete with the support modules it names once the format-3 client has
   # been replayed against a converted production batch.
   use ExUnit.Case, async: true
@@ -448,21 +455,31 @@ defmodule Precompiled.Format3EquivalenceTest do
     w = world(kind)
     ctxs = host_ctxs(w, c)
 
-    Enum.reduce(table(w), %{cases: 0, hits: %{}, codes: %{}, preferred: 0}, fn {picks, m},
-                                                                               stats ->
+    Enum.reduce(table(w), %{cases: 0, hits: %{}, codes: %{}, preferred: 0, c4: %{}}, fn {picks, m},
+                                                                                        stats ->
       {:ok, old_doc} = ManifestV2.normalize(m)
       assert {:ok, new_doc} = Manifest.normalize(current(m)), inspect(picks)
 
       Enum.reduce(ctxs, stats, fn grid, stats ->
         ctx = host_ctx(w, m, grid)
-        want = old_doc |> MatchV2.select_reason(ctx) |> host_outcome()
+        v2 = old_doc |> MatchV2.select_reason(ctx) |> host_outcome()
+        c4 = old_doc |> c4_oracle().select_reason(ctx) |> host_outcome()
         got = new_doc |> Match.select_reason(ctx) |> host_outcome()
+        want = if ctx.env_closure == nil, do: c4, else: v2
 
         assert got == want,
                "host #{w.name} #{inspect(picks)} #{inspect(Tuple.delete_at(grid, 5))}\n" <>
                  "format 2: #{inspect(want)}\nunder test: #{inspect(got)}"
 
-        stats |> Map.update!(:cases, &(&1 + 1)) |> count(want, ctx.prefer, m, w)
+        # C4 changes nothing where the closure is known, and leaves no hit
+        # where it is not.
+        if ctx.env_closure != nil, do: assert(c4 == v2)
+        if ctx.env_closure == nil, do: refute(match?({:ok, _, _, _}, got))
+
+        stats
+        |> Map.update!(:cases, &(&1 + 1))
+        |> count(want, ctx.prefer, m, w)
+        |> c4_change(v2, c4)
       end)
     end)
   end
@@ -475,6 +492,52 @@ defmodule Precompiled.Format3EquivalenceTest do
 
   defp count(stats, {:miss, reason}, _prefer, _m, _w),
     do: update_in(stats, [:codes, reason.code], &((&1 || 0) + 1))
+
+  # Where C4 moved the expectation: {format-2 outcome, C4 outcome}, by code
+  # (`:hit` for a hit), and whether only the miss's closest build changed.
+  defp c4_change(stats, same, same), do: stats
+
+  defp c4_change(stats, v2, c4),
+    do: update_in(stats, [:c4, {outcome_code(v2), outcome_code(c4)}], &((&1 || 0) + 1))
+
+  defp outcome_code({:ok, _, _, _}), do: :hit
+  defp outcome_code({:miss, reason}), do: reason.code
+
+  # MatchV2 with slice C4 applied: its lock-only clause of closure_ok/4
+  # replaced by the client's, and nothing else.
+  @v2_nil_clause """
+    defp closure_ok({:hex, _, _, _, _, declared, _, _}, built, lock, nil) do
+      Enum.reduce_while(declared, :ok, fn {name, _req, _opts}, :ok ->
+        entry = lock[name]
+
+        if entry == nil or Map.has_key?(built, Atom.to_string(name)),
+          do: {:cont, :ok},
+          else: {:halt, {:miss, without(Atom.to_string(name), entry)}}
+      end)
+    end
+  """
+  @c4_nil_clause """
+    defp closure_ok(_lock_entry, _built, _lock, nil),
+      do: {:miss, Reason.new(:closure_unknown, [])}
+  """
+
+  # Compiled in setup_all, so named at run time.
+  defp c4_oracle(), do: Module.concat(Precompiled, MatchV2C4)
+
+  setup_all do
+    unless Code.ensure_loaded?(c4_oracle()) do
+      source = File.read!(Path.expand("../support/match_v2.ex", __DIR__))
+      [_, _] = String.split(source, @v2_nil_clause)
+      [_, _] = String.split(source, "defmodule Precompiled.MatchV2 do")
+
+      source
+      |> String.replace(@v2_nil_clause, @c4_nil_clause)
+      |> String.replace("defmodule Precompiled.MatchV2 do", "defmodule Precompiled.MatchV2C4 do")
+      |> Code.compile_string()
+    end
+
+    :ok
+  end
 
   # The list a hit build came from, by its files hash.
   defp list_of(m, w, hash) do

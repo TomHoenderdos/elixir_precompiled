@@ -140,8 +140,10 @@ defmodule Precompiled.ClosureSourceTest do
       assert r.text =~ "(a path dependency)"
     end
 
-    test "the lock alone decides the closure (no env closure): the source still counts" do
-      assert {:miss, %Reason{code: :closure_source, args: ["spark", "2.7.8"]}} =
+    # The closure rule runs first: with no env closure nothing is taken,
+    # whatever the sources say.
+    test "no env closure misses before the source rule" do
+      assert {:miss, %Reason{code: :closure_unknown}} =
                select(env_closure: nil, dep_sources: %{@lock | spark: :git})
     end
 

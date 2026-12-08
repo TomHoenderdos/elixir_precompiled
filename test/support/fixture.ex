@@ -201,14 +201,40 @@ defmodule Precompiled.Fixture do
   @doc """
   A hand-built Match ctx in which Mix loads every lock entry from Hex as
   locked (0.9.1's closure source rule), unless it names its own
-  `:dep_sources`.
+  `:dep_sources`, and, unless it names its own `:env_closure` (nil
+  included), loads the package's closure as a Mix project does: the deps
+  each lock entry declares that the lock holds, transitively, from the
+  ctx's `lock_entry` for the package itself (Env.closure/2 over that tree).
   """
   @spec from_hex(map()) :: map()
   def from_hex(ctx) do
-    if Map.get(ctx, :dep_sources) == nil,
-      do: Map.put(ctx, :dep_sources, Map.get(ctx, :lock, %{})),
-      else: ctx
+    ctx =
+      if Map.get(ctx, :dep_sources) == nil,
+        do: Map.put(ctx, :dep_sources, Map.get(ctx, :lock, %{})),
+        else: ctx
+
+    if Map.has_key?(ctx, :env_closure),
+      do: ctx,
+      else: Map.put(ctx, :env_closure, lock_closure(ctx))
   end
+
+  defp lock_closure(%{name: name, lock: lock, lock_entry: entry}) when is_map(lock) do
+    app = String.to_atom(name)
+
+    tree =
+      lock
+      |> Map.new(fn {dep, e} -> {dep, lock_children(e, lock)} end)
+      |> Map.put(app, lock_children(entry, lock))
+
+    Precompiled.Env.closure(tree, app)
+  end
+
+  defp lock_closure(_ctx), do: nil
+
+  defp lock_children({:hex, _, _, _, _, declared, _, _}, lock) when is_list(declared),
+    do: for({dep, _req, _opts} <- declared, Map.has_key?(lock, dep), do: dep)
+
+  defp lock_children(_entry, _lock), do: []
 
   @spec withdraw_batch() :: :ok
   def withdraw_batch(), do: put(:batch, nil)

@@ -401,8 +401,8 @@ defmodule Precompiled.Install do
 
   # Each dep's children as Mix loaded them, as Env.MixProject reads them in
   # a Mix project. Anything but the shape Mix gives (a Mix that changed
-  # its dep struct) leaves the tree unknown, nil: Match then falls back to
-  # the lock, and builds_closure is not read.
+  # its dep struct) leaves the tree unknown, nil: Match then takes no build
+  # (closure_unknown) and reads no closure-only one.
   defp present_deps(deps) do
     tree = Env.MixProject.present_deps_from(deps)
 

@@ -98,7 +98,8 @@ defmodule Precompiled.Reason do
     probe_otp_app: "built where OTP application {0} is absent; it is installed here",
     probe_unknown: "built where {0} is absent; cannot tell whether this project supplies it",
     system_info_differs: "built where {0} is {1}, this VM has {2}",
-    nif_version_differs: "built for NIF {0}, this VM has {1}"
+    nif_version_differs: "built for NIF {0}, this VM has {1}",
+    closure_unknown: "the dependency tree Mix loads here is unknown; no closure to compare"
   ]
 
   # A device has no project, only the firmware it runs: where a template

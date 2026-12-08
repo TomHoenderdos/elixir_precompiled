@@ -54,6 +54,7 @@ defmodule Precompiled.HostNativeCheckTest do
         candidates: [%{name: :x, version: "1.0.0", lock_entry: @x}],
         lock: %{x: @x},
         dep_sources: %{x: @x},
+        present_deps: %{x: []},
         system: nil,
         build_lib: lib,
         deps_path: deps

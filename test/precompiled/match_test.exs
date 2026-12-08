@@ -728,18 +728,56 @@ defmodule Precompiled.MatchTest do
                Match.select(manifest("nerves_system_rpi4", with_decimal), test_env)
     end
 
-    test "without the env's closure (nil) the lock decides, as on a device" do
+    # Where no tree was read the lock cannot say which closure Mix compiles
+    # the package with (only: :test deps, path deps, optional deps further
+    # down): no build is taken on it.
+    test "without the env's closure (nil) every build misses as closure_unknown" do
       lock = Map.merge(@lock, %{ash: @ash_opt, decimal: @decimal})
-      c = ctx(%{lock_entry: @ash_opt, lock: lock, env_closure: nil})
-      assert {:miss, "built without decimal, lock has 2.3.0"} = Match.select(manifest(), c)
 
-      # The lock alone does not see a grandchild the build had.
       with_decimal =
         entry()
         |> put_in(["build", "deps", "decimal"], %{"version" => "2.3.0", "checksum" => "DECOUTER"})
 
-      c = ctx(%{lock: lock, env_closure: nil})
-      assert {:ok, _, _} = Match.select(manifest("nerves_system_rpi4", with_decimal), c)
+      for c <- [
+            ctx(%{lock_entry: @ash_opt, lock: lock, env_closure: nil}),
+            ctx(%{lock: lock, env_closure: nil}),
+            Map.delete(ctx(%{lock: lock}), :env_closure)
+          ],
+          m <- [manifest(), manifest("nerves_system_rpi4", with_decimal)] do
+        assert {:miss, %Precompiled.Reason{code: :closure_unknown, args: []} = r} =
+                 Match.select_reason(m, c)
+
+        assert r.text == "the dependency tree Mix loads here is unknown; no closure to compare"
+      end
+
+      # With the closure known the same builds are judged as before.
+      assert {:ok, _, _} =
+               Match.select(manifest(), ctx(%{lock: lock, env_closure: [:spark]}))
+    end
+
+    # The host keeps reading closure-only builds only with a list, so a
+    # version of closure-only builds alone still says it was not built.
+    test "without the env's closure a closure-only version is not built, as before" do
+      world = Map.put(entry(), "closure_only", true)
+      c = ctx(%{env_closure: nil})
+
+      assert {:miss, %Precompiled.Reason{code: :not_built_version}} =
+               Match.select_reason(doc([world]), c)
+
+      sibling = put_in(world, ["build", "erl_compiler_options"], ["deterministic"])
+
+      det_ctx =
+        c
+        |> Map.merge(%{
+          machine_env: &if(&1 == "ERL_COMPILER_OPTIONS", do: "deterministic"),
+          elixir_compiler_options: fn -> :undefined end
+        })
+
+      assert {:miss, %Precompiled.Reason{code: :not_built_version}} =
+               Match.select_reason(doc([sibling]), det_ctx)
+
+      assert {:miss, %Precompiled.Reason{code: :deterministic_not_built}} =
+               Match.select_reason(doc([sibling, entry()]), det_ctx)
     end
   end
 
@@ -1456,10 +1494,10 @@ defmodule Precompiled.MatchTest do
 
       assert {:miss, "not built for 3.5.2"} = Match.select(world_doc([], [world_build()]), c)
 
-      assert {:ok, %{"build" => build}, _} =
-               Match.select(world_doc([pe(@build)], [world_build()]), c)
+      # 1.0.0: and the plain build beside it misses too, on the closure rule.
 
-      refute Map.has_key?(build, "variant")
+      assert {:miss, %Reason{code: :closure_unknown}} =
+               Match.select_reason(world_doc([pe(@build)], [world_build()]), c)
 
       assert {:miss, "not built for 3.5.2"} =
                Match.select(world_doc([], [world_build()]), Map.delete(c, :env_closure))
@@ -1479,10 +1517,11 @@ defmodule Precompiled.MatchTest do
     end
 
     test "a version without closure_only builds is read as before" do
-      for closure <- [[:spark], nil] do
-        c = ctx(lock: world_lock(), env_closure: closure)
-        assert {:ok, _, "pure_elixir"} = Match.select(doc([pe(@build)]), c)
-      end
+      c = ctx(lock: world_lock(), env_closure: [:spark])
+      assert {:ok, _, "pure_elixir"} = Match.select(doc([pe(@build)]), c)
+
+      c = ctx(lock: world_lock(), env_closure: nil)
+      assert {:miss, %Reason{code: :closure_unknown}} = Match.select_reason(doc([pe(@build)]), c)
 
       c = ctx(lock: world_lock(), env_closure: [:decimal, :spark])
 
@@ -1495,8 +1534,11 @@ defmodule Precompiled.MatchTest do
         c = ctx(lock: world_lock(), env_closure: closure)
         odd = Map.put(world_build(), "closure_only", "yes")
         assert {:miss, "not built for 3.5.2"} = Match.select(doc([odd]), c)
-        assert {:ok, %{"build" => build}, _} = Match.select(doc([odd, pe(@build)]), c)
-        refute Map.has_key?(build, "variant")
+
+        if closure do
+          assert {:ok, %{"build" => build}, _} = Match.select(doc([odd, pe(@build)]), c)
+          refute Map.has_key?(build, "variant")
+        end
       end
     end
   end

@@ -43,6 +43,7 @@ defmodule Precompiled.AppEnvTest do
         ],
         lock: %{ash: @ash, jason: @jason},
         dep_sources: %{ash: @ash, jason: @jason},
+        present_deps: %{ash: [], jason: []},
         system: {"nerves_system_rpi4", "1.31.0"},
         build_lib: lib,
         deps_path: Path.join(dir, "deps")

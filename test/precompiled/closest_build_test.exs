@@ -144,11 +144,12 @@ defmodule Precompiled.ClosestBuildTest do
       assert r.closest == "#{short(e)}: Elixir 1.20.3/OTP 28"
     end
 
-    test "with no env closure the lock decides the difference" do
+    # The label still compares with the lock, the one thing known then.
+    test "with no env closure every build misses; its label shows the lock's difference" do
       e = pe(build(%{"deps" => @spark_dep}))
       {:miss, r} = Match.select_reason(doc([e]), ctx(env_closure: nil))
 
-      assert r.code == :closure_without
+      assert r.code == :closure_unknown
       assert r.closest =~ "closure -decimal"
     end
 

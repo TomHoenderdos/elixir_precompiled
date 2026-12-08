@@ -132,7 +132,9 @@ defmodule Precompiled.ForeignPrivMatchTest do
   test "a closure-only foreign build is read only with an env closure" do
     m = doc([Map.put(writer_build(), "closure_only", true)])
 
-    assert {:miss, %{code: :not_built_version}} = Match.select_reason(m, ctx())
+    assert {:miss, %{code: :not_built_version}} =
+             Match.select_reason(m, ctx(%{env_closure: nil}))
+
     assert {:ok, _, _} = Match.select_reason(m, ctx(%{env_closure: [:kino]}))
   end
 

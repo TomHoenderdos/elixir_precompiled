@@ -41,6 +41,7 @@ defmodule Precompiled.CheckTest do
         ],
         lock: %{ash: @ash, jason: @jason},
         dep_sources: %{ash: @ash, jason: @jason},
+        present_deps: %{ash: [], jason: []},
         system: {"nerves_system_rpi4", "1.31.0"},
         build_lib: lib,
         deps_path: Path.join(dir, "deps")
@@ -262,10 +263,11 @@ defmodule Precompiled.CheckTest do
   end
 
   # The candidate's closure in the env's dep tree reaches the closure rule;
-  # an env without the tree (one whose deps did not load) leaves the lock to decide.
+  # an env without the tree (one whose deps did not load) leaves it nil, and
+  # then no build matches.
   test "the env's closure reaches Match per candidate", %{config: config, env: env} do
     [candidate | _] = env.candidates
-    assert ctx_of(config, env).env_closure == nil
+    assert ctx_of(config, %{env | present_deps: nil}).env_closure == nil
 
     tree = %{candidate.name => [:spark], spark: [:decimal], decimal: []}
     assert ctx_of(config, %{env | present_deps: tree}).env_closure == [:decimal, :spark]
@@ -1374,7 +1376,14 @@ defmodule Precompiled.CheckTest do
     } do
       env = install_ash(f, config, env)
       ash = {:hex, :ash, "3.5.2", "i", [:mix], [{:jason, "~> 1.4", []}], "hexpm", "ASHOUTER"}
-      out = run_capturing(config, %{env | lock: %{env.lock | ash: ash}})
+
+      env = %{
+        env
+        | lock: %{env.lock | ash: ash},
+          present_deps: %{env.present_deps | ash: [:jason]}
+      }
+
+      out = run_capturing(config, env)
       assert_received {:report, {:ok, %{misses: 1}}}
       assert out =~ ~r/ash 3\.5\.2\s+MISS\s+built without jason, lock has 1\.4\.5/
       refute File.exists?(Path.join(lib, "ash"))

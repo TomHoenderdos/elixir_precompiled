@@ -45,6 +45,7 @@ defmodule Precompiled.CheckReasonTest do
         ],
         lock: %{ash: @ash, jason: @jason},
         dep_sources: %{ash: @ash, jason: @jason},
+        present_deps: %{ash: [], jason: []},
         system: {"nerves_system_rpi4", "1.31.0"},
         mix_target: "rpi4",
         build_lib: lib,

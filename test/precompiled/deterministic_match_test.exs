@@ -149,11 +149,12 @@ defmodule Precompiled.DeterministicMatchTest do
   test "a closure-only sibling is read only with the env's closure", %{tmp_dir: dir} do
     sibling = Map.put(pe(@sibling, "det"), "closure_only", true)
 
-    assert {:miss, %{code: :deterministic_not_built}} =
-             Match.select_reason(doc([pe(@build, "p"), sibling]), ctx(dir, "deterministic"))
+    none = ctx(dir, "deterministic", env_closure: nil)
 
-    assert {:miss, %{code: :not_built_version}} =
-             Match.select_reason(doc([sibling]), ctx(dir, "deterministic"))
+    assert {:miss, %{code: :deterministic_not_built}} =
+             Match.select_reason(doc([pe(@build, "p"), sibling]), none)
+
+    assert {:miss, %{code: :not_built_version}} = Match.select_reason(doc([sibling]), none)
 
     assert doc([sibling]) |> Match.select(ctx(dir, "deterministic", env_closure: [])) |> sha() ==
              "det"

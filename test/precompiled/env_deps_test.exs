@@ -159,9 +159,10 @@ defmodule Precompiled.EnvDepsTest do
     assert decide(:parent, client.parent) == %{with: :ok, without: :miss}
     assert decide(:top, client.top) == %{with: :ok, without: :miss}
 
-    # The lock alone, in either env: the direct optional dep wants the
-    # build with opt; the one two levels down it cannot see.
-    assert decide(:parent, nil) == %{with: :ok, without: :miss}
-    assert decide(:top, nil) == %{with: :ok, without: :ok}
+    # The lock alone cannot tell the two apart (the direct optional dep
+    # would want the build with opt; the one two levels down it cannot see):
+    # with no closure every build misses.
+    assert decide(:parent, nil) == %{with: :miss, without: :miss}
+    assert decide(:top, nil) == %{with: :miss, without: :miss}
   end
 end

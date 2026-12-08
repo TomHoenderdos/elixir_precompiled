@@ -43,6 +43,7 @@ defmodule Precompiled.ForeignPrivCheckTest do
       ],
       lock: %{kino: @kino, kino_vega_lite: @writer},
       dep_sources: %{kino: @kino, kino_vega_lite: @writer},
+      present_deps: %{kino: [], kino_vega_lite: [:kino]},
       system: {"host", ""},
       build_lib: lib,
       deps_path: Path.join(dir, "deps"),
@@ -345,7 +346,8 @@ defmodule Precompiled.ForeignPrivCheckTest do
       env
       | candidates: env.candidates ++ [%{name: :kino_twin, version: "1.0.0", lock_entry: @twin}],
         lock: Map.put(env.lock, :kino_twin, @twin),
-        dep_sources: Map.put(env.dep_sources, :kino_twin, @twin)
+        dep_sources: Map.put(env.dep_sources, :kino_twin, @twin),
+        present_deps: Map.put(env.present_deps, :kino_twin, [:kino])
     }
 
     {{:ok, report}, out} = run(env)
@@ -416,7 +418,8 @@ defmodule Precompiled.ForeignPrivCheckTest do
       env
       | candidates: env.candidates ++ [%{name: :kino_twin, version: "1.0.0", lock_entry: @twin}],
         lock: Map.put(env.lock, :kino_twin, @twin),
-        dep_sources: Map.put(env.dep_sources, :kino_twin, @twin)
+        dep_sources: Map.put(env.dep_sources, :kino_twin, @twin),
+        present_deps: Map.put(env.present_deps, :kino_twin, [:kino])
     }
 
     {{:ok, report}, out} = run(env)

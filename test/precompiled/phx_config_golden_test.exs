@@ -117,6 +117,7 @@ defmodule Precompiled.PhxConfigGoldenTest do
       lock_entry: entry,
       lock: %{lib: entry},
       dep_sources: %{lib: entry},
+      env_closure: [],
       system: {"pure_elixir", nil},
       elixir: System.version(),
       otp: to_string(:erlang.system_info(:otp_release)),

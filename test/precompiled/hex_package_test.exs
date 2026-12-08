@@ -41,6 +41,7 @@ defmodule Precompiled.HexPackageTest do
         candidates: [%{name: :eini, version: "2.2.5", lock_entry: @lock_entry}],
         lock: %{eini: @lock_entry},
         dep_sources: %{eini: @lock_entry},
+        present_deps: %{eini: []},
         system: {"nerves_system_rpi4", "1.31.0"},
         build_lib: lib,
         deps_path: Path.join(dir, "deps")
@@ -145,7 +146,7 @@ defmodule Precompiled.HexPackageTest do
       lock_entry: @lock_entry,
       lock: %{eini: @lock_entry},
       dep_sources: %{eini: @lock_entry},
-      env_closure: nil,
+      env_closure: [],
       system: {"nerves_system_rpi4", "1.31.0"},
       elixir: System.version(),
       otp: to_string(:erlang.system_info(:otp_release)),
