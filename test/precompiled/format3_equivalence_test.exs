@@ -712,5 +712,23 @@ defmodule Precompiled.Format3EquivalenceTest do
       do: IO.puts("\nformat 3 equivalence, #{label}: #{inspect(stats)}")
   end
 
+  test "the converter refuses what it does not know, so no list is lost" do
+    v = fn version -> %{"format" => 2, "versions" => %{"1.0.0" => version}} end
+
+    for bad <- [
+          %{"format" => 3, "versions" => %{}},
+          %{"versions" => %{}},
+          v.(%{"builds" => [], "builds_other" => []}),
+          v.(%{"builds" => [], "foreign_priv" => %{"builds" => [], "x" => []}}),
+          v.(%{"builds" => [], "deterministic" => %{"builds" => [], "relocated" => %{}}}),
+          v.(%{"builds" => [], "relocated" => []}),
+          v.(%{"builds" => "x"}),
+          v.(%{"builds" => [], "builds_closure" => [%{"closure_only" => true}]}),
+          v.([])
+        ] do
+      assert_raise ArgumentError, fn -> ManifestV3.from_v2(bad) end
+    end
+  end
+
   defp class_of(n), do: n |> then(&List.keyfind(@lists, &1, 0)) |> elem(2)
 end

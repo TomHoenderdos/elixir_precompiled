@@ -214,9 +214,13 @@ defmodule Precompiled.HostNativeMatchTest do
              miss_code(c, [], [hn(%{"libc" => "musl"})])
 
     assert {:triple_differs, _} = miss_code(c, [], [hn(%{"libc" => nil})])
-    # Another target is no host-native build at all (Match.kind/1): a regular
-    # one, for a system this project is not.
-    assert {:not_built_target, _} = miss_code(c, [], [hn() |> Map.put("target", "host")])
+    # Another target is no host-native build at all (Match.kind/1); "host",
+    # the host project's own system name, is no build target: malformed,
+    # never read.
+    assert {:not_built_version, _} = miss_code(c, [], [hn() |> Map.put("target", "host")])
+
+    assert {:not_built_target, _} =
+             miss_code(c, [], [hn() |> Map.put("target", "nerves_system_rpi4")])
   end
 
   test "a musl or darwin host has no triple and misses every entry", c do

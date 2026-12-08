@@ -158,13 +158,17 @@ defmodule Precompiled.Match do
   # `relocation` that is no object, a `foreign_priv` that is neither null,
   # [] nor a non-empty list, a `foreign_priv_target` that is no string),
   # a `closure_only` that is no boolean, or a `build` that is no object,
-  # make it malformed: never selected. A `target` that is no string is
-  # regular, and the target rule makes it a miss. A tier's rules check the
+  # make it malformed: never selected. So does `target` "host": the name a
+  # host project's system has, which no build is made for and which the
+  # regular target rule would match on a host (a host-native build names
+  # "host_native"). A `target` that is no string is regular, and the
+  # target rule makes it a miss. A tier's rules check the
   # other kinds' fields again (ForeignPriv.none_reason/1, unrelocated/1,
   # the target rules), so an entry passes only the rules of its own kind.
   @spec kind(term()) :: :regular | :host_native | :foreign | :relocated | :malformed
   def kind(%{"build" => %{} = b} = entry) do
-    with true <- closure_only_ok?(entry),
+    with true <- entry["target"] != "host",
+         true <- closure_only_ok?(entry),
          {:ok, foreign?} <- foreign_marker(entry, b),
          {:ok, relocated?} <- relocation_marker(entry) do
       markers =
@@ -262,7 +266,13 @@ defmodule Precompiled.Match do
 
   defp mode_ok?(entry, _kind, mode), do: sibling?(entry) == (mode == :deterministic)
 
-  defp sibling?(%{"build" => b}), do: b["erl_compiler_options"] != nil
+  @doc false
+  # A deterministic sibling: built with ERL_COMPILER_OPTIONS
+  # (`build.erl_compiler_options` present and not null), whose value
+  # deterministic_ok/2 judges. The device's rules read none.
+  @spec sibling?(term()) :: boolean()
+  def sibling?(%{"build" => %{} = b}), do: b["erl_compiler_options"] != nil
+  def sibling?(_entry), do: false
 
   defp closure_gate?(entry, ctx),
     do: entry["closure_only"] != true or is_list(Map.get(ctx, :env_closure))
@@ -387,9 +397,10 @@ defmodule Precompiled.Match do
   # The passing builds made for the release closest to the project's: the
   # exact release (and pure_elixir and host_native builds, which have
   # none), else the highest release below it, else the lowest above it,
-  # else one whose release does not parse, in manifest order. Builds for another release
-  # pass only through cross_release/4, so without one this keeps them all.
-  # `ok` is a list of `{build, result}` pairs; the device's rules use it too.
+  # else one whose release does not parse, in manifest order. Builds for
+  # another release pass only through cross_release/4, so without one this
+  # keeps them all. `ok` is a list of `{build, result}` pairs; the device's
+  # rules use it too.
   @doc false
   @spec nearest_release([{map(), term()}, ...], term()) :: [{map(), term()}, ...]
   def nearest_release(ok, project) do

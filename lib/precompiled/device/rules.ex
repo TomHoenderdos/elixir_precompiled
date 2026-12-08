@@ -584,7 +584,9 @@ defmodule Precompiled.Device.Rules do
   defp foreign_writer?(manifest, v) do
     manifest
     |> Match.version_entries(v)
-    |> Enum.any?(&(Match.kind(&1) == :foreign and ForeignPriv.entries(&1) != [] and plain?(&1)))
+    |> Enum.any?(
+      &(Match.kind(&1) == :foreign and ForeignPriv.entries(&1) != [] and unconditional?(&1))
+    )
   end
 
   # The builds a device may judge: regular ones (Match.kind/1), neither
@@ -596,15 +598,14 @@ defmodule Precompiled.Device.Rules do
   # relocated and foreign-writer builds would miss anyway, and are left out
   # so the reason stays the version's own.
   defp builds_of(manifest, v),
-    do:
-      manifest
-      |> Match.version_entries(v)
-      |> Enum.filter(&(Match.kind(&1) == :regular and plain?(&1)))
+    do: manifest |> Match.version_entries(v) |> Enum.filter(&device_entry?/1)
 
-  defp plain?(%{"build" => %{} = b} = entry),
-    do: entry["closure_only"] != true and b["erl_compiler_options"] == nil
+  defp device_entry?(entry), do: Match.kind(entry) == :regular and unconditional?(entry)
 
-  defp plain?(_entry), do: false
+  # Neither closure-only nor a deterministic sibling: a build a device may
+  # take without a rule it lacks. Called on entries kind/1 already admitted
+  # (a map with a map build).
+  defp unconditional?(entry), do: entry["closure_only"] != true and not Match.sibling?(entry)
 
   defp best_build([], _name, _ctx),
     do: miss(:not_built_version, [], "no builds published")
