@@ -1605,7 +1605,7 @@ defmodule PrecompiledTest do
       true_bytes = Fixture.get(:manifests)["demo_tm"]
 
       tampered =
-        %{"format" => 2}
+        %{"format" => 3}
         |> Map.merge(manifest(%{"6.6.6" => [evil]}))
         |> :json.encode()
         |> IO.iodata_to_binary()

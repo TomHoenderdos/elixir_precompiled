@@ -155,7 +155,7 @@ defmodule Precompiled.Fixture do
     k2
   end
 
-  # Stores each package as a manifest document (`"format": 2` unless it
+  # Stores each package as a manifest document (`"format": 3` unless it
   # names its own, or as given with `raw: true`) under :manifests, named by
   # the batch's "manifests" map. `merge: true` names every manifest
   # published so far in the batch, so a second `publish/3` call adds
@@ -166,7 +166,7 @@ defmodule Precompiled.Fixture do
 
     hashes =
       Map.new(packages, fn {name, manifest} ->
-        doc = if raw?, do: manifest, else: Map.put_new(manifest, "format", 2)
+        doc = if raw?, do: manifest, else: Map.put_new(manifest, "format", 3)
         bytes = doc |> :json.encode() |> IO.iodata_to_binary()
         put_in_map(:manifests, name, bytes)
         {name, sha(bytes)}

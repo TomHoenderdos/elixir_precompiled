@@ -145,11 +145,7 @@ defmodule Precompiled.HostNativeExactTest do
     %{"target" => "host_native", "ebin" => [], "priv" => [], "build" => build}
   end
 
-  defp doc(entries),
-    do: %{
-      "format" => 2,
-      "versions" => %{"1.0.0" => %{"builds" => [], "builds_host_native" => entries}}
-    }
+  defp doc(entries), do: %{"format" => 3, "versions" => %{"1.0.0" => %{"builds" => entries}}}
 
   defp select(c, entries, over \\ []), do: Match.select_reason(doc(entries), ctx(c, over))
 

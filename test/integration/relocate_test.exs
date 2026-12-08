@@ -63,7 +63,7 @@ defmodule Precompiled.Integration.RelocateTest do
       f,
       %{
         "fine" => %{
-          "versions" => %{"0.2.0" => %{"builds" => [], "relocated" => %{"builds" => [entry]}}}
+          "versions" => %{"0.2.0" => %{"builds" => [entry]}}
         }
       },
       sequence: seq

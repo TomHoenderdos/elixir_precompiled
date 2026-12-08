@@ -137,7 +137,7 @@ defmodule Precompiled.HexPackageTest do
     other = build(f, "x", @eini_outer)
 
     {:ok, manifest} =
-      [other] |> package() |> Map.put("format", 2) |> Precompiled.Manifest.normalize()
+      [other] |> package() |> Map.put("format", 3) |> Precompiled.Manifest.normalize()
 
     ctx = %{
       name: "eini",
@@ -160,7 +160,7 @@ defmodule Precompiled.HexPackageTest do
     {:ok, manifest} =
       [put_in(other, ["build", "package_checksum"], @beam_outer)]
       |> package()
-      |> Map.put("format", 2)
+      |> Map.put("format", 3)
       |> Precompiled.Manifest.normalize()
 
     assert {:ok, _entry, _} = Match.select_reason(manifest, ctx)

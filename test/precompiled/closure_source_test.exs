@@ -174,22 +174,22 @@ defmodule Precompiled.ClosureSourceTest do
                Match.select_reason(@manifest, Map.delete(ctx([]), :dep_sources))
     end
 
-    # The rule is one of build_rules/3, which every list's rules take
+    # The rule is one of build_rules/3, which every kind's rules take
     # (host-native ones too, after their triple).
-    test "a build in any list takes the rule: world, foreign and relocated alike" do
+    test "a build of any kind takes the rule: world, foreign and relocated alike" do
       [build] = get_in(@manifest, ["versions", "3.5.2", "builds"])
 
-      for version <- [
-            %{"builds_with_inputs" => [build]},
-            %{"builds_closure" => [build]},
-            %{"foreign_priv" => %{"builds" => [build]}},
-            %{"relocated" => %{"builds" => [build]}}
+      for entry <- [
+            put_in(build, ["build", "compile_inputs"], []),
+            Map.put(build, "closure_only", true),
+            put_in(build, ["build", "foreign_priv_target"], "kino"),
+            Map.put(build, "relocation", %{})
           ] do
-        m = put_in(@manifest, ["versions", "3.5.2"], version)
+        m = put_in(@manifest, ["versions", "3.5.2"], %{"builds" => [entry]})
 
         assert {:miss, %Reason{code: :closure_source}} =
                  Match.select_reason(m, ctx(dep_sources: %{@lock | spark: :path})),
-               inspect(version)
+               inspect(entry)
       end
     end
   end

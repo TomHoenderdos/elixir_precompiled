@@ -23,7 +23,7 @@ defmodule Precompiled.Format3EquivalenceTest do
 
   @moduletag :tmp_dir
 
-  defp current(m), do: m
+  defp current(m), do: ManifestV3.from_v2(m)
 
   @kino {:hex, :kino, "0.19.1", "i", [:mix], [], "hexpm", "KOUTER"}
   @writer {:hex, :kino_vega_lite, "0.1.13", "i", [:mix],

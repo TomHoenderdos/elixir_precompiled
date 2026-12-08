@@ -51,7 +51,7 @@ defmodule Precompiled.MatchTest do
     "package_checksum" => "ASHOUTER"
   }
 
-  defp doc(builds), do: %{"format" => 2, "versions" => %{"3.5.2" => %{"builds" => builds}}}
+  defp doc(builds), do: %{"format" => 3, "versions" => %{"3.5.2" => %{"builds" => builds}}}
   defp pe(build), do: %{"target" => "pure_elixir", "ebin" => [], "priv" => [], "build" => build}
 
   defp entry(over \\ %{}) do
@@ -289,9 +289,11 @@ defmodule Precompiled.MatchTest do
                Match.select(doc([other]), ctx(system: {"host", ""}))
     end
 
-    test "a malformed build is a miss, and a good one beside it still hits" do
+    # Format 3: an entry whose build is no map is malformed (Match.kind/1),
+    # never judged; a version with nothing else was not built.
+    test "a malformed build is never read, and a good one beside it still hits" do
       bad = %{"target" => "pure_elixir", "build" => ["not", "a", "map"]}
-      assert {:miss, "malformed entry"} = Match.select(doc([bad]), ctx())
+      assert {:miss, "not built for 3.5.2"} = Match.select(doc([bad]), ctx())
       assert {:ok, _, "pure_elixir"} = Match.select(doc([bad, pe(@build)]), ctx())
     end
   end
@@ -339,7 +341,7 @@ defmodule Precompiled.MatchTest do
 
     test "missing version or system is a miss" do
       assert {:miss, "not built for 3.5.2"} =
-               Match.select(%{"format" => 2, "versions" => %{}}, ctx())
+               Match.select(%{"format" => 3, "versions" => %{}}, ctx())
 
       assert {:miss,
               "not built for nerves_system_rpi4 1.31.0 (builds exist for: nerves_system_bbb)"} =
@@ -1262,17 +1264,7 @@ defmodule Precompiled.MatchTest do
     defp host_item(name, value),
       do: %{"kind" => "env", "name" => name, "value" => value, "set_by" => "host"}
 
-    defp inputs_doc(items) do
-      %{
-        "format" => 2,
-        "versions" => %{
-          "3.5.2" => %{
-            "builds" => [],
-            "builds_with_inputs" => [pe(Map.put(@build, "compile_inputs", items))]
-          }
-        }
-      }
-    end
+    defp inputs_doc(items), do: doc([pe(Map.put(@build, "compile_inputs", items))])
 
     test "a host env item matches the same value, unset or set" do
       unset = host_item("GITHUB_ACTIONS", ienc(:error))
@@ -1288,7 +1280,7 @@ defmodule Precompiled.MatchTest do
       assert {:miss, _} = Match.select(inputs_doc([set]), ctx(getenv: fn _ -> nil end))
     end
 
-    test "a platform_define item in builds_with_inputs is decided against this arch string" do
+    test "a platform_define item is decided against this arch string" do
       r14 = %{"kind" => "platform_define", "regex" => "R14", "matched" => false}
       linux = "28.1.1-x86_64-pc-linux-gnu-64"
 
@@ -1301,7 +1293,7 @@ defmodule Precompiled.MatchTest do
                )
     end
 
-    test "an endian item in builds_with_inputs is decided against this byte order" do
+    test "an endian item is decided against this byte order" do
       little = %{"kind" => "endian", "value" => "little"}
 
       assert {:ok, _, _} = Match.select(inputs_doc([little]), ctx(endian: :little))
@@ -1310,7 +1302,7 @@ defmodule Precompiled.MatchTest do
                Match.select_reason(inputs_doc([little]), ctx(endian: :big))
     end
 
-    test "an os_type item in builds_with_inputs is decided against this OS type" do
+    test "an os_type item is decided against this OS type" do
       linux = %{"kind" => "os_type", "family" => "unix", "name" => "linux"}
 
       assert {:ok, _, _} = Match.select(inputs_doc([linux]), ctx(os_type: {:unix, :linux}))
@@ -1413,9 +1405,10 @@ defmodule Precompiled.MatchTest do
                Match.select(inputs_doc([item]), ctx(compile_order: later, user_config: unset))
     end
 
-    test "builds and builds_with_inputs are both read" do
-      doc = put_in(inputs_doc([]), ["versions", "3.5.2", "builds"], [pe(@build)])
-      assert {:ok, _, _} = Match.select(doc, ctx())
+    test "builds with compile_inputs and without are read alike" do
+      with_inputs = pe(Map.put(@build, "compile_inputs", []))
+      assert {:ok, _, _} = Match.select(doc([with_inputs, pe(@build)]), ctx())
+      assert {:ok, _, _} = Match.select(doc([pe(@build), with_inputs]), ctx())
       assert {:ok, _, _} = Match.select(inputs_doc([]), ctx())
     end
 
@@ -1429,9 +1422,9 @@ defmodule Precompiled.MatchTest do
   end
 
   # World builds: compiled with a pinned set of optional deps added at every
-  # depth, published in builds_closure. Only full env-closure equality makes
+  # depth, published as closure_only. Only full env-closure equality makes
   # one safe, so they are candidates only when env_closure is a list.
-  describe "builds_closure" do
+  describe "closure_only builds" do
     @decimal_w {:hex, :decimal, "2.3.0", "i", [:mix], [], "hexpm", "DECOUTER"}
 
     defp world_build(),
@@ -1442,12 +1435,8 @@ defmodule Precompiled.MatchTest do
           |> Map.put("variant", "world_phx")
         )
 
-    defp world_doc(builds, closure) do
-      %{
-        "format" => 2,
-        "versions" => %{"3.5.2" => %{"builds" => builds, "builds_closure" => closure}}
-      }
-    end
+    defp world_doc(builds, closure),
+      do: doc(builds ++ Enum.map(closure, &Map.put(&1, "closure_only", true)))
 
     defp world_lock(), do: Map.put(@lock, :decimal, @decimal_w)
 
@@ -1489,7 +1478,7 @@ defmodule Precompiled.MatchTest do
                Match.select_reason(world_doc([], [plain]), c)
     end
 
-    test "a manifest without builds_closure is read as before" do
+    test "a version without closure_only builds is read as before" do
       for closure <- [[:spark], nil] do
         c = ctx(lock: world_lock(), env_closure: closure)
         assert {:ok, _, "pure_elixir"} = Match.select(doc([pe(@build)]), c)
@@ -1501,9 +1490,14 @@ defmodule Precompiled.MatchTest do
                Match.select_reason(doc([pe(@build)]), c)
     end
 
-    test "a builds_closure that is not a list adds nothing" do
-      c = ctx(lock: world_lock(), env_closure: [:spark])
-      assert {:ok, _, _} = Match.select(world_doc([pe(@build)], %{"x" => 1}), c)
+    test "a closure_only that is no boolean makes that entry malformed, never read" do
+      for closure <- [[:spark], nil] do
+        c = ctx(lock: world_lock(), env_closure: closure)
+        odd = Map.put(world_build(), "closure_only", "yes")
+        assert {:miss, "not built for 3.5.2"} = Match.select(doc([odd]), c)
+        assert {:ok, %{"build" => build}, _} = Match.select(doc([odd, pe(@build)]), c)
+        refute Map.has_key?(build, "variant")
+      end
     end
   end
 
@@ -1550,12 +1544,7 @@ defmodule Precompiled.MatchTest do
         })
         |> then(&if(inputs, do: Map.put(&1, "compile_inputs", inputs), else: &1))
 
-      list = if inputs, do: "builds_with_inputs", else: "builds"
-
-      %{
-        "format" => 2,
-        "versions" => %{"3.5.2" => %{"builds" => [], list => [%{e | "build" => build}]}}
-      }
+      doc([%{e | "build" => build}])
     end
 
     defp fw_ctx(over \\ []) do

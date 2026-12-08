@@ -77,8 +77,10 @@ defmodule Precompiled.ClosestBuildTest do
 
   defp doc(builds, closure \\ []),
     do: %{
-      "format" => 2,
-      "versions" => %{"3.5.2" => %{"builds" => builds, "builds_closure" => closure}}
+      "format" => 3,
+      "versions" => %{
+        "3.5.2" => %{"builds" => builds ++ Enum.map(closure, &Map.put(&1, "closure_only", true))}
+      }
     }
 
   describe "a miss names the closest build" do

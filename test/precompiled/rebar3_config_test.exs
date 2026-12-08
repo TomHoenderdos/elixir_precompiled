@@ -22,7 +22,7 @@ defmodule Precompiled.Rebar3ConfigTest do
 
   defp doc(build),
     do: %{
-      "format" => 2,
+      "format" => 3,
       "versions" => %{
         "3.5.2" => %{
           "builds" => [%{"target" => "pure_elixir", "ebin" => [], "priv" => [], "build" => build}]

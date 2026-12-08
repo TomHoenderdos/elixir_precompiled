@@ -232,10 +232,7 @@ defmodule Precompiled.Integration.ForeignPrivTest do
         do: %{
           "kino_vega_lite" => %{
             "versions" => %{
-              "0.1.13" => %{
-                "builds" => [],
-                "foreign_priv" => %{"builds" => [], "builds_with_inputs" => [writer]}
-              }
+              "0.1.13" => %{"builds" => [writer]}
             }
           }
         },
@@ -247,7 +244,7 @@ defmodule Precompiled.Integration.ForeignPrivTest do
         %{
           "kino" => %{
             "versions" => %{
-              "0.19.1" => %{"builds" => [], "foreign_priv" => %{"builds" => [kino]}}
+              "0.19.1" => %{"builds" => [kino]}
             }
           }
         },

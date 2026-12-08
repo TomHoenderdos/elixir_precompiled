@@ -347,7 +347,7 @@ defmodule Precompiled.CheckTest do
         end
 
       packages = %{
-        "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [], "builds_with_inputs" => [ash]}}}
+        "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [ash]}}}
       }
 
       packages =
@@ -427,7 +427,7 @@ defmodule Precompiled.CheckTest do
       F.publish(
         f,
         %{
-          "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [], "builds_with_inputs" => [ash]}}}
+          "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [ash]}}}
         },
         batch_extra: %{"release_index" => F.release_index(read, definers)}
       )
@@ -497,8 +497,7 @@ defmodule Precompiled.CheckTest do
         "ash" => %{
           "versions" => %{
             "3.5.2" => %{
-              "builds" => [],
-              "builds_with_inputs" => [
+              "builds" => [
                 put_in(good_entry(f, "ash", nil, "pure_elixir"), ["build", "compile_inputs"], [
                   @pg_item
                 ])
@@ -582,9 +581,9 @@ defmodule Precompiled.CheckTest do
         |> put_in(["build", "deps"], jason_deps)
 
       F.publish(f, %{
-        "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [], "builds_with_inputs" => [ash]}}},
+        "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [ash]}}},
         "jason" => %{
-          "versions" => %{"1.4.5" => %{"builds" => [], "builds_with_inputs" => [jason]}}
+          "versions" => %{"1.4.5" => %{"builds" => [jason]}}
         }
       })
     end
@@ -718,8 +717,7 @@ defmodule Precompiled.CheckTest do
             |> put_in(["build", "compile_inputs"], [@cowboy])
             |> put_in(["build", "defined_modules"], [])
 
-          {Atom.to_string(d),
-           %{"versions" => %{"1.0.0" => %{"builds" => [], "builds_with_inputs" => [build]}}}}
+          {Atom.to_string(d), %{"versions" => %{"1.0.0" => %{"builds" => [build]}}}}
         end
 
       ash =
@@ -730,7 +728,7 @@ defmodule Precompiled.CheckTest do
       F.publish(
         f,
         Map.put(packages, "ash", %{
-          "versions" => %{"3.5.2" => %{"builds" => [], "builds_with_inputs" => [ash]}}
+          "versions" => %{"3.5.2" => %{"builds" => [ash]}}
         })
       )
 
@@ -799,7 +797,7 @@ defmodule Precompiled.CheckTest do
     entry = put_in(good_entry(f, "ash", "1.31.0"), ["build", "compile_inputs"], [item])
 
     F.publish(f, %{
-      "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [], "builds_with_inputs" => [entry]}}}
+      "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [entry]}}}
     })
 
     dep = &%Mix.Dep{app: &1, deps: [], manager: :mix, opts: []}
@@ -942,7 +940,7 @@ defmodule Precompiled.CheckTest do
     lib: lib
   } do
     e = Map.delete(good_entry(f, "ash", "1.31.0"), "target")
-    current = F.sha(:json.encode(%{"format" => 2, "versions" => %{}}) |> IO.iodata_to_binary())
+    current = F.sha(:json.encode(%{"format" => 3, "versions" => %{}}) |> IO.iodata_to_binary())
 
     F.publish(f, %{"ash" => %{"versions" => %{"3.5.2" => %{"nerves_system_rpi4" => e}}}},
       raw: true,

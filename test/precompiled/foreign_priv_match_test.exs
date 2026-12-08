@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 defmodule Precompiled.ForeignPrivMatchTest do
-  # Foreign priv builds (0.8.0): a version's `foreign_priv` lists, read only
-  # after the regular lists missed, with a known rule and V1-V4 on a build
+  # Foreign priv builds (0.8.0): entries with `foreign_priv` entries or a
+  # `build.foreign_priv_target` (Match.kind/1), read only after the regular
+  # and host-native builds missed, with a known rule and V1-V4 on a build
   # that has entries, and kino's own entry-less builds matched as regular.
   use ExUnit.Case, async: true
 
@@ -69,7 +70,8 @@ defmodule Precompiled.ForeignPrivMatchTest do
     )
   end
 
-  defp doc(version_map), do: %{"format" => 2, "versions" => %{"0.1.13" => version_map}}
+  defp doc(builds, version \\ "0.1.13"),
+    do: %{"format" => 3, "versions" => %{version => %{"builds" => builds}}}
 
   # The Match ctx, as match_test.exs's ctx/1 builds it, on a machine whose
   # ERL_COMPILER_OPTIONS is unset.
@@ -93,33 +95,21 @@ defmodule Precompiled.ForeignPrivMatchTest do
     |> Precompiled.Fixture.from_hex()
   end
 
-  test "a foreign build is taken after the regular lists missed" do
-    assert {:ok, build, "pure_elixir"} =
-             Match.select_reason(
-               doc(%{"builds" => [], "foreign_priv" => %{"builds" => [writer_build()]}}),
-               ctx()
-             )
-
+  test "a foreign build is taken after the regular builds missed" do
+    assert {:ok, build, "pure_elixir"} = Match.select_reason(doc([writer_build()]), ctx())
     assert ForeignPriv.entries(build) == [entry()]
+
+    with_inputs = writer_build(%{}, %{"compile_inputs" => []})
+    assert {:ok, ^with_inputs, "pure_elixir"} = Match.select_reason(doc([with_inputs]), ctx())
   end
 
-  test "builds_with_inputs of a foreign_priv object are read too" do
-    m =
-      doc(%{
-        "builds" => [],
-        "foreign_priv" => %{"builds" => [], "builds_with_inputs" => [writer_build()]}
-      })
-
-    assert {:ok, _, "pure_elixir"} = Match.select_reason(m, ctx())
-  end
-
-  test "a regular hit wins; a foreign build is never read from a regular list's place" do
+  test "a regular hit wins, wherever the foreign build is listed" do
     plain = writer_build(%{"foreign_priv" => nil}, %{"foreign_priv_rule" => nil})
-    m = doc(%{"builds" => [plain], "foreign_priv" => %{"builds" => [writer_build()]}})
-    assert {:ok, ^plain, _} = Match.select_reason(m, ctx())
+    assert {:ok, ^plain, _} = Match.select_reason(doc([plain, writer_build()]), ctx())
+    assert {:ok, ^plain, _} = Match.select_reason(doc([writer_build(), plain]), ctx())
   end
 
-  test "deterministic mode reads deterministic.foreign_priv only" do
+  test "deterministic mode reads foreign siblings only" do
     det =
       ctx(%{
         machine_env: fn
@@ -130,53 +120,29 @@ defmodule Precompiled.ForeignPrivMatchTest do
 
     sibling = writer_build(%{}, %{"erl_compiler_options" => ["deterministic"]})
 
-    m =
-      doc(%{
-        "builds" => [],
-        "foreign_priv" => %{"builds" => [sibling]},
-        "deterministic" => %{"builds" => []}
-      })
+    assert {:miss, _} = Match.select_reason(doc([writer_build()]), det)
 
-    assert {:miss, _} = Match.select_reason(m, det)
-
-    m =
-      doc(%{
-        "builds" => [],
-        "deterministic" => %{"builds" => [], "foreign_priv" => %{"builds" => [sibling]}}
-      })
-
+    m = doc([writer_build(), sibling])
     assert {:ok, ^sibling, _} = Match.select_reason(m, det)
-    assert {:miss, _} = Match.select_reason(m, ctx())
+    assert {:ok, plain, _} = Match.select_reason(m, ctx())
+    refute plain == sibling
+    assert {:miss, _} = Match.select_reason(doc([sibling]), ctx())
   end
 
-  test "builds_closure is read only with an env closure" do
-    m =
-      doc(%{
-        "builds" => [],
-        "foreign_priv" => %{"builds" => [], "builds_closure" => [writer_build()]}
-      })
+  test "a closure-only foreign build is read only with an env closure" do
+    m = doc([Map.put(writer_build(), "closure_only", true)])
 
     assert {:miss, %{code: :not_built_version}} = Match.select_reason(m, ctx())
     assert {:ok, _, _} = Match.select_reason(m, ctx(%{env_closure: [:kino]}))
   end
 
   test "an unknown rule misses with its own code" do
-    m =
-      doc(%{
-        "builds" => [],
-        "foreign_priv" => %{
-          "builds" => [writer_build(%{}, %{"foreign_priv_rule" => "kino_js_v9"})]
-        }
-      })
+    m = doc([writer_build(%{}, %{"foreign_priv_rule" => "kino_js_v9"})])
 
     assert {:miss, %{code: :foreign_priv_rule_unknown, args: ["kino", "kino_js_v9"]}} =
              Match.select_reason(m, ctx())
 
-    m =
-      doc(%{
-        "builds" => [],
-        "foreign_priv" => %{"builds" => [writer_build(%{}, %{"foreign_priv_rule" => nil})]}
-      })
+    m = doc([writer_build(%{}, %{"foreign_priv_rule" => nil})])
 
     assert {:miss, %{code: :foreign_priv_rule_unknown}} = Match.select_reason(m, ctx())
   end
@@ -199,11 +165,7 @@ defmodule Precompiled.ForeignPrivMatchTest do
           [Map.delete(entry(), "mode")],
           ["not a map"]
         ] do
-      m =
-        doc(%{
-          "builds" => [],
-          "foreign_priv" => %{"builds" => [writer_build(%{"foreign_priv" => bad})]}
-        })
+      m = doc([writer_build(%{"foreign_priv" => bad})])
 
       assert {:miss, %{code: :malformed_entry}} = Match.select_reason(m, ctx()),
              inspect(Enum.take(bad, 1))
@@ -228,26 +190,19 @@ defmodule Precompiled.ForeignPrivMatchTest do
         "foreign_priv" => [entry(), entry(%{"path" => "priv/assets/Kino_Vegalite/#{a}.tar.gz"})]
       })
 
-    m = doc(%{"builds" => [], "foreign_priv" => %{"builds" => [build]}})
-    assert {:miss, %{code: :malformed_entry}} = Match.select_reason(m, ctx())
+    assert {:miss, %{code: :malformed_entry}} = Match.select_reason(doc([build]), ctx())
   end
 
   test "both archive modes the portal may write pass V2" do
     for mode <- [0o644, 0o100644] do
-      m =
-        doc(%{
-          "builds" => [],
-          "foreign_priv" => %{
-            "builds" => [writer_build(%{"foreign_priv" => [entry(%{"mode" => mode})]})]
-          }
-        })
+      m = doc([writer_build(%{"foreign_priv" => [entry(%{"mode" => mode})]})])
 
       assert {:ok, _, _} = Match.select_reason(m, ctx())
     end
   end
 
   # Plan Ruling 2: kino's own 0b build has no entries and no rule.
-  test "a foreign-list build without entries is matched by the regular rules alone" do
+  test "kino's own foreign build is matched by the regular rules alone" do
     kino_build =
       writer_build(
         %{
@@ -269,19 +224,14 @@ defmodule Precompiled.ForeignPrivMatchTest do
         }
       )
 
-    m = %{
-      "format" => 2,
-      "versions" => %{
-        "0.19.1" => %{"builds" => [], "foreign_priv" => %{"builds" => [kino_build]}}
-      }
-    }
+    m = doc([kino_build], "0.19.1")
 
     assert {:ok, ^kino_build, _} =
              Match.select_reason(m, ctx(%{name: "kino", version: "0.19.1", lock_entry: @kino}))
 
     # ... and by them alone: one that fails a regular rule still misses.
     m =
-      put_in(m, ["versions", "0.19.1", "foreign_priv", "builds"], [
+      put_in(m, ["versions", "0.19.1", "builds"], [
         put_in(kino_build, ["build", "otp"], "28")
       ])
 
@@ -289,26 +239,20 @@ defmodule Precompiled.ForeignPrivMatchTest do
              Match.select_reason(m, ctx(%{name: "kino", version: "0.19.1", lock_entry: @kino}))
   end
 
-  # The portal never lists one there; Phase A would install it without
-  # placing a single archive.
-  test "a regular-list build with foreign entries, or a non-list foreign_priv, is malformed" do
-    m = doc(%{"builds" => [writer_build()]})
-    assert {:miss, %{code: :malformed_entry}} = Match.select_reason(m, ctx())
-
-    m = doc(%{"builds" => [], "builds_with_inputs" => [writer_build(%{"foreign_priv" => "x"})]})
-    assert {:miss, %{code: :malformed_entry}} = Match.select_reason(m, ctx())
-
-    m =
-      doc(%{
-        "builds" => [],
-        "foreign_priv" => %{"builds" => [writer_build(%{"foreign_priv" => "x"})]}
-      })
-
-    assert {:miss, %{code: :malformed_entry}} = Match.select_reason(m, ctx())
+  # A build with foreign entries is a foreign build (Match.kind/1), never
+  # judged as a regular one, which Phase A would install without placing a
+  # single archive. A foreign_priv that is no list is malformed: never read.
+  test "a non-list foreign_priv makes the entry malformed, never read" do
+    for odd <- ["x", %{}, 1] do
+      bad = writer_build(%{"foreign_priv" => odd})
+      assert {:miss, %{code: :not_built_version}} = Match.select_reason(doc([bad]), ctx())
+      assert {:ok, good, _} = Match.select_reason(doc([bad, writer_build()]), ctx())
+      assert ForeignPriv.entries(good) == [entry()]
+    end
   end
 
-  # Only kino's own 0b builds are listed there without entries; anything
-  # else without them would install with no archive.
+  # Only kino's own 0b builds are foreign without entries; anything else
+  # without them would install with no archive.
   test "an entry-less foreign build is taken only as kino's own" do
     kino_ctx = ctx(%{name: "kino", version: "0.19.1", lock_entry: @kino})
 
@@ -323,18 +267,19 @@ defmodule Precompiled.ForeignPrivMatchTest do
         }
       )
 
-    in_list = fn version, build ->
-      %{
-        "format" => 2,
-        "versions" => %{version => %{"builds" => [], "foreign_priv" => %{"builds" => [build]}}}
-      }
-    end
+    in_list = fn version, build -> doc([build], version) end
 
     assert {:ok, _, _} = Match.select_reason(in_list.("0.19.1", kino_build), kino_ctx)
 
-    # kino's build without its target, or with entries.
+    # A target that is no string: malformed, never read.
+    assert {:miss, %{code: :not_built_version}} =
+             Match.select_reason(
+               in_list.("0.19.1", put_in(kino_build, ["build", "foreign_priv_target"], nil)),
+               kino_ctx
+             )
+
+    # kino's build for another target, or with entries.
     for bad <- [
-          put_in(kino_build, ["build", "foreign_priv_target"], nil),
           put_in(kino_build, ["build", "foreign_priv_target"], "kino_db"),
           Map.put(kino_build, "foreign_priv", [
             entry(%{"path" => "priv/assets/Kino_HTML/#{@h}.tar.gz"})
@@ -354,24 +299,21 @@ defmodule Precompiled.ForeignPrivMatchTest do
              inspect(bad["build"])
     end
 
-    # Any other package's build without entries, target or not.
-    for over <- [%{}, %{"foreign_priv_target" => "kino"}] do
-      plain =
-        writer_build(%{"foreign_priv" => []}, Map.merge(%{"foreign_priv_rule" => nil}, over))
+    # Any other package's build without entries but with kino's target.
+    plain =
+      writer_build(%{"foreign_priv" => []}, %{
+        "foreign_priv_rule" => nil,
+        "foreign_priv_target" => "kino"
+      })
 
-      assert {:miss, %{code: :malformed_entry}} =
-               Match.select_reason(in_list.("0.1.13", plain), ctx())
-    end
+    assert {:miss, %{code: :malformed_entry}} =
+             Match.select_reason(in_list.("0.1.13", plain), ctx())
   end
 
   test "a regular miss that is not not_built stands over a foreign one" do
     plain = writer_build(%{"foreign_priv" => nil}, %{"foreign_priv_rule" => nil, "otp" => "28"})
 
-    m =
-      doc(%{
-        "builds" => [plain],
-        "foreign_priv" => %{"builds" => [writer_build(%{}, %{"elixir" => "1.19.5"})]}
-      })
+    m = doc([plain, writer_build(%{}, %{"elixir" => "1.19.5"})])
 
     assert {:miss, %{code: :toolchain_otp}} = Match.select_reason(m, ctx())
   end
@@ -379,7 +321,7 @@ defmodule Precompiled.ForeignPrivMatchTest do
   # Review Focus 3.
   test "a writer built against another kino misses on the lock" do
     other = {:hex, :kino, "0.18.2", "i", [:mix], [], "hexpm", "K18"}
-    m = doc(%{"builds" => [], "foreign_priv" => %{"builds" => [writer_build()]}})
+    m = doc([writer_build()])
 
     assert {:miss, %{code: code}} =
              Match.select_reason(m, ctx(%{lock: %{kino: other, kino_vega_lite: @writer}}))

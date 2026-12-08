@@ -783,16 +783,9 @@ defmodule Precompiled.Device.RulesTest do
                Rules.check(with_inputs([%{"kind" => "nope"}]), "recon", ctx())
     end
 
-    test "builds_with_inputs are read" do
-      manifest = %{
-        "format" => 2,
-        "versions" => %{"1.0.0" => %{"builds" => [], "builds_with_inputs" => [with_inputs([])]}}
-      }
-
+    test "builds with compile_inputs are read" do
+      manifest = manifest(%{"1.0.0" => [with_inputs([])]})
       assert {:ok, "1.0.0", _, _} = Rules.select(manifest, "recon", nil, ctx())
-
-      odd = put_in(manifest, ["versions", "1.0.0", "builds_with_inputs"], "nope")
-      assert {:miss, "no builds published"} = Rules.select(odd, "recon", nil, ctx())
     end
 
     # 0.10.4: a firmware-judged build's CROSSCOMPILE and mix_target items,
@@ -923,13 +916,8 @@ defmodule Precompiled.Device.RulesTest do
       assert {:ok, _} = Rules.check(pure, "recon", rpi3())
     end
 
-    test "select/4 picks the served build from builds_with_inputs for an rpi3 firmware" do
-      manifest = %{
-        "format" => 2,
-        "versions" => %{
-          "2.3.1" => %{"builds" => [], "builds_with_inputs" => [served(:circuits_gpio_rpi3)]}
-        }
-      }
+    test "select/4 picks the served build with its inputs for an rpi3 firmware" do
+      manifest = manifest(%{"2.3.1" => [served(:circuits_gpio_rpi3)]})
 
       assert {:ok, "2.3.1", %{"target" => "nerves_system_rpi3"}, _} =
                Rules.select(manifest, "circuits_gpio", nil, rpi3())
@@ -938,25 +926,51 @@ defmodule Precompiled.Device.RulesTest do
                Rules.select(manifest, "circuits_gpio", nil, rpi3(mix_target: nil))
     end
 
-    # A device has no env closure, so a world build is never a candidate.
-    test "builds_closure is never read" do
-      world = build(run_id: "world")
+    # A device has no env closure, so a closure-only build (world, pinned,
+    # a firmware build without optional deps) is never a candidate.
+    test "a closure_only build is never read" do
+      world = Map.put(build(run_id: "world"), "closure_only", true)
 
-      manifest = %{
-        "format" => 2,
-        "versions" => %{"1.0.0" => %{"builds" => [], "builds_closure" => [world]}}
-      }
+      assert {:miss, "no builds published"} =
+               Rules.select(manifest(%{"1.0.0" => [world]}), "recon", nil, ctx())
 
-      assert {:miss, "no builds published"} = Rules.select(manifest, "recon", nil, ctx())
+      assert {:ok, "1.0.0", picked, _} =
+               Rules.select(manifest(%{"1.0.0" => [world, build()]}), "recon", nil, ctx())
 
-      both = put_in(manifest, ["versions", "1.0.0", "builds"], [build()])
-      assert {:ok, "1.0.0", picked, _} = Rules.select(both, "recon", nil, ctx())
+      assert picked["build"]["run_id"] == "r1"
+
+      # One that is no boolean makes the entry malformed: never read either.
+      odd = Map.put(build(run_id: "odd"), "closure_only", "yes")
+
+      assert {:miss, "no builds published"} =
+               Rules.select(manifest(%{"1.0.0" => [odd]}), "recon", nil, ctx())
+    end
+
+    # A device has no deterministic rule: a build compiled with
+    # ERL_COMPILER_OPTIONS=deterministic is never a candidate.
+    test "a deterministic sibling is never read" do
+      sibling = put_in(build(run_id: "det"), ["build", "erl_compiler_options"], ["deterministic"])
+
+      assert {:miss, "no builds published"} =
+               Rules.select(manifest(%{"1.0.0" => [sibling]}), "recon", nil, ctx())
+
+      assert {:ok, "1.0.0", picked, _} =
+               Rules.select(manifest(%{"1.0.0" => [sibling, build()]}), "recon", nil, ctx())
+
       assert picked["build"]["run_id"] == "r1"
     end
 
-    # 0.8.0: a writer whose compile packs Kino.JS assets into kino's priv
-    # is listed only under foreign_priv, which a device never reads.
-    test "foreign_priv is never read; a writer found only there says so" do
+    # #85: a host-native build is made for a host triple, never a device.
+    test "a host-native build is never read" do
+      hn = build(target: "host_native", run_id: "hn")
+
+      assert {:miss, %{code: :not_built_version}, "1.0.0"} =
+               Rules.select_coded(manifest(%{"1.0.0" => [hn]}), "recon", nil, ctx())
+    end
+
+    # 0.8.0: a writer whose compile packs Kino.JS assets into kino's priv is
+    # a foreign build, which a device never reads.
+    test "a foreign build is never read; a version of a writer's only says so" do
       entry = %{
         "app" => "kino",
         "path" => "priv/assets/X/uxwh53kfq2wszgf23hqwgkuiza.tar.gz",
@@ -967,51 +981,45 @@ defmodule Precompiled.Device.RulesTest do
 
       writer = Map.put(build(), "foreign_priv", [entry])
       kino_own = put_in(build(), ["build", "foreign_priv_target"], "kino")
-
-      m = fn builds, foreign ->
-        %{
-          "format" => 2,
-          "versions" => %{
-            "1.0.0" => %{"builds" => builds, "foreign_priv" => %{"builds" => foreign}}
-          }
-        }
-      end
+      m = fn builds -> manifest(%{"1.0.0" => builds}) end
 
       assert {:miss, %{code: :foreign_priv_device, args: ["kino"]}, "1.0.0"} =
-               Rules.select_coded(m.([], [writer]), "recon", nil, ctx())
+               Rules.select_coded(m.([writer]), "recon", nil, ctx())
 
       assert {:miss, "writes into kino's priv at compile time; not installed on a device"} =
-               Rules.select(m.([], [writer]), "recon", nil, ctx())
+               Rules.select(m.([writer]), "recon", nil, ctx())
 
-      # kino's own build there (no entries) is not read either.
+      # kino's own build (no entries; the device's rules alone would pass
+      # it) is not read either.
       assert {:miss, %{code: :not_built_version}, "1.0.0"} =
-               Rules.select_coded(m.([], [kino_own]), "recon", nil, ctx())
+               Rules.select_coded(m.([kino_own]), "recon", nil, ctx())
 
-      # A regular build beside it is judged as always.
-      assert {:ok, "1.0.0", _, _} = Rules.select(m.([build()], [writer]), "recon", nil, ctx())
+      # A regular build beside them is judged as always.
+      assert {:ok, "1.0.0", picked, _} =
+               Rules.select(m.([writer, kino_own, build()]), "recon", nil, ctx())
 
-      # A regular-list build that carries foreign entries is a malformed entry.
-      assert {:miss, %{code: :malformed_entry}, _} =
-               Rules.select_coded(m.([writer], []), "recon", nil, ctx())
+      assert picked == build()
+
+      # A writer's closure-only build or sibling is not its version's reason.
+      for odd <- [
+            Map.put(writer, "closure_only", true),
+            put_in(writer, ["build", "erl_compiler_options"], ["deterministic"])
+          ] do
+        assert {:miss, %{code: :not_built_version}, "1.0.0"} =
+                 Rules.select_coded(m.([odd]), "recon", nil, ctx())
+      end
     end
 
-    # 0.9.0: a relocated build is listed only under `relocated`, which a
-    # device never reads; one in a regular list is a malformed entry.
-    test "relocated is never read; a relocation record in a regular list is malformed" do
+    # 0.9.0: a relocated build's beams hold its builder's paths; a device
+    # never reads one.
+    test "a relocated build is never read" do
       relocated = Map.put(build(), "relocation", %{"deps" => "/work/proj/deps"})
 
-      m = fn builds, rel ->
-        %{
-          "format" => 2,
-          "versions" => %{"1.0.0" => %{"builds" => builds, "relocated" => %{"builds" => rel}}}
-        }
-      end
-
       assert {:miss, %{code: :not_built_version}, "1.0.0"} =
-               Rules.select_coded(m.([], [relocated]), "recon", nil, ctx())
+               Rules.select_coded(manifest(%{"1.0.0" => [relocated]}), "recon", nil, ctx())
 
-      assert {:miss, %{code: :malformed_entry}, _} =
-               Rules.select_coded(m.([relocated], []), "recon", nil, ctx())
+      # check/3 still refuses one handed to it.
+      assert {:miss, "malformed entry", 0} = Rules.check(relocated, "recon", ctx())
     end
 
     defp order_item(default, seen, app \\ "fx_order_app", reader \\ "fx_order_reader") do

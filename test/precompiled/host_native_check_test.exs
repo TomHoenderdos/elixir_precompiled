@@ -4,7 +4,7 @@
 #
 defmodule Precompiled.HostNativeCheckTest do
   # Host-native builds through a whole run: the opt-in, the batch, the
-  # manifest's builds_host_native list, the install. The host's identity
+  # manifest's host-native builds, the install. The host's identity
   # comes from the :native_host seam, so the run is the same on any OS.
   use ExUnit.Case, async: false
   import ExUnit.CaptureIO
@@ -155,8 +155,8 @@ defmodule Precompiled.HostNativeCheckTest do
 
   defp firmware(f), do: entry(f, "nerves_system_rpi4", %{"system_version" => "1.31.0"})
 
-  defp publish(f, version) do
-    F.publish(f, %{"x" => %{"versions" => %{"1.0.0" => version}}})
+  defp publish(f, builds) do
+    F.publish(f, %{"x" => %{"versions" => %{"1.0.0" => %{"builds" => builds}}}})
   end
 
   defp lines(report), do: Enum.map(report.lines, &Map.delete(&1, :seconds))
@@ -170,13 +170,13 @@ defmodule Precompiled.HostNativeCheckTest do
     |> String.replace(~r/[\d.]+ s\b/, "")
   end
 
-  test "off: the list is never read and the run is what it was without it", c do
+  test "off: no host-native build is read and the run is what it was without it", c do
     config = config(c, false)
-    publish(c.f, %{"builds" => [firmware(c.f)]})
+    publish(c.f, [firmware(c.f)])
     {without, out} = run(c, config)
     assert out =~ ~r/x 1\.0\.0\s+MISS\s+not built for host$/m
 
-    publish(c.f, %{"builds" => [firmware(c.f)], "builds_host_native" => [host_native(c.f)]})
+    publish(c.f, [firmware(c.f), host_native(c.f)])
     {with, out2} = run(c, config)
     assert lines(with) == lines(without)
     assert printed(out2) == printed(out)
@@ -225,19 +225,19 @@ defmodule Precompiled.HostNativeCheckTest do
   test "default: an exact-origin build installs without the opt-in", c do
     config = config(c, nil)
     assert config.host_native == nil
-    publish(c.f, %{"builds" => [firmware(c.f)], "builds_host_native" => [exact(c)]})
+    publish(c.f, [firmware(c.f), exact(c)])
     {report, out} = run(c, config)
     assert report.hits == 1, out
     assert File.read!(Path.join(c.lib, "x/priv/native/libx.so")) == @so
   end
 
   test "default: a build without the record is not read; host_native: false reads none", c do
-    publish(c.f, %{"builds" => [firmware(c.f)], "builds_host_native" => [host_native(c.f)]})
+    publish(c.f, [firmware(c.f), host_native(c.f)])
     {report, out} = run(c, config(c, nil))
     assert report.misses == 1
     assert out =~ ~r/x 1\.0\.0\s+MISS\s+not built for host$/m
 
-    publish(c.f, %{"builds" => [firmware(c.f)], "builds_host_native" => [exact(c)]})
+    publish(c.f, [firmware(c.f), exact(c)])
     {report, out} = run(c, config(c, false))
     assert report.misses == 1
     assert out =~ ~r/x 1\.0\.0\s+MISS\s+not built for host$/m
@@ -245,7 +245,7 @@ defmodule Precompiled.HostNativeCheckTest do
   end
 
   test "default: a host without a host-native triple reads none, so its miss is unchanged", c do
-    publish(c.f, %{"builds" => [firmware(c.f)], "builds_host_native" => [exact(c)]})
+    publish(c.f, [firmware(c.f), exact(c)])
 
     host = %{
       c.host
@@ -260,7 +260,7 @@ defmodule Precompiled.HostNativeCheckTest do
   end
 
   test "default: another raw system architecture is a miss that says so", c do
-    publish(c.f, %{"builds" => [firmware(c.f)], "builds_host_native" => [exact(c)]})
+    publish(c.f, [firmware(c.f), exact(c)])
     host = %{c.host | system_architecture: "aarch64-amazon-linux-gnu"}
     {report, _out} = run(c, config(c, nil), host)
     assert report.misses == 1
@@ -276,7 +276,7 @@ defmodule Precompiled.HostNativeCheckTest do
 
   test "on: a host-native build installs, priv .so with its mode", c do
     config = config(c, true)
-    publish(c.f, %{"builds" => [firmware(c.f)], "builds_host_native" => [host_native(c.f)]})
+    publish(c.f, [firmware(c.f), host_native(c.f)])
     {report, out} = run(c, config)
     assert report.hits == 1
     assert out =~ ~r/x 1\.0\.0\s+HIT/
@@ -303,7 +303,7 @@ defmodule Precompiled.HostNativeCheckTest do
 
   test "on, on a host without a triple: the miss names this machine", c do
     config = config(c, true)
-    publish(c.f, %{"builds" => [firmware(c.f)], "builds_host_native" => [host_native(c.f)]})
+    publish(c.f, [firmware(c.f), host_native(c.f)])
 
     host = %{
       c.host
@@ -324,7 +324,7 @@ defmodule Precompiled.HostNativeCheckTest do
 
   test "on, a Nerves project never reads it", c do
     config = config(c, true)
-    publish(c.f, %{"builds" => [], "builds_host_native" => [host_native(c.f)]})
+    publish(c.f, [host_native(c.f)])
     c = %{c | env: %{c.env | system: {"nerves_system_rpi4", "1.31.0"}, mix_target: "rpi4"}}
     {report, out} = run(c, config)
     assert report.misses == 1
@@ -341,10 +341,7 @@ defmodule Precompiled.HostNativeCheckTest do
       "archive_sha256" => String.duplicate("0", 64)
     }
 
-    publish(c.f, %{
-      "builds" => [],
-      "builds_host_native" => [host_native(c.f, %{"origins" => [origin]})]
-    })
+    publish(c.f, [host_native(c.f, %{"origins" => [origin]})])
 
     {report, out} = run(c, config)
     assert report.misses == 1
@@ -357,11 +354,11 @@ defmodule Precompiled.HostNativeCheckTest do
   # compiles the dep from source in that same run.
   test "on, an installed host-native build the manifest no longer lists goes", c do
     config = config(c, true)
-    publish(c.f, %{"builds" => [firmware(c.f)], "builds_host_native" => [host_native(c.f)]})
+    publish(c.f, [firmware(c.f), host_native(c.f)])
     {report, _} = run(c, config)
     assert report.hits == 1
 
-    publish(c.f, %{"builds" => [firmware(c.f)]})
+    publish(c.f, [firmware(c.f)])
     c = %{c | env: %{c.env | candidates: [], installed: [:x]}}
     {report, out} = run(c, config)
     assert report.misses == 1
@@ -377,7 +374,7 @@ defmodule Precompiled.HostNativeCheckTest do
     x86 = File.read!(Path.expand("../fixtures/elf/nif_x86_64.so", __DIR__))
     entry = host_native(c.f)
     entry = %{entry | "priv" => [file(c.f, "priv/native/libx.so", x86, 33261)]}
-    publish(c.f, %{"builds" => [], "builds_host_native" => [entry]})
+    publish(c.f, [entry])
 
     {report, out} = run(c, config)
     assert report.hits == 0
@@ -390,10 +387,7 @@ defmodule Precompiled.HostNativeCheckTest do
     entry = host_native(c.f)
     extra = file(c.f, "priv/native/libextra.so", @so, 33261)
 
-    publish(c.f, %{
-      "builds" => [],
-      "builds_host_native" => [%{entry | "priv" => entry["priv"] ++ [extra]}]
-    })
+    publish(c.f, [%{entry | "priv" => entry["priv"] ++ [extra]}])
 
     {report, out} = run(c, config)
     assert report.hits == 0
@@ -404,10 +398,7 @@ defmodule Precompiled.HostNativeCheckTest do
     # (staging refuses any file in ebin but beams and the .app).
     ebin = file(c.f, "ebin/libx.so", @so, 33188)
 
-    publish(c.f, %{
-      "builds" => [],
-      "builds_host_native" => [%{entry | "ebin" => entry["ebin"] ++ [ebin]}]
-    })
+    publish(c.f, [%{entry | "ebin" => entry["ebin"] ++ [ebin]}])
 
     {report, out} = run(c, config)
     assert report.hits == 0
@@ -422,10 +413,7 @@ defmodule Precompiled.HostNativeCheckTest do
     entry = host_native(c.f)
     extra = file(c.f, "priv/native/libextra.so", @so, 33261)
 
-    publish(c.f, %{
-      "builds" => [],
-      "builds_host_native" => [%{entry | "ebin" => entry["ebin"] ++ [extra]}]
-    })
+    publish(c.f, [%{entry | "ebin" => entry["ebin"] ++ [extra]}])
 
     {report, out} = run(c, config)
     assert report.hits == 0
@@ -444,7 +432,7 @@ defmodule Precompiled.HostNativeCheckTest do
     for bytes <- [rel, exec] do
       entry = host_native(c.f)
       entry = %{entry | "priv" => [file(c.f, "priv/native/libx.so", bytes, 33261)]}
-      publish(c.f, %{"builds" => [], "builds_host_native" => [entry]})
+      publish(c.f, [entry])
 
       {report, out} = run(c, config)
       assert report.hits == 0
@@ -460,7 +448,7 @@ defmodule Precompiled.HostNativeCheckTest do
     config = config(c, true)
     entry = host_native(c.f)
     entry = %{entry | "build" => Map.delete(entry["build"], "compile_inputs")}
-    publish(c.f, %{"builds" => [], "builds_host_native" => [entry]})
+    publish(c.f, [entry])
 
     {report, out} = run(c, config)
     assert report.hits == 0
@@ -471,7 +459,7 @@ defmodule Precompiled.HostNativeCheckTest do
   test "a regular hit still wins with the opt-in on", c do
     config = config(c, true)
     pure = entry(c.f, "pure_elixir", %{})
-    publish(c.f, %{"builds" => [pure], "builds_host_native" => [host_native(c.f)]})
+    publish(c.f, [pure, host_native(c.f)])
     {report, _out} = run(c, config)
     assert report.hits == 1
     refute File.exists?(Path.join(c.lib, "x/priv"))

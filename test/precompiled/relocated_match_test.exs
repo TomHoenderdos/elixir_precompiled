@@ -68,10 +68,10 @@ defmodule Precompiled.RelocatedMatchTest do
     )
   end
 
-  defp doc(version_map), do: %{"format" => 2, "versions" => %{"0.2.0" => version_map}}
+  defp doc(builds), do: %{"format" => 3, "versions" => %{"0.2.0" => %{"builds" => builds}}}
 
   defp only_relocated(build \\ relocated_build()),
-    do: doc(%{"builds" => [], "relocated" => %{"builds" => [build]}})
+    do: doc([build])
 
   defp ctx(over \\ %{}) do
     Map.merge(
@@ -99,19 +99,18 @@ defmodule Precompiled.RelocatedMatchTest do
     assert build["relocation"] == record()
   end
 
-  test "builds_with_inputs of a relocated object are read too" do
+  test "one with compile_inputs is read too" do
     m =
-      doc(%{
-        "builds" => [],
-        "relocated" => %{"builds" => [], "builds_with_inputs" => [relocated_build()]}
-      })
+      doc([
+        relocated_build(%{"build" => Map.put(relocated_build()["build"], "compile_inputs", [])})
+      ])
 
     assert {:ok, _, "pure_elixir"} = Match.select_reason(m, ctx())
   end
 
   test "a regular hit wins" do
     plain = Map.delete(relocated_build(), "relocation")
-    m = doc(%{"builds" => [plain], "relocated" => %{"builds" => [relocated_build()]}})
+    m = doc([relocated_build(), plain])
     assert {:ok, ^plain, _} = Match.select_reason(m, ctx())
   end
 
@@ -224,10 +223,13 @@ defmodule Precompiled.RelocatedMatchTest do
     assert {:ok, ^build, _} = Match.select_reason(only_relocated(build), ctx())
   end
 
-  # The client review's N5: a regular list's build never carries a record.
-  test "a regular build with a relocation record is a malformed entry" do
-    m = doc(%{"builds" => [relocated_build()]})
-    assert {:miss, %{code: :malformed_entry}} = Match.select_reason(m, ctx())
+  # The client review's N5: a relocation that is no record makes the entry
+  # malformed (Match.kind/1): never read, so never installed as a byte copy.
+  test "a relocation that is no object makes the entry malformed, never read" do
+    for odd <- [nil, "x", []] do
+      bad = relocated_build(%{"relocation" => odd})
+      assert {:miss, %{code: :not_built_version}} = Match.select_reason(doc([bad]), ctx())
+    end
   end
 
   test "a record naming a file the entry does not ship is refused" do
@@ -237,7 +239,7 @@ defmodule Precompiled.RelocatedMatchTest do
              Match.select_reason(only_relocated(relocated_build(%{"relocation" => bad})), ctx())
   end
 
-  test "deterministic mode reads no relocated list" do
+  test "deterministic mode reads no relocated build" do
     det =
       ctx(%{
         machine_env: fn
@@ -246,15 +248,15 @@ defmodule Precompiled.RelocatedMatchTest do
         end
       })
 
-    m =
-      doc(%{
-        "builds" => [],
-        "relocated" => %{"builds" => [relocated_build()]},
-        "deterministic" => %{"builds" => []}
-      })
-
-    assert {:miss, reason} = Match.select_reason(m, det)
+    assert {:miss, reason} = Match.select_reason(only_relocated(), det)
     refute reason.code in [:relocated_paths, :relocated_otp, :relocation_refused]
+
+    # Nor one with options (none is written): it has no mode it is read in.
+    sibling = put_in(relocated_build(), ["build", "erl_compiler_options"], ["deterministic"])
+
+    for c <- [det, ctx()] do
+      assert {:miss, %{code: :not_built_version}} = Match.select_reason(doc([sibling]), c)
+    end
   end
 
   test "files_hash covers the record: another record is another build" do

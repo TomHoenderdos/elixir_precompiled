@@ -146,12 +146,12 @@ defmodule Precompiled.ForeignPrivCheckTest do
       %{
         "kino" => %{
           "versions" => %{
-            "0.19.1" => %{"builds" => [], "foreign_priv" => %{"builds" => List.wrap(kino)}}
+            "0.19.1" => %{"builds" => List.wrap(kino)}
           }
         },
         "kino_vega_lite" => %{
           "versions" => %{
-            "0.1.13" => %{"builds" => [], "foreign_priv" => %{"builds" => List.wrap(writer)}}
+            "0.1.13" => %{"builds" => List.wrap(writer)}
           }
         }
       },
@@ -324,21 +324,18 @@ defmodule Precompiled.ForeignPrivCheckTest do
     F.publish(f, %{
       "kino" => %{
         "versions" => %{
-          "0.19.1" => %{"builds" => [], "foreign_priv" => %{"builds" => [kino_entry(f)]}}
+          "0.19.1" => %{"builds" => [kino_entry(f)]}
         }
       },
       "kino_vega_lite" => %{
         "versions" => %{
-          "0.1.13" => %{"builds" => [], "foreign_priv" => %{"builds" => [writer_entry(f)]}}
+          "0.1.13" => %{"builds" => [writer_entry(f)]}
         }
       },
       "kino_twin" => %{
         "versions" => %{
           "1.0.0" => %{
-            "builds" => [],
-            "foreign_priv" => %{
-              "builds" => [writer_entry(f, "twin", "kino_twin", "1.0.0", "TOUTER")]
-            }
+            "builds" => [writer_entry(f, "twin", "kino_twin", "1.0.0", "TOUTER")]
           }
         }
       }
@@ -402,16 +399,16 @@ defmodule Precompiled.ForeignPrivCheckTest do
     F.publish(f, %{
       "kino" => %{
         "versions" => %{
-          "0.19.1" => %{"builds" => [], "foreign_priv" => %{"builds" => [kino_entry(f)]}}
+          "0.19.1" => %{"builds" => [kino_entry(f)]}
         }
       },
       "kino_vega_lite" => %{
         "versions" => %{
-          "0.1.13" => %{"builds" => [], "foreign_priv" => %{"builds" => [writer_entry(f)]}}
+          "0.1.13" => %{"builds" => [writer_entry(f)]}
         }
       },
       "kino_twin" => %{
-        "versions" => %{"1.0.0" => %{"builds" => [], "foreign_priv" => %{"builds" => [twin]}}}
+        "versions" => %{"1.0.0" => %{"builds" => [twin]}}
       }
     })
 

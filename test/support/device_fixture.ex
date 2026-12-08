@@ -62,7 +62,7 @@ defmodule Precompiled.DeviceFixture do
   @spec manifest(%{String.t() => [map()]}) :: map()
   def manifest(versions) do
     %{
-      "format" => 2,
+      "format" => 3,
       "versions" => Map.new(versions, fn {v, builds} -> {v, %{"builds" => builds}} end)
     }
   end
