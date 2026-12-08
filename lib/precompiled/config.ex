@@ -164,11 +164,16 @@ defmodule Precompiled.Config do
     end
   end
 
-  # Test-only clock skew for the freshness checks. Project config only, never
-  # an environment variable: whoever can edit the project config can already
-  # replace the root, so this adds no new way in.
-  defp clock_offset(n) when is_integer(n), do: n
-  defp clock_offset(_), do: 0
+  # Test-only clock skew for the freshness checks: read from the project
+  # config only when this library is built in its own test env (as
+  # Relocate's relocation_prefix). Built as a dependency, as every project
+  # builds it, it is 0 and no config changes it.
+  if Mix.env() == :test do
+    defp clock_offset(n) when is_integer(n), do: n
+    defp clock_offset(_), do: 0
+  else
+    defp clock_offset(_), do: 0
+  end
 
   @doc "True when `PRECOMPILED=0`, `PRECOMPILED=false` or `PRECOMPILED=no`."
   @spec disabled?() :: boolean()

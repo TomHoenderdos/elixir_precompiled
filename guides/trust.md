@@ -117,10 +117,6 @@ refused redirect) is reported as `batch unavailable: <why>`.
 
 Every refusal falls back to compiling.
 
-`clock_offset_seconds` shifts the client's idea of "now" for these checks.
-It is for tests only: it is read only from project config, never from an
-environment variable.
-
 ### Caching and going offline
 
 - The verified batch is kept in the state dir and revalidated with its

@@ -5,8 +5,8 @@
 defmodule Precompiled.Integration.SeamsTest do
   # The client re-reviews' R8 and R10: the test seams are compiled in only
   # when this library is built in its own test env. Built as a dependency,
-  # as every user builds it, neither `test_seams` nor `relocation_prefix`
-  # in the application env opens anything.
+  # as every user builds it, neither `test_seams`, `relocation_prefix` nor
+  # `clock_offset_seconds` in the application env opens anything.
   use ExUnit.Case, async: false
   alias Precompiled.ChildProject, as: C
   alias Precompiled.Fixture, as: F
@@ -34,6 +34,8 @@ defmodule Precompiled.Integration.SeamsTest do
     IO.inspect(Precompiled.install(:recon, lock_retries: 1), label: "lock")
     IO.inspect(Precompiled.install(:recon, fetch_retry_waits_ms: []), label: "waits")
     IO.inspect(Precompiled.uninstall(:recon, lock_retries: 1), label: "uninstall")
+    Application.put_env(:precompiled, :clock_offset_seconds, 90_000)
+    IO.inspect(Precompiled.Config.load().clock_offset_seconds, label: "offset")
     record = Precompiled.Relocate.pinned_record(1, "/tmp/x")
     IO.inspect(Precompiled.Relocate.pinned_problem(record), label: "prefixed")
     IO.inspect(Precompiled.Relocate.pinned_problem(Precompiled.Relocate.pinned_record(1)), label: "real")
@@ -45,6 +47,7 @@ defmodule Precompiled.Integration.SeamsTest do
     assert out =~ "lock: {:error, {:bad_option, :lock_retries}}", out
     assert out =~ "waits: {:error, {:bad_option, :fetch_retry_waits_ms}}", out
     assert out =~ "uninstall: {:error, {:bad_option, :lock_retries}}", out
+    assert out =~ "offset: 0\n", out
     assert out =~ ~s(prefixed: "the record's roots are not the builder's"), out
     assert out =~ "real: nil", out
   end
