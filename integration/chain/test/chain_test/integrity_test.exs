@@ -552,5 +552,57 @@ defmodule ChainTest.IntegrityTest do
       assert {:error, _} = Integrity.normalize_manifest("not json")
       assert {:error, _} = Integrity.normalize_manifest(~s({"format": 3}))
     end
+
+    # Format 3 is the one document the client reads; format 2 (a version's
+    # builds under several lists) it refuses, so the harness does too.
+    test "normalize_manifest/1 reads format 3 only" do
+      for format <- [2, 4, "3"] do
+        bytes = JSON.encode!(%{"format" => format, "versions" => %{}})
+        assert {:error, _} = Integrity.normalize_manifest(bytes), inspect(format)
+      end
+
+      assert {:ok, %{"format" => 3}} =
+               Integrity.normalize_manifest(~s({"format": 3, "versions": {}}))
+    end
+
+    # The builds the harness reads are the client's regular ones a project
+    # without ERL_COMPILER_OPTIONS=deterministic and without an env closure
+    # takes: no host-native, foreign or relocated build, no sibling, no
+    # closure-only build (format 2's `builds` list).
+    test "eligible_builds/4 reads regular builds only, no sibling, no closure-only" do
+      lock = %{"jason" => {:hex, :jason, "1.4.5", "inner", [:mix], [], "hexpm", @outer}}
+
+      sel = %{
+        lock: lock,
+        system: {"host", ""},
+        elixir: System.version(),
+        otp: System.otp_release()
+      }
+
+      plain = Synthetic.build(@files, outer: @outer, run_id: "run-1")
+      at = fn key, value -> put_in(plain, ["build", key], value) end
+
+      others = [
+        Map.put(plain, "closure_only", true),
+        Map.put(plain, "closure_only", "yes"),
+        at.("erl_compiler_options", ["deterministic"]),
+        at.("foreign_priv_target", "kino"),
+        Map.put(plain, "foreign_priv", [%{"app" => "kino"}]),
+        Map.put(plain, "relocation", %{}),
+        Map.put(plain, "target", "host_native")
+      ]
+
+      for other <- others do
+        bytes = Synthetic.manifest("1.4.5", [other])
+        assert {:ok, doc} = Integrity.normalize_manifest(bytes)
+        assert Integrity.eligible_builds(doc, "jason", "1.4.5", sel) == [], inspect(other)
+      end
+
+      bytes = Synthetic.manifest("1.4.5", others ++ [Map.put(plain, "closure_only", false)])
+      assert {:ok, doc} = Integrity.normalize_manifest(bytes)
+
+      assert [%{"build" => %{"run_id" => "run-1"}}] =
+               Integrity.eligible_builds(doc, "jason", "1.4.5", sel)
+    end
   end
 end

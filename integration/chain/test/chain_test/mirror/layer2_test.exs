@@ -180,7 +180,7 @@ defmodule ChainTest.Mirror.Layer2Test do
       rel = Map.fetch!(Forge.forged(s, :path_dep), "chain_path_dep")
       assert rel == "manifests/chain_path_dep.json"
       doc = JSON.decode!(File.read!(Path.join(s.dir, rel)))
-      assert %{"format" => 2, "versions" => %{"0.1.0" => %{"builds" => [build]}}} = doc
+      assert %{"format" => 3, "versions" => %{"0.1.0" => %{"builds" => [build]}}} = doc
       assert build["target"] == "pure_elixir"
       assert build["build"]["elixir"] == System.version()
       assert build["build"]["otp"] == System.otp_release()

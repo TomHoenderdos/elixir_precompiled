@@ -105,7 +105,7 @@ defmodule ChainTest.Synthetic do
   @doc "A manifest document with `builds` for `version`."
   @spec manifest(String.t(), [map()]) :: String.t()
   def manifest(version, builds),
-    do: JSON.encode!(%{"format" => 2, "versions" => %{version => %{"builds" => builds}}})
+    do: JSON.encode!(%{"format" => 3, "versions" => %{version => %{"builds" => builds}}})
 
   @doc "Writes `bytes` as `<served>/<dir>/<name>.json`."
   @spec serve_manifest(Path.t(), String.t(), String.t(), binary()) :: :ok

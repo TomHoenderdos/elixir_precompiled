@@ -135,7 +135,7 @@ defmodule ChainTest.Integrity do
           otp: String.t()
         }
 
-  @doc "Manifest bytes as the document the client reads: `\"format\": 2` only."
+  @doc "Manifest bytes as the document the client reads: `\"format\": 3` only."
   @spec normalize_manifest(binary()) :: {:ok, map()} | {:error, String.t()}
   def normalize_manifest(bytes) do
     case normalize(bytes) do
@@ -160,11 +160,24 @@ defmodule ChainTest.Integrity do
   defp version_builds(doc, version) do
     with %{} = versions <- doc["versions"],
          %{"builds" => builds} when is_list(builds) <- versions[version] do
-      Enum.filter(builds, &is_map/1)
+      Enum.filter(builds, &plain?/1)
     else
       _ -> []
     end
   end
+
+  # A format-3 version lists every build of every kind. The harness reads
+  # what format 2's `builds` list held: regular builds (no host-native
+  # target, no foreign entries or target, no relocation record) that are no
+  # deterministic sibling and not closure-only. Anything else, including a
+  # marker of an odd type, is left out, as the client never takes it as one.
+  defp plain?(%{"build" => %{} = b} = entry) do
+    entry["target"] != "host_native" and entry["foreign_priv"] in [nil, []] and
+      not Map.has_key?(b, "foreign_priv_target") and not Map.has_key?(entry, "relocation") and
+      Map.get(entry, "closure_only", false) == false and b["erl_compiler_options"] == nil
+  end
+
+  defp plain?(_entry), do: false
 
   defp version(:locked, name, ctx), do: Lock.hex_version(ctx.lock, name)
 
@@ -360,11 +373,11 @@ defmodule ChainTest.Integrity do
     end
   end
 
-  # The one document the client reads, `"format": 2`; anything else it
+  # The one document the client reads, `"format": 3`; anything else it
   # refuses, so a harness that could read it would disagree.
   defp normalize(bytes) do
     case JSON.decode(bytes) do
-      {:ok, %{"format" => 2, "versions" => versions} = doc} when is_map(versions) ->
+      {:ok, %{"format" => 3, "versions" => versions} = doc} when is_map(versions) ->
         {:ok, doc}
 
       _ ->

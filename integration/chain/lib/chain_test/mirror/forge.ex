@@ -238,7 +238,7 @@ defmodule ChainTest.Mirror.Forge do
       }
     }
 
-    {%{"format" => 2, "versions" => %{vsn => %{"builds" => [build]}}}, app}
+    {%{"format" => 3, "versions" => %{vsn => %{"builds" => [build]}}}, app}
   end
 
   defp path_dep(name, fixture_dir) do
