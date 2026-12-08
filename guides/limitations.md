@@ -173,11 +173,3 @@ on the first OTP that ships one.
 would accept.
 *Fix:* call `Logger.configure/1` (or `Logger.put_module_level/2`) at
 runtime in the notebook.
-
-## Upgrading from an older version
-
-**Older installs are not rechecked.** Builds installed by a version of this
-library from before provenance files carry none, so they are not
-rechecked.
-*Fix:* run `mix deps.clean --build`, or start from a clean `_build`. For
-`Precompiled.Host.install/2`, use a forced install.
