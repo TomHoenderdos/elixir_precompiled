@@ -136,6 +136,24 @@ defmodule ChainTest.BuildTest do
   end
 
   describe "client_config" do
+    # The client reads clock_offset_seconds only when it is built in its own
+    # test env; built in :prod, a case's clock offset would be 0.
+    test "the fixture builds the client with env: :test, so a clock offset takes effect" do
+      mix_exs = Path.join(ChainTest.CLI.root(), "fixture/mix.exs")
+      {:ok, ast} = mix_exs |> File.read!() |> Code.string_to_quoted()
+
+      {_, found} =
+        Macro.prewalk(ast, [], fn
+          {:{}, _, [:precompiled | _]} = node, acc -> {node, [node | acc]}
+          {:precompiled, opts} = node, acc when is_list(opts) -> {node, [opts | acc]}
+          node, acc -> {node, acc}
+        end)
+
+      assert [opts] = found
+      assert opts[:path] == "../../.."
+      assert opts[:env] == :test
+    end
+
     defp client_run(ctx, extra) do
       copy = Path.join(ctx.tmp, "client.exs")
       grab = "[ -n \"$CHAIN_CLIENT_CONFIG\" ] && cp \"$CHAIN_CLIENT_CONFIG\" '#{copy}'\n"
