@@ -183,10 +183,12 @@ defmodule Precompiled.Env.MixInstallTest do
     assert MixInstall.load(dir, []).dep_sources == nil
   end
 
-  test "system falls back to the loaded nerves_system_* application, or nil" do
-    loaded = [{:kernel, ~c"ERTS", ~c"10.0"}, {:nerves_system_rpi4, ~c"rpi4", ~c"1.31.0"}]
-    assert MixInstall.system([], loaded) == {"nerves_system_rpi4", "1.31.0"}
-    assert MixInstall.system([], [{:kernel, ~c"ERTS", ~c"10.0"}]) == nil
+  test "a loaded nerves_system_* application does not name the system" do
+    spec = {:application, :nerves_system_demo_loaded, [vsn: ~c"1.31.0", description: ~c"d"]}
+    :ok = :application.load(spec)
+    on_exit(fn -> :application.unload(:nerves_system_demo_loaded) end)
+
+    assert MixInstall.system([]) == nil
   end
 
   @os_release """
@@ -211,29 +213,24 @@ defmodule Precompiled.Env.MixInstallTest do
     path = Path.join(dir, "os-release")
     File.write!(path, @os_release)
 
-    assert MixInstall.system([path], []) == {"nerves_system_rpi4", "2.2.1"}
+    assert MixInstall.system([path]) == {"nerves_system_rpi4", "2.2.1"}
   end
 
   test "system reads os-release with quoted values", %{tmp_dir: dir} do
     path = Path.join(dir, "os-release")
     File.write!(path, @quoted_os_release)
 
-    assert MixInstall.system([path], []) == {"nerves_system_rpi4", "2.2.1"}
+    assert MixInstall.system([path]) == {"nerves_system_rpi4", "2.2.1"}
   end
 
-  test "system falls back to the loaded list when os-release lacks the version", %{
-    tmp_dir: dir
-  } do
+  test "system is nil when os-release lacks the version", %{tmp_dir: dir} do
     path = Path.join(dir, "os-release")
     File.write!(path, "NAME=Nerves\nNERVES_SYSTEM_NAME=nerves_system_rpi4\n")
-    loaded = [{:nerves_system_rpi4, ~c"rpi4", ~c"1.31.0"}]
 
-    assert MixInstall.system([path], loaded) == {"nerves_system_rpi4", "1.31.0"}
+    assert MixInstall.system([path]) == nil
   end
 
-  test "system falls back to the loaded list when os-release names a non-Nerves system", %{
-    tmp_dir: dir
-  } do
+  test "system is nil when os-release names a non-Nerves system", %{tmp_dir: dir} do
     path = Path.join(dir, "os-release")
 
     File.write!(
@@ -241,18 +238,11 @@ defmodule Precompiled.Env.MixInstallTest do
       "NAME=Ubuntu\nNERVES_SYSTEM_NAME=not_a_nerves_system\nNERVES_SYSTEM_VERSION=1.0.0\n"
     )
 
-    loaded = [{:nerves_system_rpi4, ~c"rpi4", ~c"1.31.0"}]
-
-    assert MixInstall.system([path], loaded) == {"nerves_system_rpi4", "1.31.0"}
+    assert MixInstall.system([path]) == nil
   end
 
-  test "system is nil without an os-release file and without a loaded system app", %{
-    tmp_dir: dir
-  } do
-    missing = Path.join(dir, "missing-os-release")
-    loaded = [{:kernel, ~c"ERTS", ~c"10.0"}]
-
-    assert MixInstall.system([missing], loaded) == nil
+  test "system is nil without an os-release file", %{tmp_dir: dir} do
+    assert MixInstall.system([Path.join(dir, "missing-os-release")]) == nil
   end
 
   test "on a device the target is the system's conventional name" do

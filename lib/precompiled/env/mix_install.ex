@@ -7,10 +7,8 @@ defmodule Precompiled.Env.MixInstall do
   # On a device, inside the project Mix.install/2 keeps under MIX_INSTALL_DIR:
   # every Hex entry of its lock that is not compiled there yet is a
   # candidate, and the system comes from the running Nerves system's
-  # /usr/lib/os-release, or (a fallback, e.g. for a test or a firmware that
-  # loads a bare app spec as a marker) a loaded nerves_system_* application.
-  # Without either the system is nil and Check matches the pure_elixir
-  # entries. A dep already compiled in the install project is no candidate;
+  # /usr/lib/os-release. Without it the system is nil and Check matches the
+  # pure_elixir entries. A dep already compiled in the install project is no candidate;
   # the project dir persists across runs (Mix.install/2 finds it again and
   # only compiles what is missing), so a compiled dep this library placed
   # (it carries the provenance file) is rechecked against the current batch,
@@ -153,26 +151,7 @@ defmodule Precompiled.Env.MixInstall do
   end
 
   @doc false
-  @spec system([Path.t()], [{atom(), charlist(), charlist()}]) ::
-          {String.t(), String.t()} | nil
-  def system(
-        os_release_paths \\ @default_os_release_paths,
-        loaded \\ Application.loaded_applications()
-      ) do
-    case Precompiled.OsRelease.system(os_release_paths) do
-      nil -> system_from_loaded(loaded)
-      system -> system
-    end
-  end
-
-  # The fallback: a loaded nerves_system_* application. On a release this
-  # never matches, since Nerves systems are runtime: false dependencies and
-  # are not part of it; a test or a firmware may still load a bare app spec
-  # as a marker.
-  defp system_from_loaded(loaded) do
-    Enum.find_value(loaded, fn {app, _description, vsn} ->
-      name = Atom.to_string(app)
-      if String.starts_with?(name, "nerves_system_"), do: {name, List.to_string(vsn)}
-    end)
-  end
+  @spec system([Path.t()]) :: {String.t(), String.t()} | nil
+  def system(os_release_paths \\ @default_os_release_paths),
+    do: Precompiled.OsRelease.system(os_release_paths)
 end
