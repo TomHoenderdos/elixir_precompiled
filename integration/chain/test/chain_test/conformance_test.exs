@@ -419,10 +419,7 @@ defmodule ChainTest.ConformanceTest do
       c =
         v2(@t0, %{
           setup: {ChainTest.Conformance.Setup.PlantRoot, %{path: "attacker/root.json"}},
-          client_env: %{
-            "PRECOMPILED_ROOT" => {:home, "attacker/root.json"},
-            "NERVES_PRECOMPILED_ROOT" => "/abs/root.json"
-          }
+          client_env: %{"PRECOMPILED_ROOT" => {:home, "attacker/root.json"}}
         })
 
       cases!(ctx.opts, [c, %{@t0 | id: "T0b"}])
@@ -440,7 +437,6 @@ defmodule ChainTest.ConformanceTest do
 
       assert_received {:build, %{home: home, client_env: env}}
       assert env["PRECOMPILED_ROOT"] == Path.join(home, "attacker/root.json")
-      assert env["NERVES_PRECOMPILED_ROOT"] == "/abs/root.json"
       assert_received {:planted, true}
       assert_received {:build, %{client_env: nil}}
     end

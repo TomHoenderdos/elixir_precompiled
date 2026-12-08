@@ -385,12 +385,11 @@ defmodule Precompiled.Device.MixInstall do
                syntax_tools tftp tools wx xmerl)a
   # Elixir's own lib dir.
   @elixir_apps [:eex, :elixir, :ex_unit, :iex, :logger, :mix]
-  # Apps this library reads env from (Precompiled.Config's fallbacks to
-  # :nerves_precompiled and :nerves) or calls into for trust, transport and
-  # device facts: CAStore's CA bundle (Precompiled.HTTP), Nerves.Runtime's
-  # KV and firmware target (Device.Env), NervesTime's clock (the batch's
-  # time checks). Its runtime closure is installer_apps/1's.
-  @installer_reads [:nerves_precompiled, :nerves, :castore, :nerves_runtime, :nerves_time]
+  # Apps this library calls into for trust, transport and device facts:
+  # CAStore's CA bundle (Precompiled.HTTP), Nerves.Runtime's KV and firmware
+  # target (Device.Env), NervesTime's clock (the batch's time checks). Its
+  # runtime closure is installer_apps/1's.
+  @installer_reads [:castore, :nerves_runtime, :nerves_time]
 
   @doc false
   @spec otp_apps() :: [atom()]

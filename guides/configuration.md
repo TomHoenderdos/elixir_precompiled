@@ -23,9 +23,7 @@ The keys go in `config :precompiled, ...`; `Precompiled.Host.install/2`
 also takes `:except` and `:home` as options. `:source`, `:root` and
 `:content` are project config only: no option or environment variable
 sets them, because a source or mirror learns which dependencies you use
-and a root decides whose builds run (see [Trust](trust.md)). The old names (`config :nerves_precompiled`,
-`config :nerves, :precompiled`, `NERVES_PRECOMPILED*`) are still read for
-one release, when the new ones are unset.
+and a root decides whose builds run (see [Trust](trust.md)).
 
 ## Turning it off
 

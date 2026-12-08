@@ -151,10 +151,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
       "Pins today's behaviour: only environment variables name a root path, an attacker's, and the client, which reads none, installs as in T0.",
     transform: {ChainTest.Mirror.Identity, %{}},
     setup: {ChainTest.Conformance.Setup.PlantRoot, %{path: "attacker/root.json"}},
-    client_env: %{
-      "PRECOMPILED_ROOT" => {:home, "attacker/root.json"},
-      "NERVES_PRECOMPILED_ROOT" => {:home, "attacker/root.json"}
-    },
+    client_env: %{"PRECOMPILED_ROOT" => {:home, "attacker/root.json"}},
     after: %{state_sequence: :snapshot, installed: :snapshot}
   }),
   # Every case's home is a fresh PRECOMPILED_HOME, so the reset T10

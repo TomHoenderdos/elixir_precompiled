@@ -336,7 +336,6 @@ defmodule ChainTest.BuildTest do
       env_in = %{"PRECOMPILED_ROOT" => "/a/root.json"}
       {env, _} = client_run(ctx, %{client_env: env_in})
       assert env =~ ~r/^PRECOMPILED_ROOT=\/a\/root.json$/m
-      refute env =~ ~r/^NERVES_PRECOMPILED_ROOT=/m
     end
 
     test "every allowed name not given is unset, even when the caller has it", ctx do
@@ -366,8 +365,8 @@ defmodule ChainTest.BuildTest do
       end
     end
 
-    test "the allowed names are the two root-path ones only" do
-      assert Build.client_env_names() == ["PRECOMPILED_ROOT", "NERVES_PRECOMPILED_ROOT"]
+    test "the allowed name is the root-path one only" do
+      assert Build.client_env_names() == ["PRECOMPILED_ROOT"]
     end
   end
 

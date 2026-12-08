@@ -162,35 +162,37 @@ defmodule Precompiled.ConfigTest do
     end
   end
 
-  test "the nerves config key still works" do
+  test "the old config keys are not read" do
     configure([])
-    Application.put_env(:nerves, :precompiled, source: "https://old.test/x")
-    assert %{source: "https://old.test/x"} = Config.load()
-  end
+    Application.put_env(:nerves, :precompiled, source: "https://old.test/x", except: [:ash])
+    assert %{except: []} = c = Config.load()
+    assert c.source == Config.official()
 
-  test "the two old config keys still work, newest name wins" do
-    configure([])
-    Application.put_env(:nerves, :precompiled, source: "https://old.test/x")
-    assert %{source: "https://old.test/x"} = Config.load()
-    Application.put_all_env([{:nerves_precompiled, [source: "https://mid.test/x"]}])
-    assert %{source: "https://mid.test/x"} = Config.load()
-    configure(source: "https://new.test/x")
-    assert %{source: "https://new.test/x"} = Config.load()
+    Application.put_all_env([
+      {:nerves_precompiled, [source: "https://mid.test/x", except: [:ash]]}
+    ])
+
+    assert %{except: []} = c = Config.load()
+    assert c.source == Config.official()
   after
     for {k, _} <- Application.get_all_env(:nerves_precompiled),
         do: Application.delete_env(:nerves_precompiled, k)
   end
 
-  test "old env var names are read when the new ones are unset" do
+  test "the old NERVES_PRECOMPILED* environment variables are not read" do
     configure(source: "https://x")
     System.put_env("NERVES_PRECOMPILED_HOME", "/tmp/old-home")
-    assert %{home: "/tmp/old-home"} = Config.load()
-    System.put_env("PRECOMPILED_HOME", "/tmp/new-home")
-    assert %{home: "/tmp/new-home"} = Config.load()
     System.put_env("NERVES_PRECOMPILED", "0")
-    assert Config.load() == nil
+    System.put_env("NERVES_PRECOMPILED_OFFLINE", "1")
+    System.put_env("NERVES_PRECOMPILED_DEBUG", "1")
+    assert %{home: home, offline: false} = Config.load()
+    refute home == "/tmp/old-home"
+    refute Config.disabled?()
+    refute Config.offline?()
+    refute Config.debug?()
   after
-    for v <- ~w(NERVES_PRECOMPILED_HOME PRECOMPILED_HOME NERVES_PRECOMPILED),
+    for v <- ~w(NERVES_PRECOMPILED_HOME NERVES_PRECOMPILED NERVES_PRECOMPILED_OFFLINE
+                NERVES_PRECOMPILED_DEBUG),
         do: System.delete_env(v)
   end
 
@@ -241,15 +243,10 @@ defmodule Precompiled.ConfigTest do
     {result, stdio <> stderr}
   end
 
-  test "T9: PRECOMPILED_ROOT and NERVES_PRECOMPILED_ROOT cannot move the root path" do
+  test "T9: PRECOMPILED_ROOT cannot move the root path" do
     configure(source: "https://x")
     System.put_env("PRECOMPILED_ROOT", "/tmp/x.json")
-    System.put_env("NERVES_PRECOMPILED_ROOT", "/tmp/x.json")
-
-    on_exit(fn ->
-      System.delete_env("PRECOMPILED_ROOT")
-      System.delete_env("NERVES_PRECOMPILED_ROOT")
-    end)
+    on_exit(fn -> System.delete_env("PRECOMPILED_ROOT") end)
 
     assert %{root_path: root_path} = Config.load()
 
@@ -288,14 +285,9 @@ defmodule Precompiled.ConfigTest do
     assert %{home: nil} = Config.load()
   end
 
-  test "PRECOMPILED_SOURCE and NERVES_PRECOMPILED_SOURCE are ignored" do
-    on_exit(fn ->
-      System.delete_env("PRECOMPILED_SOURCE")
-      System.delete_env("NERVES_PRECOMPILED_SOURCE")
-    end)
-
+  test "PRECOMPILED_SOURCE is ignored" do
+    on_exit(fn -> System.delete_env("PRECOMPILED_SOURCE") end)
     System.put_env("PRECOMPILED_SOURCE", "https://env.example.test/p")
-    System.put_env("NERVES_PRECOMPILED_SOURCE", "https://env.example.test/p")
     configure([])
     assert Config.load().source == Config.official()
     configure(source: "https://cfg.example.test/p")

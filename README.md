@@ -192,11 +192,10 @@ and names the systems that have one.
 
 The package is `precompiled`; the repository keeps its old name,
 `elixir_precompiled`. This library was called `nerves_precompiled` until
-v0.1.0; those old config keys and environment variables still work for
-one release (see [Configuration](https://hexdocs.pm/precompiled/configuration.html)).
-The interim `elixir_precompiled` names (app, modules,
-`ELIXIR_PRECOMPILED_*` variables, the cache dir) were never released and
-are not read.
+v0.1.0. Only the `precompiled` names are read: not the old config keys
+(`config :nerves_precompiled`, `config :nerves, :precompiled`) or
+environment variables (`NERVES_PRECOMPILED*`), and not the interim
+`elixir_precompiled` names, which were never released.
 
 ## License
 

@@ -170,7 +170,7 @@ defmodule Precompiled.Config do
   defp clock_offset(n) when is_integer(n), do: n
   defp clock_offset(_), do: 0
 
-  @doc "True when `PRECOMPILED=0`, `PRECOMPILED=false` or `PRECOMPILED=no` (the old `NERVES_PRECOMPILED` works the same)."
+  @doc "True when `PRECOMPILED=0`, `PRECOMPILED=false` or `PRECOMPILED=no`."
   @spec disabled?() :: boolean()
   def disabled?(), do: env_var("") in ["0", "false", "no"]
 
@@ -218,31 +218,13 @@ defmodule Precompiled.Config do
     nil
   end
 
-  @doc "True when `PRECOMPILED_DEBUG` (or the old `NERVES_PRECOMPILED_DEBUG`) is `1`."
+  @doc "True when `PRECOMPILED_DEBUG` is `1`."
   @spec debug?() :: boolean()
   def debug?(), do: env_var("_DEBUG") == "1"
 
-  # The library's own key first; the two names it had before (nerves PR
-  # #1220 and the nerves_precompiled extraction) for one release.
-  defp app_env() do
-    case Application.get_all_env(:precompiled) do
-      [] ->
-        case Application.get_all_env(:nerves_precompiled) do
-          [] -> Application.get_env(:nerves, :precompiled, [])
-          env -> env
-        end
+  defp app_env(), do: Application.get_all_env(:precompiled)
 
-      env ->
-        env
-    end
-  end
-
-  # PRECOMPILED* wins; the NERVES_PRECOMPILED* names are read when
-  # the new one is unset, for one release.
-  defp env_var(suffix) do
-    System.get_env("PRECOMPILED" <> suffix) ||
-      System.get_env("NERVES_PRECOMPILED" <> suffix)
-  end
+  defp env_var(suffix), do: System.get_env("PRECOMPILED" <> suffix)
 
   @doc "The cache home a run would use: `:home`, `PRECOMPILED_HOME`, else the user cache dir; nil when the OS has none."
   @spec home_dir(keyword()) :: Path.t() | nil
@@ -250,7 +232,7 @@ defmodule Precompiled.Config do
 
   @doc false
   # The home a run in this project starts from, with the precedence load/1
-  # uses: `config :precompiled, home:` (or an old config key), then
+  # uses: `config :precompiled, home:`, then
   # `PRECOMPILED_HOME`, then the user cache dir.
   @spec configured_home() :: Path.t() | nil
   def configured_home(), do: home_dir(app_env())

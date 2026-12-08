@@ -433,17 +433,16 @@ defmodule Precompiled.Device.MixInstallTest do
     end
 
     test "refuses config: for this library, its closure and the apps it reads for trust" do
-      for app <- [
-            :precompiled,
-            :nerves_precompiled,
-            :nerves,
-            :castore,
-            :nerves_runtime,
-            :nerves_time
-          ] do
+      for app <- [:precompiled, :castore, :nerves_runtime, :nerves_time] do
         assert MixInstall.config_protected([{app, [k: 1]}], installer()) ==
                  {:error, {:config_protected, app, :installer}},
                "#{app}"
+      end
+    end
+
+    test "takes config: for the apps of the library's old names, which it no longer reads" do
+      for app <- [:nerves_precompiled, :nerves] do
+        assert MixInstall.config_protected([{app, [k: 1]}], installer()) == :ok, "#{app}"
       end
     end
 

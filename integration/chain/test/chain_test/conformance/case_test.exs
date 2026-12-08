@@ -494,7 +494,7 @@ defmodule ChainTest.Conformance.CaseTest do
 
       for env <- [
             %{"PRECOMPILED_ROOT" => {:home, "attacker/root.json"}},
-            %{"NERVES_PRECOMPILED_ROOT" => "/abs/root.json"}
+            %{"PRECOMPILED_ROOT" => "/abs/root.json"}
           ] do
         assert {:ok, _} = Case.load(write(tmp, [Map.put(@v2, :client_env, env)]))
       end
