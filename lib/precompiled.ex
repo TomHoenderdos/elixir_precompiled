@@ -71,8 +71,6 @@ defmodule Precompiled do
   | `:dry_run` | `false` | Select and plan, verify the trust chain, fetch the manifests and `.app` files only. Returns the plan, whose `transfer` says what it fetched and reused. It writes no entry, staging dir, document or eviction: only the trust state in `DIR/.trust`, and the store dir and its marker when they do not exist yet. |
   | `:report` | none | With `dry_run: true`, write the device facts and the plan as JSON to this path (for `mix precompiled.bundle --device-report`). |
   | `:quiet` | `false` | Print nothing. |
-  | `:lock_retries` | 60 | For tests: how often to retry a store another call holds. |
-  | `:fetch_retry_waits_ms` | `[500, 2000]` | For tests: the waits, in ms, before each retry of a download that failed transiently (a 500, 502, 503 or 504, a refused, closed or timed-out connection); `[]` never retries. |
 
   Another trust anchor than the shipped `priv/precompiled/root.json` is
   set in the firmware's config only (`config :precompiled,
@@ -84,7 +82,8 @@ defmodule Precompiled do
   source have test seams (`:env`, `:clock_synchronized?`, `:root`, an
   `https` or loopback `:source`), and so do the directories the device's
   libraries are looked up in (`:lib_roots`, `/lib` and `/usr/lib`
-  otherwise). A call may pass them only when this library is built in its
+  otherwise), the retries on a busy store and the waits before a download
+  is retried. A call may pass them only when this library is built in its
   own test env and its application env has `test_seams: true`, as its own
   test suite sets; otherwise, as in every build a firmware or project
   makes, they are refused as unknown options, and the firmware's
@@ -198,7 +197,7 @@ defmodule Precompiled do
     quiet: false,
     lock_retries: 60
   ]
-  @common_keys [:dir, :quiet, :lock_retries]
+  @common_keys [:dir, :quiet]
   @install_keys @common_keys ++
                   [
                     :source,
@@ -211,8 +210,7 @@ defmodule Precompiled do
                     :max_bytes,
                     :max_document_bytes,
                     :dry_run,
-                    :report,
-                    :fetch_retry_waits_ms
+                    :report
                   ]
   # Test seams: they replace the device facts and the clock check, so a
   # call may pass them only while `:test_seams` is set in this library's
@@ -225,7 +223,20 @@ defmodule Precompiled do
   # :before_put is called by mix_install/2 between its checks and its put
   # of config: (tests of the store's lock).
   # :stage replaces Fetch.stage_verified/5 (tests of a full disk).
-  @seam_keys [:env, :clock_synchronized?, :root, :lib_roots, :before_put, :stage]
+  # :lock_retries is how often a call retries a store another call holds
+  # (60 otherwise; tests of the store's lock).
+  # :fetch_retry_waits_ms are the waits before each retry of a download
+  # that failed transiently (Precompiled.HTTP's own otherwise).
+  @seam_keys [
+    :env,
+    :clock_synchronized?,
+    :root,
+    :lib_roots,
+    :before_put,
+    :stage,
+    :lock_retries,
+    :fetch_retry_waits_ms
+  ]
   @uninstall_keys @common_keys ++ [:force, :cascade, :remove]
   @network_apps [:ssl, :inets, :public_key]
   # Set once a mix_install/2 call returned :ok in this VM: Mix.installed?/0
@@ -547,7 +558,7 @@ defmodule Precompiled do
   @spec uninstall(atom(), keyword()) :: :ok | {:error, term()}
   def uninstall(app, opts \\ []) do
     with :ok <- app_request(app),
-         {:ok, opts} <- normalize_opts(opts, @uninstall_keys) do
+         {:ok, opts} <- normalize_opts(opts, uninstall_keys()) do
       dir = Path.expand(opts[:dir])
 
       Store.with_lock(
@@ -829,6 +840,7 @@ defmodule Precompiled do
   end
 
   defp install_keys(), do: @install_keys ++ seams(@seam_keys)
+  defp uninstall_keys(), do: @uninstall_keys ++ seams([:lock_retries])
 
   # Only the keys `known` documents: a misspelt one (dry_rn: true) is
   # refused rather than ignored, and :allow and :enabled are the
@@ -851,12 +863,13 @@ defmodule Precompiled do
 
   defp normalize_opts(other, _known), do: {:error, {:bad_option, other}}
 
-  # list/1 and clean/1 take only @common_keys, but accept the same opts
-  # list as install/2 or uninstall/2 without refusing it: a true unknown
-  # key (a typo) is still refused, everything else is just unused.
+  # list/1 and clean/1 take only @common_keys (and the :lock_retries
+  # default or seam), but accept the same opts list as install/2 or
+  # uninstall/2 without refusing it: a true unknown key (a typo) is still
+  # refused, everything else is just unused.
   defp common_opts(opts) do
-    with {:ok, opts} <- normalize_opts(opts, install_keys() ++ @uninstall_keys) do
-      {:ok, Keyword.take(opts, @common_keys)}
+    with {:ok, opts} <- normalize_opts(opts, install_keys() ++ uninstall_keys()) do
+      {:ok, Keyword.take(opts, [:lock_retries | @common_keys])}
     end
   end
 

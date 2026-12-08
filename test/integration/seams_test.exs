@@ -31,6 +31,9 @@ defmodule Precompiled.Integration.SeamsTest do
     Application.put_env(:precompiled, :relocation_prefix, "/tmp/x")
     IO.inspect(Precompiled.install(:recon, clock_synchronized?: fn -> false end), label: "clock")
     IO.inspect(Precompiled.install(:recon, root: "/tmp/root.json"), label: "root")
+    IO.inspect(Precompiled.install(:recon, lock_retries: 1), label: "lock")
+    IO.inspect(Precompiled.install(:recon, fetch_retry_waits_ms: []), label: "waits")
+    IO.inspect(Precompiled.uninstall(:recon, lock_retries: 1), label: "uninstall")
     record = Precompiled.Relocate.pinned_record(1, "/tmp/x")
     IO.inspect(Precompiled.Relocate.pinned_problem(record), label: "prefixed")
     IO.inspect(Precompiled.Relocate.pinned_problem(Precompiled.Relocate.pinned_record(1)), label: "real")
@@ -39,6 +42,9 @@ defmodule Precompiled.Integration.SeamsTest do
     out = C.mix!(proj, ["run", "--no-start", "-e", script])
     assert out =~ "clock: {:error, {:bad_option, :clock_synchronized?}}", out
     assert out =~ "root: {:error, {:bad_option, :root}}", out
+    assert out =~ "lock: {:error, {:bad_option, :lock_retries}}", out
+    assert out =~ "waits: {:error, {:bad_option, :fetch_retry_waits_ms}}", out
+    assert out =~ "uninstall: {:error, {:bad_option, :lock_retries}}", out
     assert out =~ ~s(prefixed: "the record's roots are not the builder's"), out
     assert out =~ "real: nil", out
   end

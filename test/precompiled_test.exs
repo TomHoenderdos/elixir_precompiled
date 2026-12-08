@@ -465,13 +465,33 @@ defmodule PrecompiledTest do
         Precompiled.mix_install([:demo_a], plain ++ [before_put: fn -> :ok end])
       end
 
+      # The store lock's retries and the download retry waits (1.0.0: no
+      # longer options).
+      for {key, value} <- [lock_retries: 1, fetch_retry_waits_ms: [0, 0]] do
+        assert Precompiled.install(:demo_a, plain ++ [{key, value}]) ==
+                 {:error, {:bad_option, key}}
+
+        assert_raise Precompiled.InstallError, fn ->
+          Precompiled.mix_install([:demo_a], plain ++ [{key, value}])
+        end
+      end
+
+      for call <- [&Precompiled.list/1, &Precompiled.clean/1] do
+        assert call.(store(opts) ++ [lock_retries: 1]) == {:error, {:bad_option, :lock_retries}}
+      end
+
+      assert Precompiled.uninstall(:demo_a, store(opts) ++ [lock_retries: 1]) ==
+               {:error, {:bad_option, :lock_retries}}
+
       # Nor through the firmware's config: those keys are not read from it.
       put_device_env(
         env: opts[:env],
         clock_synchronized?: fn -> true end,
         home: "/tmp/x",
         stage: stage,
-        before_put: fn -> :ok end
+        before_put: fn -> :ok end,
+        lock_retries: 1,
+        fetch_retry_waits_ms: [0]
       )
 
       assert Source.device_config() == []
