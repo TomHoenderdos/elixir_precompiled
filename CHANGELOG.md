@@ -59,7 +59,9 @@
 * Removed, with no replacement: the names from before the rename. `config :nerves_precompiled`,
   `config :nerves, :precompiled`, `NERVES_PRECOMPILED`, `NERVES_PRECOMPILED_HOME`,
   `NERVES_PRECOMPILED_DEBUG` and `NERVES_PRECOMPILED_OFFLINE` are no longer read; use
-  `config :precompiled` and the `PRECOMPILED*` variables. `Precompiled.mix_install/2`'s `config:`
+  `config :precompiled` and the `PRECOMPILED*` variables. They are ignored, not refused: a project
+  that still sets only `NERVES_PRECOMPILED=0` or `NERVES_PRECOMPILED_OFFLINE=1` now runs the client
+  online, and an `except:` under an old key no longer excludes anything. `Precompiled.mix_install/2`'s `config:`
   no longer refuses `:nerves_precompiled` and `:nerves`, which it protected only for those names.
 * Removed: the hook-era `Precompiled.Host.run/1`. It is now internal to `mix precompiled.deps`,
   takes no option (`host?:`, `allow_host:` and the test options `:env`, `:config_fun` and
@@ -69,7 +71,8 @@
   `{:bad_option, key}`; a busy store is still retried 60 times. The host's
   `config :precompiled, fetch_retry_waits_ms:` stays.
 * Removed: `config :precompiled, clock_offset_seconds:`, a test-only clock skew for the batch checks,
-  is ignored outside this library's own test suite.
+  is read only when this library is compiled in the `:test` env (its own suite, or a dependency
+  declared with `env: :test`); every other build ignores it.
 * Removed: a loaded `nerves_system_*` application no longer names a device's system under
   `Precompiled.Host.install/2`; only `os-release` does.
 * The public modules are `Precompiled`, `Precompiled.Host`, `Precompiled.MixShim`,

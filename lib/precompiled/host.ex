@@ -10,8 +10,8 @@ defmodule Precompiled.Host do
   On by default, against the official API. In a Mix project the
   `mix precompiled.deps` task, reached through the project's
   `deps.loadpaths` alias, installs them before Mix compiles the
-  dependencies; `install/2` wraps `Mix.install/2`. Every candidate dependency prints HIT,
-  MISS or FAIL with a reason, and the same list lands in
+  dependencies; `install/2` wraps `Mix.install/2`. Every candidate
+  dependency prints HIT, MISS or FAIL with a reason, and the same list lands in
   `_build/<target>_<env>/lib/.precompiled/report.json`.
   """
 
@@ -121,18 +121,18 @@ defmodule Precompiled.Host do
   defp build_lib(), do: Path.join(Mix.Project.build_path(), "lib")
 
   @doc false
-  # A Mix-project run (no :env: the task) under a top-level task that never compiles deps or only inspects or
-  # undoes installs (precompiled.*) does nothing, as the task itself
-  # already decides for its own call.
+  # A Mix-project run (no :env: the task) under a top-level task that never
+  # compiles deps or only inspects or undoes installs (precompiled.*) does
+  # nothing, as the task itself already decides for its own call.
   @spec skipped_task?(keyword(), String.t()) :: boolean()
   def skipped_task?(opts, task),
     do: not Keyword.has_key?(opts, :env) and Mix.Tasks.Precompiled.Deps.skip?(task)
 
   # The alias can run this more than once in one VM (`mix precompiled.deps`
-  # reenables itself for every deps.loadpaths); the second call returns the first one's result without a request, but
-  # only while the build lib still looks as the first run left it: `mix do
-  # clean --deps + compile` deletes _build between the two, and the second
-  # call must install again.
+  # reenables itself for every deps.loadpaths); the second call returns the
+  # first one's result without a request, but only while the build lib
+  # still looks as the first run left it: `mix do clean --deps + compile`
+  # deletes _build between the two, and the second call must install again.
   defp once(opts, fun) do
     if Keyword.has_key?(opts, :env) do
       fun.()

@@ -332,9 +332,9 @@ defmodule Precompiled.Fetch do
     end
   end
 
-  # :fetch_retry_waits_ms, for tests: the waits before each retry of a
-  # request that failed transiently ([] never retries); else
-  # Precompiled.HTTP's own.
+  # :fetch_retry_waits_ms (the host's config key, or the device's test
+  # seam): the waits before each retry of a request that failed
+  # transiently ([] never retries); else Precompiled.HTTP's own.
   defp retry_opt(config) do
     case Map.get(config, :fetch_retry_waits_ms) do
       waits when is_list(waits) -> [retry_waits_ms: waits]

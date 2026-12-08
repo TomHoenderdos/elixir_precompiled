@@ -8,7 +8,8 @@ defmodule Precompiled.Env.MixInstall do
   # every Hex entry of its lock that is not compiled there yet is a
   # candidate, and the system comes from the running Nerves system's
   # /usr/lib/os-release. Without it the system is nil and Check matches the
-  # pure_elixir entries. A dep already compiled in the install project is no candidate;
+  # pure_elixir entries. A dep already compiled in the install project is
+  # no candidate;
   # the project dir persists across runs (Mix.install/2 finds it again and
   # only compiles what is missing), so a compiled dep this library placed
   # (it carries the provenance file) is rechecked against the current batch,
