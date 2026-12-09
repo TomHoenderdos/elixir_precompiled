@@ -553,8 +553,8 @@ defmodule ChainTest.IntegrityTest do
       assert {:error, _} = Integrity.normalize_manifest(~s({"format": 3}))
     end
 
-    # Format 3 is the one document the client reads; format 2 (a version's
-    # builds under several lists) it refuses, so the harness does too.
+    # Format 3 is the one document the client reads; any other format it
+    # refuses, so the harness does too.
     test "normalize_manifest/1 reads format 3 only" do
       for format <- [2, 4, "3"] do
         bytes = JSON.encode!(%{"format" => format, "versions" => %{}})
@@ -567,8 +567,8 @@ defmodule ChainTest.IntegrityTest do
 
     # The builds the harness reads are the client's regular ones a project
     # without ERL_COMPILER_OPTIONS=deterministic and without an env closure
-    # takes: no host-native, foreign or relocated build, no sibling, no
-    # closure-only build (format 2's `builds` list).
+    # takes: no host-native, "host", foreign or relocated build, no sibling,
+    # no closure-only build.
     test "eligible_builds/4 reads regular builds only, no sibling, no closure-only" do
       lock = %{"jason" => {:hex, :jason, "1.4.5", "inner", [:mix], [], "hexpm", @outer}}
 
@@ -589,7 +589,8 @@ defmodule ChainTest.IntegrityTest do
         at.("foreign_priv_target", "kino"),
         Map.put(plain, "foreign_priv", [%{"app" => "kino"}]),
         Map.put(plain, "relocation", %{}),
-        Map.put(plain, "target", "host_native")
+        Map.put(plain, "target", "host_native"),
+        Map.put(plain, "target", "host")
       ]
 
       for other <- others do

@@ -237,9 +237,8 @@ defmodule Precompiled.MatchTierTest do
     assert id(picked([rel, fp], c, [])) == id(fp)
   end
 
-  # Host-native builds are read in either ERL_COMPILER_OPTIONS mode, as the
-  # format-2 host-native list was; their rules (deterministic_ok/2) judge
-  # the option. Only the regular and foreign tiers split by mode.
+  # Host-native builds are read in either ERL_COMPILER_OPTIONS mode; their
+  # rules (deterministic_ok/2) judge the option. Only the regular and foreign tiers split by mode.
   test "a host-native build is read in deterministic mode", c do
     det = [mode: "deterministic"]
     sibling = host_native("host_native", %{"erl_compiler_options" => ["deterministic"]})

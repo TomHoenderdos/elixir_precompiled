@@ -3,9 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 defmodule Precompiled.RelocatedMatchTest do
-  # Relocated builds (0.9.0): a version's `relocated` lists, read only after
-  # the regular, host-native and foreign lists missed, taken only on OTP 28
-  # or later and with this project's paths its own real paths.
+  # Relocated builds (0.9.0): a version's entries with a `relocation`
+  # record, read only after the regular, host-native and foreign builds
+  # missed, taken only on OTP 28 or later and with this project's paths its
+  # own real paths.
   use ExUnit.Case, async: true
 
   alias Precompiled.{Match, Relocate}
@@ -174,7 +175,7 @@ defmodule Precompiled.RelocatedMatchTest do
   end
 
   # The umbrella re-review's Q1: a dependent held only for its dependencies
-  # is listed under `relocated` with a record that names no file; it is
+  # is listed with a `relocation` record that names no file; it is
   # taken as one, its envelope included.
   test "a record with no files to rewrite is taken, inside the envelope only" do
     empty = relocated_build(%{"relocation" => Map.put(record(), "files", [])})

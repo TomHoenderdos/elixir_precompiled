@@ -89,7 +89,7 @@ defmodule Precompiled.ManifestTest do
   test "a version's other keys are left alone and never read" do
     doc = %{
       "format" => 3,
-      "versions" => %{"1.0.0" => %{"builds" => [], "builds_closure" => "x"}}
+      "versions" => %{"1.0.0" => %{"builds" => [], "notes" => "x"}}
     }
 
     assert {:ok, ^doc} = Manifest.normalize(doc)

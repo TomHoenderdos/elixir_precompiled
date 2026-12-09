@@ -23,11 +23,31 @@
 * Releases before 1.0 keep working with the portal until it publishes root version 3 (about
   six months after version 2); from then on their fresh installs compile from source. Upgrade.
 * One manifest format: the batch and an offline document name manifests in `manifests` only,
-  served at `manifests/<package>.json` and `manifests/by-sha/<sha>.json` with `"format": 2`; a
+  served at `manifests/<package>.json` and `manifests/by-sha/<sha>.json` with `"format": 3`; a
   batch or offline document that carries `manifests_v2`, or a manifest without that `format`, is
   refused, and 0.10.x clients must upgrade to read the portal's offline documents.
+* Manifest format 3: a version lists all its builds in one `builds` list, and each entry's own
+  fields give its kind: `target: "host_native"` a host-native build, a non-empty `foreign_priv`
+  list or a `build.foreign_priv_target` a foreign one, a `relocation` object a relocated one, none
+  of these a regular one. `build.erl_compiler_options` marks a deterministic sibling, and
+  `"closure_only": true` a build taken only where the client compares the whole dependency tree.
+  Format 2's other lists (`builds_with_inputs`, `builds_closure`, `builds_host_native`, and the
+  `deterministic`, `foreign_priv` and `relocated` objects) are gone. A format-2 manifest is refused
+  whole (`manifest format 2 not supported`), as 0.x clients refuse format 3, so client and portal
+  upgrade together.
+* The kinds are read as the lists were: regular, then host-native, foreign and relocated, each
+  only when every earlier one missed, and the pick inside a kind is unchanged, so the same build
+  is chosen. An entry that names two kinds, carries a marker of the wrong type or has
+  `target: "host"` (a host project's own system, for which no build is made) is a malformed entry,
+  never taken. A device reads only regular builds that are neither closure-only nor deterministic
+  siblings. The What matches guide describes the kinds, the order and the pick.
+* No build is taken on the lock alone. Where the client could not read the dependency tree Mix
+  loads (Mix's deps loaded in a shape it does not read), the lock decided the closure rule at
+  depth 1 and could not see an `only: :test` or path dependency further down. Now every build
+  misses there with the new reason code `closure_unknown`, "the dependency tree Mix loads here is
+  unknown; no closure to compare", and closure-only builds are not considered.
 * Exact-origin host-native builds are read by default. On a Linux glibc host (x86_64 or aarch64)
-  that is no Nerves target, a version's `builds_host_native` entries with `exact: true` are
+  that is no Nerves target, a version's host-native builds with `exact: true` are
   considered without `config :precompiled, host_native: true`. Such a build is of a package that
   downloads its `.so` at compile time (rustler_precompiled, elixir_make's cc_precompiler) and
   records what the downloader picked the archive by: it installs only when the raw
@@ -46,9 +66,10 @@
   entry.
 * `host_native` is now `nil` (unset, the default: exact-origin builds only), `true` (also the
   host-native builds without that record, ABI-compatible rather than identical, as before) or
-  `false` (none). Any other value is `false`, with a warning: a typo takes nothing. A project that set `host_native: true` keeps everything it had; one that wants
-  no host-native build sets `host_native: false`. A host that is not Linux glibc x86_64 or
-  aarch64 reads no host-native build unless it opted in, so its miss lines are unchanged.
+  `false` (none). Any other value is `false`, with a warning: a typo takes nothing. A project
+  that set `host_native: true` keeps everything it had; one that wants no host-native build sets
+  `host_native: false`. A host that is not Linux glibc x86_64 or aarch64 reads no host-native
+  build unless it opted in, so its miss lines are unchanged.
 * The raw-architecture rule replaces the client's own triple normalisation for exact builds: a
   host whose `system_architecture` the downloader would map to another target
   (`x86_64-amazon-linux-gnu` against `x86_64-pc-linux-gnu`) now misses instead of installing a
@@ -61,8 +82,9 @@
   `NERVES_PRECOMPILED_DEBUG` and `NERVES_PRECOMPILED_OFFLINE` are no longer read; use
   `config :precompiled` and the `PRECOMPILED*` variables. They are ignored, not refused: a project
   that still sets only `NERVES_PRECOMPILED=0` or `NERVES_PRECOMPILED_OFFLINE=1` now runs the client
-  online, and an `except:` under an old key no longer excludes anything. `Precompiled.mix_install/2`'s `config:`
-  no longer refuses `:nerves_precompiled` and `:nerves`, which it protected only for those names.
+  online, and an `except:` under an old key no longer excludes anything.
+  `Precompiled.mix_install/2`'s `config:` no longer refuses `:nerves_precompiled` and `:nerves`,
+  which it protected only for those names.
 * Removed: the hook-era `Precompiled.Host.run/1`. It is now internal to `mix precompiled.deps`,
   takes no option (`host?:`, `allow_host:` and the test options `:env`, `:config_fun` and
   `:native_host` raise `ArgumentError`), and no longer skips the host target.
@@ -70,9 +92,9 @@
   `install/2`, `mix_install/2`, `uninstall/2`, `list/1` and `clean/1` refuse them as
   `{:bad_option, key}`; a busy store is still retried 60 times. The host's
   `config :precompiled, fetch_retry_waits_ms:` stays.
-* Removed: `config :precompiled, clock_offset_seconds:`, a test-only clock skew for the batch checks,
-  is read only when this library is compiled in the `:test` env (its own suite, or a dependency
-  declared with `env: :test`); every other build ignores it.
+* Removed: `config :precompiled, clock_offset_seconds:`, a test-only clock skew for the batch
+  checks, is read only when this library is compiled in the `:test` env (its own suite, or a
+  dependency declared with `env: :test`); every other build ignores it.
 * Removed: a loaded `nerves_system_*` application no longer names a device's system under
   `Precompiled.Host.install/2`; only `os-release` does.
 * The public modules are `Precompiled`, `Precompiled.Host`, `Precompiled.MixShim`,

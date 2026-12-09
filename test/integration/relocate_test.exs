@@ -181,8 +181,8 @@ defmodule Precompiled.Integration.RelocateTest do
   end
 
   # 0.9.0 end to end: fine built from source in a builder's project,
-  # published as the portal publishes a relocated build (under the
-  # version's `relocated` object, with its record), installed into a
+  # published as the portal publishes a relocated build (an entry with
+  # its `relocation` record), installed into a
   # user's project and taken through its lifecycle: a re-run, a changed
   # manifest, a moved project. The installed beam is then compared with
   # the user's own compile at the same paths.

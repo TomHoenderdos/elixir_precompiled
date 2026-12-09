@@ -1487,15 +1487,15 @@ defmodule Precompiled.MatchTest do
       assert {:ok, _, "pure_elixir"} = Match.select(world_doc([], [world_build()]), c)
     end
 
-    # Without a Mix project the lock decides at depth 1 only, which would
-    # take this build where Mix compiles spark without decimal.
+    # Without a dependency tree the lock cannot stand in for it: it would
+    # take this build where Mix compiles spark without decimal. So a world build is not read, and
+    # a version of world builds alone stays not built.
     test "a world build is ignored when env_closure is nil" do
       c = ctx(lock: world_lock(), env_closure: nil)
 
       assert {:miss, "not built for 3.5.2"} = Match.select(world_doc([], [world_build()]), c)
 
-      # 1.0.0: and the plain build beside it misses too, on the closure rule.
-
+      # 1.0.0: and the plain build beside it misses, on the closure rule.
       assert {:miss, %Reason{code: :closure_unknown}} =
                Match.select_reason(world_doc([pe(@build)], [world_build()]), c)
 

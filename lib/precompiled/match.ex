@@ -247,10 +247,10 @@ defmodule Precompiled.Match do
   # deps added at every depth of the package's closure; pinned builds;
   # firmware builds without optional deps) is safe only under
   # closure_ok/4's full equality with the env's closure, so it is read only
-  # when `env_closure` is a list. With it nil (no tree read) the lock
-  # decides at depth 1, which would take a world build where Mix compiles a
-  # dep further down without one of them. The device layer never reads one
-  # (Precompiled.Device.Rules).
+  # when `env_closure` is a list. With it nil (no tree read) every build
+  # misses on the closure rule (closure_unknown); a closure-only build is
+  # not even read then, so a version of those alone keeps its not-built
+  # reason. The device layer never reads one (Precompiled.Device.Rules).
   defp tier(entries, kind, mode, ctx),
     do:
       Enum.filter(
@@ -626,38 +626,21 @@ defmodule Precompiled.Match do
 
   defp target_label(_t, _b), do: nil
 
-  # The two sides closure_ok/4 compares: the env's closure where it is
-  # known, else the deps the package declares that the lock holds (a
-  # build dep the lock lacks shows as +).
-  defp closure_label(deps, ctx) when is_map(deps) do
+  # The two sides closure_ok/4 compares: the build's deps and the env's
+  # closure. Where no tree was read the closure is unknown, so no
+  # difference is named (the lock cannot stand in for it, closure_ok/4).
+  defp closure_label(deps, %{env_closure: closure}) when is_map(deps) and is_list(closure) do
     built = deps |> Map.keys() |> MapSet.new()
-    lock = Map.get(ctx, :lock, %{})
+    wanted = MapSet.new(closure, &Atom.to_string/1)
 
-    {plus, minus} =
-      case Map.get(ctx, :env_closure) do
-        closure when is_list(closure) ->
-          wanted = MapSet.new(closure, &Atom.to_string/1)
-          {MapSet.difference(built, wanted), MapSet.difference(wanted, built)}
-
-        _ ->
-          in_lock = MapSet.new(Map.keys(lock), &Atom.to_string/1)
-          declared = MapSet.new(declared_in_lock(Map.get(ctx, :lock_entry), lock))
-          {MapSet.difference(built, in_lock), MapSet.difference(declared, built)}
-      end
-
-    case signed(plus, "+") ++ signed(minus, "-") do
+    case signed(MapSet.difference(built, wanted), "+") ++
+           signed(MapSet.difference(wanted, built), "-") do
       [] -> nil
       names -> "closure " <> Enum.join(names, " ")
     end
   end
 
   defp closure_label(_deps, _ctx), do: nil
-
-  defp declared_in_lock({:hex, _, _, _, _, declared, _, _}, lock) when is_list(declared) do
-    for {name, _req, _opts} <- declared, Map.has_key?(lock, name), do: Atom.to_string(name)
-  end
-
-  defp declared_in_lock(_lock_entry, _lock), do: []
 
   @max_closure_names 3
 

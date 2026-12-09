@@ -26,14 +26,16 @@ defmodule ChainTest.Integrity do
        exactly the served bytes; otherwise the source served bytes no
        verified batch vouches for (`:disagreement`).
     3. The report does not name the build a hit used, so the harness selects
-       it as the client does: the builds of the locked version for
-       `pure_elixir` or this target's system at the locked version, the
+       it as the client does: the regular builds of the locked version
+       (see `eligible_builds/4`) for `pure_elixir` or this target's
+       system at the locked version, the
        running Elixir minor at or above the build's patch, the same OTP
        major, `dep_env` prod, the lock's package checksum, and the build's
        dep lock agreeing with the project's; then the client's ranking
        (closest Elixir patch, `pure_elixir` first, newest run). The
-       client's `compile_env` rule is not repeated (it needs the fixture's
-       config); if the installed files are some other build of the
+       client's `compile_env` and `compile_inputs` rules are not repeated
+       (they need the fixture's config and env); if the installed files are
+       some other build of the
        manifest, that is a `:disagreement` that names both builds, never a
        silent pass.
     4. Every file the selected build lists must be in `<build_lib>/<dep>/`
@@ -146,8 +148,8 @@ defmodule ChainTest.Integrity do
 
   @doc """
   The builds of `version` in `doc` the client could select for `selection`,
-  best first by the client's ranking. The client's `compile_env` rule is not
-  repeated (see the moduledoc).
+  best first by the client's ranking. The client's `compile_env` and
+  `compile_inputs` rules are not repeated (see the moduledoc).
   """
   @spec eligible_builds(map(), String.t(), String.t(), selection()) :: [map()]
   def eligible_builds(doc, name, version, selection) do
@@ -166,13 +168,17 @@ defmodule ChainTest.Integrity do
     end
   end
 
-  # A format-3 version lists every build of every kind. The harness reads
-  # what format 2's `builds` list held: regular builds (no host-native
-  # target, no foreign entries or target, no relocation record) that are no
-  # deterministic sibling and not closure-only. Anything else, including a
-  # marker of an odd type, is left out, as the client never takes it as one.
+  # A version lists every build of every kind. The harness reads the
+  # regular builds a project without ERL_COMPILER_OPTIONS=deterministic
+  # takes: no host-native or "host" target, no foreign entries or target, no
+  # relocation record, no deterministic sibling and not closure-only.
+  # Anything else, including a marker of an odd type, is left out, as the
+  # client never takes it as a regular build. A build with `compile_inputs`
+  # is read too, though the harness does not judge them: when the client
+  # refused it there, a hit on another build is a `:disagreement`, never a
+  # silent pass.
   defp plain?(%{"build" => %{} = b} = entry) do
-    entry["target"] != "host_native" and entry["foreign_priv"] in [nil, []] and
+    entry["target"] not in ["host_native", "host"] and entry["foreign_priv"] in [nil, []] and
       not Map.has_key?(b, "foreign_priv_target") and not Map.has_key?(entry, "relocation") and
       Map.get(entry, "closure_only", false) == false and b["erl_compiler_options"] == nil
   end
@@ -435,7 +441,7 @@ defmodule ChainTest.Integrity do
     {:disagreement,
      "the installed files are #{describe(other)}, but the harness selects " <>
        "#{describe(selected)} (the harness does not repeat the client's " <>
-       "compile_env rule)"}
+       "compile_env and compile_inputs rules)"}
   end
 
   defp system_name({"host", _}), do: "pure_elixir"

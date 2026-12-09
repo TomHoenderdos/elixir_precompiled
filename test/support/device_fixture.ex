@@ -419,7 +419,7 @@ defmodule Precompiled.DeviceFixture do
   @doc """
   A build entry the portal served (the public manifests of
   2026-11-29, batch 3380), its file shas kept: the firmware-judged
-  `builds_with_inputs` entry of `circuits_gpio` 2.3.1 or `circuits_i2c`
+  entry with compile inputs of `circuits_gpio` 2.3.1 or `circuits_i2c`
   2.1.1 for `nerves_system_rpi3` 2.2.4. Both carry a `set_by: "nerves"`
   `CROSSCOMPILE` item and a `mix_target` item; circuits_i2c's also a
   `set_by: "build"` item with recorded inputs. `:circuits_uart_rpi3` is

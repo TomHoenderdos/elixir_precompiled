@@ -137,22 +137,24 @@ depth; one it has only for another env (`{:lazy_html, ">= 0.1.0", only:
 :test}` in a script run in dev) does not. When Mix cannot load those
 dependencies, every dependency misses on rule 9 (`build method unknown`,
 below). When Mix loads them but the tree is not in the shape the client
-reads (a Mix release that changed it), the lock decides instead: every
-dependency the package declares (optional ones included) that the lock
-has must have been in the build, and dependencies further down are
-compared only by version and checksum.
+reads (a Mix release that changed it), the tree is unknown, and the lock
+cannot stand in for it: it cannot tell an `only: :test` dependency or a
+path dependency further down. Every build then misses with `the dependency
+tree Mix loads here is unknown; no closure to compare`
+(`closure_unknown`).
 
 Some builds are made with a common app's optional dependencies added at
 every depth of the package's tree, so they match such an app as it is
-(the portal calls them world builds, and publishes them under
-`builds_closure` in the manifest). They are considered only where the
-client has read the dependency tree: on your build machine in a Mix
+(the portal calls them world builds). These, and other builds that are
+right for one exact closure only (a firmware target's build without the
+package's optional dependencies, for one), are **closure-only**: the
+manifest marks them `"closure_only": true`. They are considered only where
+the client has read the dependency tree: on your build machine in a Mix
 project, and under `Precompiled.Host.install/2`. Only the whole-tree
 comparison above can tell that such a build is the one Mix would make.
-Where the lock decides instead, they are never considered. The device API,
-`Precompiled.install/2`, never considers them either. The rule holds for
-every release that reads `builds_closure`: one reads it only if it
-compares the whole tree. Releases before 0.7.0 do not read it at all.
+Where the tree is unknown, they are not considered at all, so a version
+that has only such builds misses as not built. The device API,
+`Precompiled.install/2`, never considers them either.
 
 **Rule 8, compile-time inputs.**
 
@@ -281,11 +283,13 @@ compares the whole tree. Releases before 0.7.0 do not read it at all.
     that does not parse) misses as `... is set to options other than
     exactly deterministic ...`. With exactly `deterministic` (what
     nerves_livebook, Nix's `buildMix` and Guix set) only builds the portal
-    compiled with that option are taken, from a version's `deterministic`
-    list, judged by every other rule as usual; a version that has builds
-    but none of those misses as `no ERL_COMPILER_OPTIONS=deterministic
-    build of VERSION yet` (`deterministic_not_built`). A project without
-    the option never takes one of those builds.
+    compiled with that option are taken: the deterministic siblings, whose
+    entry records it as `build.erl_compiler_options` (see
+    [The builds of a version](#the-builds-of-a-version)), judged by every
+    other rule as usual; a version that has builds but none of those misses
+    as `no ERL_COMPILER_OPTIONS=deterministic build of VERSION yet`
+    (`deterministic_not_built`). A project without the option never takes
+    one of those builds.
     Elixir 1.18 and later read the variable once per VM, on its first
     compile (`mix.exs` itself), and compile every later module with that
     value, while rebar3 and `compile.erlang` read it afresh. So it must be
@@ -377,23 +381,76 @@ compares the whole tree. Releases before 0.7.0 do not read it at all.
   `deps` options and no manager to compare, and takes the build Mix makes by
   default.
 
+## The builds of a version
+
+A manifest (`"format": 3`) lists every build of a version in one list,
+`builds`; the client refuses a manifest of any other format whole
+(`manifest format N not supported`). Each entry's kind follows from its
+own fields:
+
+| The entry has | Kind |
+| --- | --- |
+| `target` `host_native` | host-native: see [Host-native builds](#host-native-builds) |
+| a non-empty `foreign_priv` list, or a `build.foreign_priv_target` | foreign: see [Foreign priv builds](#foreign-priv-builds-kino-js-writers) |
+| a `relocation` object | relocated: see [Relocated builds](#relocated-builds-paths-in-the-beams) |
+| none of these | regular |
+
+Two more fields can mark an entry of any kind:
+
+- `build.erl_compiler_options`: a deterministic sibling, compiled with
+  `ERL_COMPILER_OPTIONS=deterministic` (rule 8);
+- `"closure_only": true`: a closure-only build (rule 6), considered only
+  where the dependency tree is known.
+
+An entry that names two kinds is malformed and never taken. So is one
+with a marker of the wrong type (a `relocation` that is not an object, a
+`foreign_priv` that is not a list, a `foreign_priv_target` that is not a
+string, a `closure_only` that is not `true` or `false`), one whose `build`
+is not an object, and one whose `target` is `host`: that is the name of a
+host project's own system, which no build is made for (a host-native
+build names `host_native`).
+
+The kinds are read as tiers, in this order: regular, host-native,
+foreign, relocated. A tier is read only when every earlier one missed, so
+a regular build that passes is taken even when a later tier has one for a
+closer release. A tier holds the entries of its kind that fit your
+project:
+
+- with `ERL_COMPILER_OPTIONS` exactly `deterministic`, only deterministic
+  siblings; otherwise only entries without the option. Host-native builds
+  are read in either case (their rules judge the option); relocated builds
+  never with it;
+- closure-only builds only where the dependency tree is known;
+- host-native builds only on a host project that is no Nerves target.
+
+Each build of the tier is checked by every rule, and among those that
+pass the pick is the one below. When no tier hits, the line gives the
+regular tier's reason (that of its closest build, or `not built for
+VERSION` when it has none). A later tier that has builds replaces it with
+its own closest build's reason only while the reason so far says that no
+build was made for your version or system.
+
+A device reads only the regular builds that are neither closure-only nor
+deterministic siblings (see [On a device](#on-a-device)).
+
 ## When several builds match
 
-First the release: among the system builds that pass, only those made
-on the release closest to yours are kept:
+Inside a tier, first the release: among the system builds that pass, only
+those made on the release closest to yours are kept:
 
 1. your exact system version;
 2. else the highest version below yours;
 3. else the lowest version above it.
 
-`pure_elixir` builds count as made on your exact version. Then the first
-of these that applies wins:
+`pure_elixir` and host-native builds count as made on your exact version.
+Then the first of these that applies wins:
 
 1. the build that is already installed (its bytes stay as they are);
 2. the build made on your exact Elixir patch;
 3. the closest older patch;
 4. `pure_elixir` before a system build;
-5. the newest run.
+5. the newest run;
+6. the first listed in the manifest.
 
 An installed build is preferred only among the builds of the closest
 release: when a build for a closer release appears, it replaces the
@@ -412,10 +469,10 @@ source.
 ## Host-native builds
 
 A project on a Linux glibc host, x86_64 or aarch64, that is no Nerves
-target also considers a version's host-native builds, after every other
-build missed: a NIF package's beams and `.so` files built together for one
-triple (`x86_64-linux-gnu`, `aarch64-linux-gnu`, read from
-`:erlang.system_info(:system_architecture)`).
+target also considers a version's host-native builds (entries with
+`target` `host_native`), after its regular builds missed: a NIF package's
+beams and `.so` files built together for one triple (`x86_64-linux-gnu`,
+`aarch64-linux-gnu`, read from `:erlang.system_info(:system_architecture)`).
 
 By default (1.0.0) only exact-origin builds (`exact: true`): the package
 downloads its `.so` at compile time (rustler_precompiled, elixir_make's
@@ -467,20 +524,16 @@ a module that uses `Kino.JS` with `assets_path:` packs its assets into an
 archive under kino's `priv`, `_build/<env>/lib/kino/priv/assets/<d>/<h>.tar.gz`,
 where `<d>` is the module's name with every `.` replaced by `_`
 (`Kino.VegaLite` gives `Kino_VegaLite`). The portal serves such a build
-only for the one pattern it reviewed (rule `kino_js_v1`, kino 0.19.1),
-under a version's `foreign_priv` object, which clients before 0.8.0 never
-read. kino's own builds are listed there too, so an older client compiles
-kino from source rather than install one that would lose those archives.
+only for the one pattern it reviewed (rule `kino_js_v1`, kino 0.19.1), as
+a foreign build: an entry whose `foreign_priv` list names the archives.
+kino's own builds are foreign builds too: they name kino as their
+`build.foreign_priv_target`, and place no archives.
 
-The object holds the same lists as the version (`builds`,
-`builds_with_inputs`, `builds_closure`), and inside `deterministic` its
-own. It is read only after the regular builds, and the host-native ones,
-missed, in the same mode: a project that sets
-`ERL_COMPILER_OPTIONS=deterministic` reads only the one inside
-`deterministic`, and `builds_closure` is read only where the dependency
-closure is known, as for the regular lists. Every rule above applies. A
-build there that places archives (kino's own place none) must also pass,
-before anything is downloaded:
+Foreign builds are read only after the regular and the host-native builds
+missed, with the same deterministic-sibling and closure-only rules as
+regular builds (see [The builds of a version](#the-builds-of-a-version)).
+Every rule above applies. A foreign build that places archives must also
+pass, before anything is downloaded:
 
 - its rule is one this client knows (`kino_js_v1`), else
   `foreign_priv_rule_unknown`;
@@ -488,9 +541,9 @@ before anything is downloaded:
   in the directory of one of the build's own modules, one archive per
   directory, at most 64 of them and 10 MiB in all, else `malformed entry`.
 
-A build there without archives is taken only as kino's own (it names
+A foreign build without archives is taken only as kino's own (it names
 kino as its `foreign_priv_target`); for any other package it is a
-`malformed entry`, and so is a kino build there that places archives.
+`malformed entry`, and so is a kino build that places archives.
 
 The writer is then installed after every other dependency of the run,
 writers one at a time by name, and only into a kino that nothing later in
@@ -543,24 +596,23 @@ taken at compile time. A byte copy of such a build would hold the portal
 builder's path, not yours. The portal builds such a package again at two
 more roots, unlike the first and each other in length, depth, case, spaces,
 the project dir's name and the order of the deps and build paths, and keeps
-it only when the three builds differ in those paths alone. It lists it under
-a version's `relocated` object, which clients before 0.9.0 never read, with
-a record of where each path sits: the builder's deps and build paths, the
-other two builds', and per beam every occurrence (a literal, an atom, an
-attribute, a line-table file name).
+it only when the three builds differ in those paths alone. Its entry carries
+a `relocation` record of where each path sits: the builder's deps and build
+paths, the other two builds', and per beam every occurrence (a literal, an
+atom, an attribute, a line-table file name).
 
 A package that depends on such a build is proven the same way, at the same
-three roots, and listed there too: its own beams often hold no path
+three roots, and is a relocated build too: its own beams often hold no path
 (the record names no file to rewrite), but what its compile took from the
 dependency was only proven at those roots, so every rule below holds it.
 The roots' layout is fixed: a record at any other roots is refused, and a
 portal that changed it would need a new record version.
 
-The object holds the same lists as the version (`builds`,
-`builds_with_inputs`, `builds_closure`). It is read last, after the regular,
-host-native and foreign priv lists missed, and never in deterministic mode
-(a relocated build has no deterministic sibling). Every rule above applies,
-then these, before anything is downloaded:
+Relocated builds are read last, after the regular, host-native and foreign
+priv builds missed, and never in deterministic mode (a relocated build has
+no deterministic sibling). Closure-only ones are read only where the
+dependency tree is known. Every rule above applies, then these, before
+anything is downloaded:
 
 - OTP 28 or later (`relocated_otp`): OTP 27 compresses the literal table,
   which the rewrite does not read;
@@ -600,13 +652,15 @@ files' hashes with the paths they were rewritten to. A later run keeps the
 install while your paths are those; a moved project installs it again,
 relocated to its new paths.
 
-A device never installs a relocated build, and a relocation record in any
-list but `relocated` is a `malformed entry`.
+A device never installs a relocated build.
 
 ## On a device
 
 `Precompiled.install/2` chooses builds by the same rules and the same
-release order. Before it installs any build with native code, for your
+release order, among a version's regular builds that are neither
+closure-only nor deterministic siblings: a device cannot compare a build's
+closure with the one Mix compiled your firmware with, nor tell whether your
+firmware was compiled with `ERL_COMPILER_OPTIONS=deterministic`. Before it installs any build with native code, for your
 exact release or another one, it also looks up every library the build
 needs in the device's own `/lib` and `/usr/lib`, and checks the symbol
 versions there. (A build for your exact release made before builds
