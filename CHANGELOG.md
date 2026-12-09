@@ -20,8 +20,8 @@
 * Offline bundles no longer last 24 hours only: root version 2 has an `offline` role, so a
   bundle whose `offline.json` the portal's offline key signed installs with no expiry and no
   clock (from a `file://` source only). Firmware built with 0.10.x refuses these documents.
-* Releases before 1.0 keep working with the portal until it publishes root version 3 (about
-  six months after version 2); from then on their fresh installs compile from source. Upgrade.
+* Releases before 1.0 refuse every format-3 manifest the portal serves, so they compile every
+  dependency from source. Upgrade.
 * One manifest format: the batch and an offline document name manifests in `manifests` only,
   served at `manifests/<package>.json` and `manifests/by-sha/<sha>.json` with `"format": 3`; a
   batch or offline document that carries `manifests_v2`, or a manifest without that `format`, is

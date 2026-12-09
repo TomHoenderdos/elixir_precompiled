@@ -404,9 +404,9 @@ Two more fields can mark an entry of any kind:
 
 An entry that names two kinds is malformed and never taken. So is one
 with a marker of the wrong type (a `relocation` that is not an object, a
-`foreign_priv` that is not a list, a `foreign_priv_target` that is not a
-string, a `closure_only` that is not `true` or `false`), one whose `build`
-is not an object, and one whose `target` is `host`: that is the name of a
+`foreign_priv` that is neither `null` nor a list, a `foreign_priv_target`
+that is not a string, a `closure_only` that is not `true` or `false`),
+one whose `build` is not an object, and one whose `target` is `host`: that is the name of a
 host project's own system, which no build is made for (a host-native
 build names `host_native`).
 
@@ -425,8 +425,10 @@ project:
 
 Each build of the tier is checked by every rule, and among those that
 pass the pick is the one below. When no tier hits, the line gives the
-regular tier's reason (that of its closest build, or `not built for
-VERSION` when it has none). A later tier that has builds replaces it with
+regular tier's reason (that of its closest build; when it has none,
+`not built for VERSION`, or with `ERL_COMPILER_OPTIONS` `deterministic`
+for a version that has builds without the option, `no
+ERL_COMPILER_OPTIONS=deterministic build of VERSION yet`). A later tier that has builds replaces it with
 its own closest build's reason only while the reason so far says that no
 build was made for your version or system.
 
