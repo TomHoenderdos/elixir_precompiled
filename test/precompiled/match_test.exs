@@ -33,6 +33,7 @@ defmodule Precompiled.MatchTest do
         system: {"nerves_system_rpi4", "1.31.0"},
         elixir: "1.20.3",
         otp: "29",
+        otp_full: "29.0",
         dep_env: "prod",
         config: fn _app, _path -> :error end
       },
@@ -44,6 +45,7 @@ defmodule Precompiled.MatchTest do
   @build %{
     "elixir" => "1.20.3",
     "otp" => "29",
+    "otp_compiler" => "29.0",
     "dep_env" => "prod",
     "system_version" => nil,
     "deps" => %{"spark" => %{"version" => "2.7.8", "checksum" => "SPARKOUTER"}},
@@ -70,6 +72,7 @@ defmodule Precompiled.MatchTest do
         "build" => %{
           "elixir" => "1.20.3",
           "otp" => "29",
+          "otp_compiler" => "29.0",
           "dep_env" => "prod",
           "system_version" => "1.31.0",
           "run_id" => "r",
@@ -1042,12 +1045,22 @@ defmodule Precompiled.MatchTest do
     }
 
     defp xctx(project, over \\ []),
-      do: ctx([system: {"nerves_system_rpi4", project}, otp: "28", systems: @systems] ++ over)
+      do:
+        ctx(
+          [
+            system: {"nerves_system_rpi4", project},
+            otp: "28",
+            otp_full: "28.0",
+            systems: @systems
+          ] ++
+            over
+        )
 
     # A build for another release; native ones need libc GLIBC_2.17.
     defp xbuild(version, over \\ %{}) do
       base = %{
         "otp" => "28",
+        "otp_compiler" => "28.0",
         "system_version" => version,
         "run_id" => "r" <> version,
         "native" => true,
@@ -1187,6 +1200,7 @@ defmodule Precompiled.MatchTest do
             entry()["build"]
             |> Map.merge(%{
               "otp" => "28",
+              "otp_compiler" => "28.0",
               "system_version" => "2.1.0",
               "run_id" => "r-ebin-only",
               "native" => false,

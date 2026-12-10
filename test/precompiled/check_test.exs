@@ -97,6 +97,7 @@ defmodule Precompiled.CheckTest do
       "build" => %{
         "elixir" => System.version(),
         "otp" => to_string(:erlang.system_info(:otp_release)),
+        "otp_compiler" => F.otp_compiler(),
         "system_version" => system_version,
         "run_id" => "r",
         "image_digest" => "d",
@@ -1272,12 +1273,9 @@ defmodule Precompiled.CheckTest do
       %{env | candidates: [], installed: [:ash]}
     end
 
-    defp ash_packages(f, system_version) do
-      %{
-        "ash" => %{
-          "versions" => %{"3.5.2" => %{"builds" => [good_entry(f, "ash", system_version)]}}
-        }
-      }
+    defp ash_packages(f, system_version, build_over \\ %{}) do
+      entry = update_in(good_entry(f, "ash", system_version)["build"], &Map.merge(&1, build_over))
+      %{"ash" => %{"versions" => %{"3.5.2" => %{"builds" => [entry]}}}}
     end
 
     test "a new project on a warm cache downloads no manifest and no file", %{
@@ -1369,30 +1367,149 @@ defmodule Precompiled.CheckTest do
       refute File.exists?(Path.join(lib, "ash"))
     end
 
-    # The compiler floor: a release past it (here a floor the batch raised
-    # for this VM's major, so the test holds on any OTP) never keeps a
-    # build that records no compiler release at or after the floor.
-    test "a release past the compiler floor: the installed build is removed", %{
+    # The compiler boundaries (Precompiled.OtpFloor). The build installed
+    # here records this VM's release; the runs after it say which release
+    # and compiler a compile here runs (the :otp_full and :compiler seams):
+    # `<major>.0.1` is before every shipped boundary, `<major>.50` past it.
+    defp past(), do: "#{System.otp_release()}.50"
+    defp before(), do: "#{System.otp_release()}.0.1"
+
+    defp floor_line(out, built, word, fix, running, side) do
+      text =
+        "built on OTP #{built}, #{word} the compiler fix in #{fix}; running #{running}, #{side} it"
+
+      assert out =~ ~r/ash 3\.5\.2\s+MISS\s+#{Regex.escape(text)}/
+    end
+
+    defp shipped_fix(), do: hd(Precompiled.OtpFloor.builtin()[System.otp_release()]).otp
+
+    test "a release past the compiler fix: the installed build is removed", %{
       f: f,
       config: config,
       env: env,
       lib: lib
     } do
       env = install_ash(f, config, env)
+      F.publish(f, ash_packages(f, "1.31.0"), sequence: 2)
+
+      out = run_capturing(config, env, otp_full: past(), compiler: nil)
+      assert_received {:report, {:ok, %{misses: 1}}}
+      floor_line(out, F.otp_compiler(), "before", shipped_fix(), past(), "with")
+      refute File.exists?(Path.join(lib, "ash"))
+    end
+
+    # The review's F1: a batch that raises a boundary adds one; the shipped
+    # one stays, so a user between the two never takes a build from before
+    # the shipped one.
+    test "a boundary the batch raised keeps the shipped one", %{
+      f: f,
+      config: config,
+      env: env,
+      lib: lib
+    } do
+      fresh = %{env | candidates: [hd(env.candidates)]}
+      env = install_ash(f, config, env)
       otp = System.otp_release()
-      floor = "#{otp}.99"
 
       F.publish(f, ash_packages(f, "1.31.0"),
         sequence: 2,
-        batch_extra: %{"otp_compiler_floors" => %{otp => floor}}
+        batch_extra: %{"otp_compiler_floors" => %{otp => "#{otp}.99"}}
       )
 
-      out = run_capturing(config, env, otp_full: floor)
+      out = run_capturing(config, env, otp_full: past(), compiler: nil)
+      assert_received {:report, {:ok, %{misses: 1, hits: 0}}}
+      floor_line(out, F.otp_compiler(), "before", shipped_fix(), past(), "with")
+      refute File.exists?(Path.join(lib, "ash"))
+
+      # Past the raised one too: that one decides as well.
+      raised = "#{otp}.99.1"
+      past_both = %{"otp_compiler" => "#{otp}.60"}
+
+      F.publish(f, ash_packages(f, "1.31.0", past_both),
+        sequence: 3,
+        batch_extra: %{"otp_compiler_floors" => %{otp => "#{otp}.99"}}
+      )
+
+      out = run_capturing(config, fresh, otp_full: raised, compiler: nil)
       assert_received {:report, {:ok, %{misses: 1}}}
+      floor_line(out, "#{otp}.60", "before", "#{otp}.99", raised, "with")
+    end
 
-      fix = Regex.escape("built on OTP ?, before the compiler fix in #{floor}; running #{floor}")
-      assert out =~ ~r/ash 3\.5\.2\s+MISS\s+#{fix}/
+    # The review's F4: same side both ways. A build compiled past the fix
+    # does not stand in for a compile before it.
+    test "a release before the compiler fix takes no build compiled past it", %{
+      f: f,
+      config: config,
+      env: env
+    } do
+      F.publish(f, ash_packages(f, "1.31.0", %{"otp_compiler" => past()}))
+      env = %{env | candidates: [hd(env.candidates)]}
 
+      out = run_capturing(config, env, otp_full: before(), compiler: nil)
+      assert_received {:report, {:ok, %{misses: 1}}}
+      floor_line(out, past(), "with", shipped_fix(), before(), "before")
+
+      run_capturing(config, env, otp_full: past(), compiler: nil)
+      assert_received {:report, {:ok, %{hits: 1}}}
+    end
+
+    # The review's F2: with no fresh batch, or no manifest to read, an
+    # installed build is not rechecked, but the shipped boundaries need no
+    # batch: one on the other side of one from this release is removed.
+    test "no batch: the source is unreachable", %{f: f, config: config, env: env, lib: lib} do
+      env = install_ash(f, config, env)
+      unreachable = %{config | source: "http://127.0.0.1:1/precompiled"}
+
+      out = run_capturing(unreachable, env, otp_full: before(), compiler: nil)
+      assert_received {:report, {:ok, %{fails: 1}}}
+      assert out =~ "1 installed build kept, not rechecked"
+      assert File.exists?(Path.join(lib, "ash/ebin/Elixir.X.beam"))
+
+      out = run_capturing(unreachable, env, otp_full: past(), compiler: nil)
+      assert_received {:report, {:ok, %{lines: [line]}}}
+      assert %{name: "ash", status: :miss, reason: {:toolchain_otp_compiler, _}} = line
+      floor_line(out, F.otp_compiler(), "before", shipped_fix(), past(), "with")
+      refute File.exists?(Path.join(lib, "ash"))
+    end
+
+    test "no batch: offline, the manifest no longer cached", %{
+      f: f,
+      config: config,
+      env: env,
+      lib: lib
+    } do
+      env = install_ash(f, config, env)
+      File.rm_rf!(Path.join(config.home, "manifests"))
+      File.mkdir_p!(Path.join(config.home, "manifests"))
+      offline = Map.put(config, :offline, true)
+
+      out = run_capturing(offline, env, otp_full: before(), compiler: nil)
+      assert out =~ ~r/ash 3\.5\.2\s+KEPT\s+offline: manifest not cached/
+      assert File.exists?(Path.join(lib, "ash/ebin/Elixir.X.beam"))
+      assert_received {:report, {:ok, _}}
+
+      out = run_capturing(offline, env, otp_full: past(), compiler: nil)
+      assert_received {:report, {:ok, %{misses: 1}}}
+      floor_line(out, F.otp_compiler(), "before", shipped_fix(), past(), "with")
+      refute File.exists?(Path.join(lib, "ash"))
+    end
+
+    test "no batch: an install that recorded no compiler release is removed", %{
+      f: f,
+      config: config,
+      env: env,
+      lib: lib
+    } do
+      env = install_ash(f, config, env)
+      prov = Path.join(lib, "ash/.mix/precompiled.json")
+      doc = prov |> File.read!() |> :json.decode()
+      assert doc["otp_compiler"] == F.otp_compiler()
+      File.write!(prov, :json.encode(Map.delete(doc, "otp_compiler")))
+
+      unreachable = %{config | source: "http://127.0.0.1:1/precompiled"}
+      out = run_capturing(unreachable, env, otp_full: before(), compiler: nil)
+      assert_received {:report, {:ok, %{misses: 1}}}
+      floor_line(out, "?", "?", shipped_fix(), before(), "before")
       refute File.exists?(Path.join(lib, "ash"))
     end
 

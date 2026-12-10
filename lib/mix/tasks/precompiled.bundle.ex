@@ -12,7 +12,7 @@ defmodule Mix.Tasks.Precompiled.Bundle do
   facts, and copies only what that plan needs.
 
       mix precompiled.bundle PKG[@REQ]... --out DIR (--system NAME@VSN | --pure) \\
-        --otp N --elixir V [--cpu C] [--source URL] [--root FILE]
+        --otp RELEASE --elixir V [--cpu C] [--source URL] [--root FILE]
       mix precompiled.bundle PKG[@REQ]... --out DIR --device-report FILE \\
         [--source URL] [--root FILE]
 
@@ -34,11 +34,13 @@ defmodule Mix.Tasks.Precompiled.Bundle do
   device with no Nerves system, which takes `pure_elixir` builds only),
   `--otp`, `--elixir` and `--cpu` (default `aarch64-unknown-linux-gnu`),
   with `kernel`, `stdlib`, `elixir`, `logger` and `crypto` present. `--otp`
-  takes the major (`29`) or the full release (`29.2`): a major alone plans
-  as a release before every compiler floor, so for a device at or past one
-  give the full release, or builds compiled before its fix are bundled and
-  then refused by the device. A device report names its full release
-  (`otp_full`), or, written before it did, plans as a major alone. Or they
+  is the device's full OTP release (`29.2`, as in its
+  `releases/<major>/OTP_VERSION`), not the major alone: which builds a
+  device takes depends on the side of a compiler fix its release is on.
+  A device report names its full release (`otp_full`, null when the device
+  could not read it) and its compiler application's version (`compiler`);
+  the plan reads them as the device does, and a report with neither plans
+  no build of a major with a compiler fix. Or they
   come from `--device-report FILE`, the JSON that
   `Precompiled.install(..., dry_run: true, report: path)` writes on the
   device: its system, OTP, Elixir, CPU and present apps, so the bundle
@@ -175,8 +177,19 @@ defmodule Mix.Tasks.Precompiled.Bundle do
 
   defp flags_env!(opts) do
     system = system!(opts[:system], opts[:pure])
-    otp_full = opts[:otp] || Mix.raise("precompiled.bundle: --otp N is required")
-    [otp | _] = String.split(otp_full, ".")
+    otp_full = opts[:otp] || Mix.raise("precompiled.bundle: --otp RELEASE is required")
+
+    otp =
+      case String.split(otp_full, ".") do
+        [major, _ | _] when major != "" ->
+          major
+
+        _ ->
+          Mix.raise(
+            "precompiled.bundle: --otp takes the device's full OTP release (29.2), got #{otp_full}"
+          )
+      end
+
     elixir = opts[:elixir] || Mix.raise("precompiled.bundle: --elixir V is required")
 
     present =
@@ -264,7 +277,8 @@ defmodule Mix.Tasks.Precompiled.Bundle do
          platform: string_or_nil(e["platform"]),
          arch: string_or_nil(e["arch"]),
          otp: otp,
-         otp_full: string_or_nil(e["otp_full"]) || otp,
+         otp_full: string_or_nil(e["otp_full"]),
+         compiler: string_or_nil(e["compiler"]),
          elixir: elixir,
          cpu: cpu,
          present: present,

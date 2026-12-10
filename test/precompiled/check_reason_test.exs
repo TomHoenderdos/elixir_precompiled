@@ -215,6 +215,7 @@ defmodule Precompiled.CheckReasonTest do
           %{
             "elixir" => System.version(),
             "otp" => to_string(:erlang.system_info(:otp_release)),
+            "otp_compiler" => Precompiled.OtpFloor.running_otp(),
             "system_version" => nil,
             "run_id" => "r",
             "deps" => %{},

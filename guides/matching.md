@@ -23,7 +23,7 @@ A build of a candidate is installed only when **every** rule holds.
 | --- | --- | --- | --- |
 | 1 | Target | be `pure_elixir`, or be made for your Nerves system: on the system version in `mix.lock`, or on another release of that system that provides what the build needs (see below) | native code only runs where its libraries, toolchain and OTP are |
 | 2 | Elixir | have the same major.minor as your Elixir, and a version no newer than yours | compiled Elixir runs forward within a minor, not backward |
-| 3 | OTP | have the same OTP major, and have been compiled on or after the compiler fix of that major when your OTP has it (see below) | record layouts from OTP headers are inlined at compile time, and a compiler fix changes what is compiled |
+| 3 | OTP | have the same OTP major, and have been compiled on the same side of every compiler fix of that major as your OTP (see below) | record layouts from OTP headers are inlined at compile time, and a compiler fix changes what is compiled |
 | 4 | Dependency env | be compiled in the env the dependency compiles in here (`prod`, unless your `deps` entry sets `env:`) | env changes what gets compiled |
 | 5 | Checksum | have the package checksum in your `mix.lock` | it is the exact same release |
 | 6 | Dependencies | be compiled against the versions and checksums in your `mix.lock`, of dependencies Mix loads from Hex here | macros and inlined code from dependencies are baked in |
@@ -56,9 +56,8 @@ depends on what is in the build:
   - **OTP.** The same OTP major, and the OTP the build was made on no
     newer than your release's: OTP 28.1.0 code runs on OTP 28.2.0, not
     the other way round. Versions compare part by part, so 27.3.4.1 is
-    older than 27.3.4.3. Not across a compiler fix (rule 3, below): a
-    build made on an OTP before the fix of its major misses when your
-    release has the fix.
+    older than 27.3.4.3. This compares the OTP the build runs against;
+    the OTP that compiled it is rule 3's (below), as for every build.
   - **Libraries.** Every shared library the native code needs (its
     `DT_NEEDED` entries, such as `libc.so.6` or `libstdc++.so.6`) is in
     your release.
@@ -99,33 +98,53 @@ runs on newer releases, but a release that fixes the compiler compiles
 some code differently, and the fix only reaches code compiled again. The
 OTP security release of 2026-12-09 (CVE-2026-133560: the compiler's
 destructive-update pass modified literals in place) is such a fix, so the
-client knows a floor per major:
+client knows a boundary per major:
 
-| OTP major | Compiler fix in |
-| --- | --- |
-| 27 | 27.3.4.21 |
-| 28 | 28.5.0.10 |
-| 29 | 29.2 |
+| OTP major | Compiler fix in | `compiler` application |
+| --- | --- | --- |
+| 27 | 27.3.4.21 | 8.6.1.9 |
+| 28 | 28.5.0.10 | 9.0.6.5 |
+| 29 | 29.2 | 10.0.9 |
 
-When your full OTP version (`releases/<major>/OTP_VERSION`, as rebar3
-reads it) is at or above the floor of its major, a build is used only
-when the OTP that compiled it is at or above that floor too; otherwise it
-misses with `built on OTP 28.5.0.2, before the compiler fix in 28.5.0.10;
-running 28.5.0.10` (`toolchain_otp_compiler`). On an OTP below the floor
-nothing changes. The OTP that compiled a build is its `build.otp_compiler`,
-or for a host-native build its `build.otp_full`; a system build's
-`otp_full` is the Nerves system's release and does not count. A build that
-records neither misses on a fixed OTP (`built on OTP ?, ...`), and when
-your own full version cannot be read, only builds compiled at or above
-the floor are used. The same floor applies where `otp_full` is compared
-for another release of your system (rule 1) and for a host-native build,
-and on a device, against the device's own release (or, when that cannot
-be read, its release's OTP in the systems table).
+A build is used only when the OTP that compiled it is on the same side of
+every boundary of its major as your own compile, both ways: a build
+compiled before the fix never stands in for your compile on a fixed OTP
+(`built on OTP 28.5.0.2, before the compiler fix in 28.5.0.10; running
+28.5.0.10, with it`), and a build compiled with the fix never stands in
+for your compile on an OTP without it (`built on OTP 29.2, with the
+compiler fix in 29.2; running 29.1.3, before it`). Both are
+`toolchain_otp_compiler`. The fixed build would be the safer code, but it
+is not the bytes your own compile produces, which is what this library
+promises.
+
+Your side is read from the running `compiler` application's version,
+which is what compiles and which `otp_patch_apply` can update on its own;
+else from your full OTP release (`releases/<major>/OTP_VERSION`). A
+release marked patched (`29.1**`) says nothing, as the compiler may have
+been patched, and a Mix release (a Nerves device) has no such file, so
+there the `compiler` application decides. The OTP that compiled a build is
+its `build.otp_compiler`, or for a host-native build its `build.otp_full`;
+a system build's `otp_full` is the Nerves system's release and does not
+count.
+
+A side that cannot be read is on neither side: a build that records no
+compiler release, or a machine whose compiler and release cannot be read,
+misses on every major with a boundary (`built on OTP ?, ? the compiler
+fix in 29.2; ...`). The same rule holds on a device, where the device's
+own compiler application, else its release's OTP in the systems table,
+is your side.
+
+An installed build is held to the shipped boundaries even with no batch
+to recheck it against (the source unreachable, or offline without its
+manifest cached): its install records the OTP that compiled it, and one
+on the other side of a boundary from your compile is removed, so Mix
+compiles it. An install that recorded none is removed too.
 
 The batch may carry a signed `otp_compiler_floors` map (`{"28":
-"28.5.0.12"}`) for a later fix. It can only raise a floor: per major the
-higher of the batch's and the client's is used, and an entry that is not
-a major mapped to a release of that major is ignored.
+"28.5.0.12"}`) for a later fix. Each entry adds a boundary above the ones
+the major has, judged by the release; it never replaces or removes one,
+so the shipped boundaries always hold. An entry that is not a major
+mapped to a release of that major above its boundaries is ignored.
 
 **Rule 6, dependencies.** Three parts:
 
@@ -541,7 +560,7 @@ target holds, and also:
 - it was made for your machine's triple, with glibc (musl and macOS hosts
   have no triple, and miss);
 - its OTP major is yours and its full OTP version no newer than yours,
-  and not before the compiler fix of its major when yours has it (rule 3);
+  and it was compiled on your side of every compiler fix (rule 3);
 - its NIF version is no newer than your VM's (an exact-origin build's:
   equal);
 - every library its `.so` files need is found on your machine

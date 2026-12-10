@@ -51,6 +51,7 @@ defmodule Precompiled.HostNativeMatchTest do
         system: {"host", ""},
         elixir: "1.20.3",
         otp: "28",
+        otp_full: "28.0",
         dep_env: "prod",
         config: fn _app, _path -> :error end,
         host_native: host(c)
@@ -68,6 +69,7 @@ defmodule Precompiled.HostNativeMatchTest do
           "libc" => "glibc",
           "elixir" => "1.20.3",
           "otp" => "28",
+          "otp_compiler" => "28.0",
           "otp_full" => "28.1",
           "nif_version" => "2.17",
           "dep_env" => "prod",

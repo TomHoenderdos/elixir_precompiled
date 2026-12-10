@@ -25,6 +25,8 @@ defmodule Precompiled.DeviceFixture do
       %{
         "elixir" => Map.get(opts, :elixir, "1.20.3"),
         "otp" => Map.get(opts, :otp, "29"),
+        # Before the compiler fix, as env/1's device.
+        "otp_compiler" => Map.get(opts, :otp_compiler, "29.1.3"),
         "dep_env" => "prod",
         "system_version" => Map.get(opts, :system_version),
         "deps" => Map.get(opts, :deps, %{}),
@@ -33,7 +35,7 @@ defmodule Precompiled.DeviceFixture do
         "run_id" => Map.get(opts, :run_id, "r1"),
         "mix_target" => "host"
       }
-      |> drop_nil(["elixir", "package_checksum"])
+      |> drop_nil(["elixir", "package_checksum", "otp_compiler"])
       |> then(fn b ->
         if is_nil(opts[:declared]), do: b, else: Map.put(b, "declared", opts[:declared])
       end)
@@ -81,6 +83,7 @@ defmodule Precompiled.DeviceFixture do
         system: {"nerves_system_rpi4", "2.2.1"},
         otp: "29",
         otp_full: "29.1.3",
+        compiler: nil,
         elixir: "1.20.3",
         cpu: "aarch64-unknown-linux-gnu",
         present: present,
@@ -304,6 +307,7 @@ defmodule Precompiled.DeviceFixture do
     build(
       elixir: System.version(),
       otp: System.otp_release(),
+      otp_compiler: Precompiled.OtpFloor.running_otp(),
       checksum: "sum-#{app}",
       deps: dep_map,
       run_id: "r-#{app}-#{vsn}",
@@ -488,6 +492,7 @@ defmodule Precompiled.DeviceFixture do
         "native" => true,
         "otp" => "29",
         "otp_full" => "29.1.3",
+        "otp_compiler" => "29.1.3",
         "package_checksum" => "22af71092b9c81e6156f77354b3a860a530dc08c48806fb249cb87d82acf7dd6",
         "portable" => true,
         "run_id" => "circuits_gpio-2.3.1-1795991062916",
@@ -612,6 +617,7 @@ defmodule Precompiled.DeviceFixture do
         "native" => true,
         "otp" => "29",
         "otp_full" => "29.1.3",
+        "otp_compiler" => "29.1.3",
         "package_checksum" => "b57f7f0a3344d21a58d025b76ab17bc441ee3bc568b93d98016242f047823537",
         "portable" => true,
         "run_id" => "circuits_i2c-2.1.1-1795991066476",
@@ -717,6 +723,7 @@ defmodule Precompiled.DeviceFixture do
         "native" => true,
         "otp" => "29",
         "otp_full" => "29.1.3",
+        "otp_compiler" => "29.1.3",
         "package_checksum" => "a3a4b82bfe4df9b6c7d1626ece9b630a3d8ab3efde589bd1039e364c958e8b2a",
         "portable" => true,
         "run_id" => "circuits_uart-1.7.0-1795991062916",

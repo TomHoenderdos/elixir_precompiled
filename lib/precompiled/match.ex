@@ -49,13 +49,15 @@ defmodule Precompiled.Match do
           # (Precompiled.ProbeInputs.view/3); nil when unknown, and then
           # every probe item misses.
           optional(:probe) => map() | nil,
-          # The full OTP release a compile here runs (OtpFloor.running/0),
-          # nil when unreadable; Check always sets it. Absent (tests), the
-          # major in `otp` stands in, below every compiler floor.
+          # What a compile here runs (OtpFloor.running/0): the full OTP
+          # release and the compiler application's version, each nil or
+          # absent when unknown, and then no build of a major with a
+          # compiler boundary passes.
           optional(:otp_full) => String.t() | nil,
-          # The compiler floors (OtpFloor.floors/1 of the batch's); absent
-          # or nil, the shipped ones.
-          optional(:otp_floors) => %{String.t() => String.t()} | nil,
+          optional(:compiler) => String.t() | nil,
+          # The compiler boundaries (OtpFloor.floors/1 of the batch's);
+          # absent or nil, the shipped ones.
+          optional(:otp_floors) => OtpFloor.floors() | nil,
           name: String.t(),
           version: String.t(),
           lock_entry: tuple(),
@@ -728,7 +730,7 @@ defmodule Precompiled.Match do
       build_rules(build, b, ctx) ++
       [
         fn -> present_reason(b, "compile_inputs") end,
-        fn -> otp_full_reason(b["otp_full"], host.otp_full, ctx) end,
+        fn -> otp_full_reason(b["otp_full"], host.otp_full) end,
         fn -> HostNative.nif_reason(b["nif_version"], host.nif_version) end,
         fn -> HostNative.needs_reason(b, host) end,
         fn -> HostNative.origins_reason(b["origins"], host.deps_path, ctx.name) end,
@@ -739,18 +741,15 @@ defmodule Precompiled.Match do
 
   defp malformed(), do: {:miss, Reason.new(:malformed_entry, [], "malformed entry")}
 
-  # otp_minor/3 against this machine's own release, said as such.
-  defp otp_full_reason(built, running, ctx) when is_binary(built) do
-    case otp_minor(built, running, otp_floors(ctx)) do
-      {:miss, %Reason{code: :toolchain_otp_minor} = r} ->
-        {:miss, %{r | text: "built on OTP #{built}, running #{running || "?"}"}}
-
-      other ->
-        other
+  # otp_minor/2 against this machine's own release, said as such.
+  defp otp_full_reason(built, running) when is_binary(built) do
+    case otp_minor(built, running) do
+      {:miss, r} -> {:miss, %{r | text: "built on OTP #{built}, running #{running || "?"}"}}
+      ok -> ok
     end
   end
 
-  defp otp_full_reason(_built, _running, _ctx), do: malformed()
+  defp otp_full_reason(_built, _running), do: malformed()
 
   # Every rule but the target's, which decides what a build was made for.
   defp build_rules(build, b, ctx) do
@@ -808,21 +807,17 @@ defmodule Precompiled.Match do
     ]
   end
 
-  # Rule 3's second half, the compiler floor (Precompiled.OtpFloor): the
-  # release that compiled the build against the one a compile here runs.
-  defp compiler_reason(build, ctx),
-    do:
-      OtpFloor.check(
-        OtpFloor.built(build),
-        Map.get(ctx, :otp_full, ctx.otp),
-        ctx.otp,
-        otp_floors(ctx)
-      )
+  # Rule 3's second half, the compiler boundaries (Precompiled.OtpFloor):
+  # the release that compiled the build against what a compile here runs.
+  defp compiler_reason(build, ctx) do
+    running = %{otp: Map.get(ctx, :otp_full), compiler: Map.get(ctx, :compiler)}
+    OtpFloor.check(OtpFloor.built(build), running, ctx.otp, otp_floors(ctx))
+  end
 
   @doc false
-  # The compiler floors a ctx carries (`otp_floors`), else the shipped
+  # The compiler boundaries a ctx carries (`otp_floors`), else the shipped
   # ones. The device's rules read them too.
-  @spec otp_floors(map()) :: %{String.t() => String.t()}
+  @spec otp_floors(map()) :: OtpFloor.floors()
   def otp_floors(ctx), do: Map.get(ctx, :otp_floors) || OtpFloor.builtin()
 
   # Rules 1 to 5 are shared with the device layer (Precompiled.Device.Rules), so both print the same text.
@@ -855,7 +850,7 @@ defmodule Precompiled.Match do
           else: :ok
 
       b["native"] == true and b["portable"] == true and is_map(ctx[:systems]) ->
-        abi_match(t, b, project, ctx.systems, otp_floors(ctx))
+        abi_match(t, b, project, ctx.systems)
 
       true ->
         target_reason(t, b["system_version"], {t, project})
@@ -865,11 +860,11 @@ defmodule Precompiled.Match do
   # A release the portal knows only from Hex (its toolchain requirement's
   # series, no OTP or library table yet) is not known well enough to judge,
   # whatever its series: unknown, before the series and OTP are compared.
-  defp abi_match(t, b, project, systems, floors) do
+  defp abi_match(t, b, project, systems) do
     case get_in(systems, [t, project]) do
       %{"otp" => otp, "libs" => libs} = proj when not is_nil(otp) and not is_nil(libs) ->
         with :ok <- same_series(t, b, project, proj),
-             :ok <- otp_minor(b["otp_full"], proj["otp"], floors) do
+             :ok <- otp_minor(b["otp_full"], proj["otp"]) do
           libs(b, proj, t, project)
         end
 
@@ -906,16 +901,16 @@ defmodule Precompiled.Match do
   # The OTP the build was made on must be the release's major, at or below
   # its version: newer OTP releases load older code, not the reverse. OTP
   # maintenance releases have four parts (27.3.4.1), so versions compare as
-  # integer lists padded with zeros to the same length. Not across a
-  # compiler floor (Precompiled.OtpFloor): a build made before the floor
-  # of its major misses on a release at or after it.
-  defp otp_minor(built, running, floors) do
+  # integer lists padded with zeros to the same length. This compares the
+  # OTP a build runs against, not its compiler: rule 3 judges that
+  # (compiler_reason/2).
+  defp otp_minor(built, running) do
     with {:ok, [bmaj | _] = b} <- otp_parts(built),
          {:ok, [rmaj | _] = r} <- otp_parts(running),
          true <- bmaj == rmaj,
          {b, r} = pad(b, r),
          true <- b <= r do
-      OtpFloor.check(built, running, bmaj, floors)
+      :ok
     else
       _ -> {:miss, Reason.new(:toolchain_otp_minor, [built || "?", running || "?"])}
     end

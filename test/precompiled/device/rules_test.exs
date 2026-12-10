@@ -1129,62 +1129,74 @@ defmodule Precompiled.Device.RulesTest do
 
   defp enc(term), do: Base.url_encode64(:erlang.term_to_binary(term), padding: false)
 
-  # The compiler floor (OTP 29.2): on a device as on the host, a build
-  # compiled before the fix never stands in for a compile on a fixed
-  # release, the device's own (Device.Env's otp_full, else its release's
-  # OTP in the systems table).
-  describe "the compiler floor" do
-    @floor_text "built on OTP 29.1.3, before the compiler fix in 29.2; running 29.2"
+  # The compiler boundary (OTP 29.2, compiler 10.0.9): on a device as on
+  # the host, a build stands in only for a compile on its own side of it,
+  # both ways. A compile on the device runs its compiler application, and
+  # its own release, else its release's OTP in the systems table. The
+  # fixture device runs 29.1.3, and its builds record 29.1.3.
+  describe "the compiler boundary" do
+    defp compiled(release), do: build(otp_compiler: release)
 
-    test "a build compiled before the floor misses on a device at or above it" do
-      pre = put_in(build()["build"]["otp_compiler"], "29.1.3")
-      fixed = put_in(build()["build"]["otp_compiler"], "29.2")
+    test "a build on the other side of it misses, both ways" do
+      fixed = env(otp_full: "29.2")
 
-      assert {:miss, @floor_text, 3} = Rules.check(pre, "x", ctx(env: env(otp_full: "29.2")))
+      assert {:miss,
+              "built on OTP 29.1.3, before the compiler fix in 29.2; running 29.2, with it", 3} =
+               Rules.check(compiled("29.1.3"), "x", ctx(env: fixed))
 
-      assert {:miss, "built on OTP 29.1.3, before the compiler fix in 29.2; running 29.2.1", 3} =
-               Rules.check(pre, "x", ctx(env: env(otp_full: "29.2.1")))
+      assert {:ok, _} = Rules.check(compiled("29.2"), "x", ctx(env: fixed))
+      assert {:ok, _} = Rules.check(compiled("29.1.3"), "x", ctx())
 
-      assert {:ok, _} = Rules.check(fixed, "x", ctx(env: env(otp_full: "29.2")))
-      assert {:ok, _} = Rules.check(pre, "x", ctx(env: env(otp_full: "29.1.3")))
+      assert {:miss,
+              "built on OTP 29.2, with the compiler fix in 29.2; running 29.1.3, before it", 3} =
+               Rules.check(compiled("29.2"), "x", ctx())
     end
 
-    test "a build that records no compiler release misses on a device at or above it" do
-      assert {:miss, "built on OTP ?, before the compiler fix in 29.2; running 29.2", 3} =
-               Rules.check(build(), "x", ctx(env: env(otp_full: "29.2")))
-
-      assert {:ok, _} = Rules.check(build(), "x", ctx())
+    test "a build that records no compiler release misses on either side" do
+      for env <- [env(), env(otp_full: "29.2")] do
+        assert {:miss, "built on OTP ?, ? the compiler fix in 29.2; " <> _, 3} =
+                 Rules.check(build(otp_compiler: nil), "x", ctx(env: env))
+      end
     end
 
-    test "without its own release the device reads its release's OTP from the systems table" do
+    # The review's F6: a Mix release has no OTP_VERSION, so a device's own
+    # release is unknown; its compiler application is known, and decides.
+    test "a device with no release of its own is judged by its compiler" do
+      no_release = fn compiler -> env(otp_full: nil, compiler: compiler) end
+
+      assert {:ok, _} = Rules.check(compiled("29.2"), "x", ctx(env: no_release.("10.0.9")))
+
+      assert {:miss,
+              "built on OTP 29.1.3, before the compiler fix in 29.2; running compiler-10.0.9, with it",
+              3} = Rules.check(compiled("29.1.3"), "x", ctx(env: no_release.("10.0.9")))
+
+      assert {:ok, _} = Rules.check(compiled("29.1.3"), "x", ctx(env: no_release.("10.0.8")))
+    end
+
+    test "without either, the release's OTP in the systems table decides" do
       systems = fn otp ->
         %{"nerves_system_rpi4" => %{"2.2.1" => %{"otp" => otp, "libs" => %{}}}}
       end
 
-      no_full = env(otp_full: nil)
+      unknown = env(otp_full: nil, compiler: nil)
 
-      assert {:miss, @floor_text, 3} =
-               Rules.check(
-                 put_in(build()["build"]["otp_compiler"], "29.1.3"),
-                 "x",
-                 ctx(env: no_full, systems: systems.("29.2"))
-               )
-
-      assert {:ok, _} = Rules.check(build(), "x", ctx(env: no_full, systems: systems.("29.1")))
-
-      # Neither: the release is unknown, and only a build at the floor passes.
-      assert {:miss, "built on OTP ?, before the compiler fix in 29.2; running ?", 3} =
-               Rules.check(build(), "x", ctx(env: no_full))
+      assert {:miss,
+              "built on OTP 29.1.3, before the compiler fix in 29.2; running 29.2, with it", 3} =
+               Rules.check(compiled("29.1.3"), "x", ctx(env: unknown, systems: systems.("29.2")))
 
       assert {:ok, _} =
-               Rules.check(
-                 put_in(build()["build"]["otp_compiler"], "29.2"),
-                 "x",
-                 ctx(env: no_full)
-               )
+               Rules.check(compiled("29.1.3"), "x", ctx(env: unknown, systems: systems.("29.1")))
+
+      # Neither: unknown, and nothing passes.
+      for release <- ["29.1.3", "29.2"] do
+        assert {:miss, "built on OTP " <> _, 3} =
+                 Rules.check(compiled(release), "x", ctx(env: unknown))
+      end
     end
 
-    test "a native build for another release whose OTP is before the floor misses" do
+    # The review's F5: across releases the table's OTP is compared as
+    # before; rule 3 judges the compiler.
+    test "a native build for another release is judged by its compiler" do
       tc = "nerves_toolchain_aarch64_nerves_linux_gnu"
 
       systems = %{
@@ -1197,8 +1209,8 @@ defmodule Precompiled.Device.RulesTest do
         }
       }
 
-      xbuild = fn otp_full ->
-        b = build(target: "nerves_system_rpi4", system_version: "2.2.0")
+      xbuild = fn otp_full, compiler ->
+        b = build(target: "nerves_system_rpi4", system_version: "2.2.0", otp_compiler: compiler)
 
         update_in(
           b["build"],
@@ -1206,7 +1218,6 @@ defmodule Precompiled.Device.RulesTest do
             "native" => true,
             "portable" => true,
             "otp_full" => otp_full,
-            "otp_compiler" => "29.2",
             "toolchain" => %{"package" => tc, "version" => "15.3.1"},
             "elf" => %{"needs" => %{"libc.so.6" => ["GLIBC_2.17"]}}
           })
@@ -1215,57 +1226,27 @@ defmodule Precompiled.Device.RulesTest do
 
       ctx = ctx(env: env(otp_full: "29.2"), systems: systems)
 
-      assert {:miss, @floor_text, 0} = Rules.check(xbuild.("29.1.3"), "x", ctx)
-      assert {:ok, _} = Rules.check(xbuild.("29.2"), "x", ctx)
+      assert {:ok, _} = Rules.check(xbuild.("29.1.3", "29.2"), "x", ctx)
+
+      assert {:miss,
+              "built on OTP 29.1.3, before the compiler fix in 29.2; running 29.2, with it", 3} =
+               Rules.check(xbuild.("29.1.3", "29.1.3"), "x", ctx)
     end
 
-    test "a floor the batch raised applies" do
-      fixed = put_in(build()["build"]["otp_compiler"], "29.2")
+    test "a boundary the batch raised adds to the shipped one" do
+      floors = Precompiled.OtpFloor.floors(%{"29" => "29.3"})
+      between = ctx(env: env(otp_full: "29.2.5"), otp_floors: floors)
 
-      raised =
-        ctx(
-          env: env(otp_full: "29.3"),
-          otp_floors: Precompiled.OtpFloor.floors(%{"29" => "29.3"})
-        )
+      assert {:miss, "built on OTP 29.1.3, before the compiler fix in 29.2; " <> _, 3} =
+               Rules.check(compiled("29.1.3"), "x", between)
 
-      assert {:miss, "built on OTP 29.2, before the compiler fix in 29.3; running 29.3", 3} =
-               Rules.check(fixed, "x", raised)
+      assert {:ok, _} = Rules.check(compiled("29.2.1"), "x", between)
 
-      assert {:ok, _} = Rules.check(fixed, "x", ctx(env: env(otp_full: "29.3")))
+      past = ctx(env: env(otp_full: "29.3"), otp_floors: floors)
 
-      # And to a native build for another release, through the table.
-      tc = "nerves_toolchain_aarch64_nerves_linux_gnu"
-
-      systems = %{
-        "nerves_system_rpi4" => %{
-          "2.2.1" => %{
-            "toolchain" => %{"package" => tc, "version" => "15.3.2", "series" => "15.3"},
-            "otp" => "29.3",
-            "libs" => %{"libc.so.6" => ["GLIBC_2.17"]}
-          }
-        }
-      }
-
-      b = build(target: "nerves_system_rpi4", system_version: "2.2.0")
-
-      xbuild =
-        update_in(
-          b["build"],
-          &Map.merge(&1, %{
-            "native" => true,
-            "portable" => true,
-            "otp_full" => "29.2",
-            "otp_compiler" => "29.3",
-            "toolchain" => %{"package" => tc, "version" => "15.3.1"},
-            "elf" => %{"needs" => %{"libc.so.6" => ["GLIBC_2.17"]}}
-          })
-        )
-
-      assert {:miss, "built on OTP 29.2, before the compiler fix in 29.3; running 29.3", 0} =
-               Rules.check(xbuild, "x", Map.put(raised, :systems, systems))
-
-      assert {:ok, _} =
-               Rules.check(xbuild, "x", ctx(env: env(otp_full: "29.3"), systems: systems))
+      assert {:miss,
+              "built on OTP 29.2.1, before the compiler fix in 29.3; running 29.3, with it", 3} =
+               Rules.check(compiled("29.2.1"), "x", past)
     end
   end
 end

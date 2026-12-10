@@ -83,6 +83,7 @@ defmodule Precompiled.HexPackageTest do
       "build" => %{
         "elixir" => System.version(),
         "otp" => to_string(:erlang.system_info(:otp_release)),
+        "otp_compiler" => Precompiled.OtpFloor.running_otp(),
         "system_version" => "1.31.0",
         "run_id" => "r",
         "image_digest" => "d",
@@ -150,6 +151,7 @@ defmodule Precompiled.HexPackageTest do
       system: {"nerves_system_rpi4", "1.31.0"},
       elixir: System.version(),
       otp: to_string(:erlang.system_info(:otp_release)),
+      otp_full: Precompiled.OtpFloor.running_otp(),
       dep_env: "prod",
       config: fn _, _ -> :error end
     }

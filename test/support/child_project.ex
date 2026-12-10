@@ -164,6 +164,7 @@ defmodule Precompiled.ChildProject do
       "build" => %{
         "elixir" => System.version(),
         "otp" => to_string(:erlang.system_info(:otp_release)),
+        "otp_compiler" => Precompiled.OtpFloor.running_otp(),
         "run_id" => "r",
         "image_digest" => "d",
         "deps" => %{},

@@ -21,6 +21,7 @@ defmodule Precompiled.MatchReasonTest do
         system: {"nerves_system_rpi4", "1.31.0"},
         elixir: "1.20.3",
         otp: "29",
+        otp_full: "29.0",
         dep_env: "prod",
         config: fn _app, _path -> :error end
       },
@@ -34,6 +35,7 @@ defmodule Precompiled.MatchReasonTest do
       %{
         "elixir" => "1.20.3",
         "otp" => "29",
+        "otp_compiler" => "29.0",
         "dep_env" => "prod",
         "system_version" => "1.31.0",
         "run_id" => "r",

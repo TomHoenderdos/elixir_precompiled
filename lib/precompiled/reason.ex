@@ -100,7 +100,7 @@ defmodule Precompiled.Reason do
     system_info_differs: "built where {0} is {1}, this VM has {2}",
     nif_version_differs: "built for NIF {0}, this VM has {1}",
     closure_unknown: "the dependency tree Mix loads here is unknown; no closure to compare",
-    toolchain_otp_compiler: "built on OTP {0}, before the compiler fix in {1}; running {2}"
+    toolchain_otp_compiler: "built on OTP {0}, {1} the compiler fix in {2}; running {3}, {4} it"
   ]
 
   # A device has no project, only the firmware it runs: where a template

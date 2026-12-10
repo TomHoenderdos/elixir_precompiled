@@ -56,6 +56,7 @@ defmodule Precompiled.RelocatedMatchTest do
         "build" => %{
           "elixir" => "1.20.3",
           "otp" => "29",
+          "otp_compiler" => "29.0",
           "system_version" => nil,
           "run_id" => "r",
           "image_digest" => "d",
@@ -84,6 +85,7 @@ defmodule Precompiled.RelocatedMatchTest do
         system: {"host", ""},
         elixir: "1.20.3",
         otp: "29",
+        otp_full: "29.0",
         dep_env: "prod",
         config: fn _app, _path -> :error end,
         machine_env: fn _ -> nil end,
@@ -135,10 +137,13 @@ defmodule Precompiled.RelocatedMatchTest do
   end
 
   test "OTP before 28 never takes one: relocated_otp" do
-    build = put_in(relocated_build()["build"]["otp"], "27")
+    build =
+      relocated_build()["build"]
+      |> Map.merge(%{"otp" => "27", "otp_compiler" => "27.0"})
+      |> then(&Map.put(relocated_build(), "build", &1))
 
     assert {:miss, %{code: :relocated_otp}} =
-             Match.select_reason(only_relocated(build), ctx(%{otp: "27"}))
+             Match.select_reason(only_relocated(build), ctx(%{otp: "27", otp_full: "27.0"}))
   end
 
   test "a record without the second or third build's roots is refused" do

@@ -114,6 +114,7 @@ defmodule Precompiled.HostNativeCheckTest do
           %{
             "elixir" => System.version(),
             "otp" => otp(),
+            "otp_compiler" => Precompiled.OtpFloor.running_otp(),
             "dep_env" => "prod",
             "deps" => %{},
             "compile_env" => [],
@@ -134,7 +135,7 @@ defmodule Precompiled.HostNativeCheckTest do
         %{
           "triple" => "aarch64-linux-gnu",
           "libc" => "glibc",
-          "otp_full" => otp(),
+          "otp_full" => otp() <> ".0",
           "nif_version" => "2.16",
           "mix_target" => "host",
           "compile_inputs" => [],

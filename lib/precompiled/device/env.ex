@@ -23,6 +23,7 @@ defmodule Precompiled.Device.Env do
     :arch,
     :otp,
     :otp_full,
+    :compiler,
     :elixir,
     :cpu,
     :mix_target,
@@ -37,6 +38,7 @@ defmodule Precompiled.Device.Env do
           arch: String.t() | nil,
           otp: String.t(),
           otp_full: String.t() | nil,
+          compiler: String.t() | nil,
           elixir: String.t(),
           cpu: String.t(),
           mix_target: String.t() | nil,
@@ -56,9 +58,12 @@ defmodule Precompiled.Device.Env do
       platform: kv["nerves_fw_platform"],
       arch: kv["nerves_fw_architecture"],
       otp: Keyword.get_lazy(opts, :otp, fn -> to_string(:erlang.system_info(:otp_release)) end),
-      # The full release (29.2), which the compiler floor reads; nil when
-      # the release's OTP_VERSION cannot be read.
-      otp_full: Keyword.get_lazy(opts, :otp_full, &Precompiled.OtpFloor.running/0),
+      # The full release (29.2) and the compiler application's version,
+      # which the compiler boundaries read (OtpFloor.running/0); a Mix
+      # release has no OTP_VERSION, so on a device the compiler (an
+      # application Elixir needs) is what is known.
+      otp_full: Keyword.get_lazy(opts, :otp_full, &Precompiled.OtpFloor.running_otp/0),
+      compiler: Keyword.get_lazy(opts, :compiler, &Precompiled.OtpFloor.running_compiler/0),
       elixir: Keyword.get_lazy(opts, :elixir, &System.version/0),
       cpu:
         Keyword.get_lazy(opts, :cpu, fn ->

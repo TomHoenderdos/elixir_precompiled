@@ -45,8 +45,9 @@ defmodule Precompiled.Check do
   #   `CompileEnv.lookup/2`);
   # - `:toolchain`: `{elixir, otp}` in place of the running ones: it lets a
   #   test change the toolchain under an unchanged batch;
-  # - `:otp_full`: the full OTP release in place of this VM's
-  #   (`OtpFloor.running/0`), which the compiler floor reads;
+  # - `:otp_full` and `:compiler`: the full OTP release and the compiler
+  #   application's version in place of this VM's (`OtpFloor.running/0`),
+  #   which the compiler boundaries read;
   # - `:native_host`: the machine host-native builds are matched against
   #   (`HostNative.host/0`) in place of this one.
   @spec check(map(), Env.t(), keyword()) :: :nothing_to_do | {:ok, report()}
@@ -197,7 +198,8 @@ defmodule Precompiled.Check do
         {System.version(), to_string(:erlang.system_info(:otp_release))}
       end)
     )
-    |> Map.put(:otp_full, seam(opts, :otp_full, &Precompiled.OtpFloor.running/0))
+    |> Map.put(:otp_full, seam(opts, :otp_full, &Precompiled.OtpFloor.running_otp/0))
+    |> Map.put(:compiler, seam(opts, :compiler, &Precompiled.OtpFloor.running_compiler/0))
   end
 
   # A test seam's value, else `default`'s. The client re-review's R8: only
@@ -307,13 +309,28 @@ defmodule Precompiled.Check do
   # installed writer is kept only as kept_writer/4 decides: kino settled
   # (installed and kept here, or Mix-built and current, and not removed)
   # and its archives on disk.
+  #
+  # Except across a compiler boundary: the shipped boundaries need no batch,
+  # and an installed build on the other side of one from what a compile
+  # here runs is removed (installed_floor/3).
   defp refused_lines(candidates, installed, removed, config, env, why) do
+    {installed, floored} =
+      Enum.reduce(installed, {[], []}, fn dep, {keep, floored} ->
+        case installed_floor(dep, config, env) do
+          :ok -> {keep ++ [dep], floored}
+          {:miss, r} -> {keep, floored ++ [revoke(dep, env, revoke_line(dep, :miss, r))]}
+        end
+      end)
+
+    removed = removed ++ Enum.map(floored, & &1.name)
+
     outcomes =
       Map.merge(Map.new(candidates, &{&1.name, :missed}), Map.new(installed, &{&1.name, :kept}))
 
     state = fn -> target_state(outcomes, removed, env) end
 
     Enum.map(candidates, &revoke_line(&1, :fail, Reason.of_batch_error(why))) ++
+      floored ++
       Enum.map(installed, fn dep ->
         case recorded_foreign(env.build_lib, dep.name) do
           nil ->
@@ -913,6 +930,9 @@ defmodule Precompiled.Check do
                 path: Fetch.manifest_dir(),
                 sequence: batch.sequence,
                 files_sha256: Match.files_hash(entry),
+                # The release that compiled it, for a run with no batch
+                # to recheck it against (installed_floor/3).
+                otp_compiler: Precompiled.OtpFloor.built(entry),
                 source: Map.get(config, :source)
               },
               entry
@@ -935,7 +955,7 @@ defmodule Precompiled.Check do
           result =
             result
             |> unreachable(replacing? and sha == installed_sha)
-            |> verify_kept(candidate, env, config_fun)
+            |> verify_kept(candidate, config, env, config_fun)
 
           if replacing? and not stays?(result), do: _ = remove(env.build_lib, sname)
           line_and_outcome(result, line_for(base, result), candidate, env)
@@ -1002,19 +1022,34 @@ defmodule Precompiled.Check do
 
   defp scan_in_time(_reads), do: :ok
 
-  # Kept without a recheck, the installed .app is still read against
-  # today's config, as keep/4 reads it for a rechecked build.
-  defp verify_kept({:kept_unchecked, _} = kept, candidate, env, config_fun) do
+  # Kept without a recheck, the installed build is still held to the
+  # shipped compiler boundaries (installed_floor/3), and its .app read
+  # against today's config, as keep/4 reads it for a rechecked build.
+  defp verify_kept({:kept_unchecked, _} = kept, candidate, config, env, config_fun) do
     sname = Atom.to_string(candidate.name)
     app = Path.join([env.build_lib, sname, "ebin", sname <> ".app"])
 
-    case verify_app(app, sname, candidate.version, config_fun) do
-      :ok -> kept
+    with :ok <- installed_floor(candidate, config, env),
+         :ok <- verify_app(app, sname, candidate.version, config_fun) do
+      kept
+    else
+      {:miss, %Reason{}} = miss -> miss
       fail -> Reason.of_install(fail)
     end
   end
 
-  defp verify_kept(result, _candidate, _env, _config_fun), do: result
+  defp verify_kept(result, _candidate, _config, _env, _config_fun), do: result
+
+  # An installed build, kept with no batch or manifest to recheck it
+  # against, judged by the shipped compiler boundaries alone: the release
+  # its provenance records as its compiler's (none recorded is unknown)
+  # against what a compile here runs.
+  defp installed_floor(dep, config, env) do
+    {_elixir, otp} = config.toolchain
+    running = %{otp: Map.get(config, :otp_full), compiler: Map.get(config, :compiler)}
+    built = provenance_field(env.build_lib, dep.name, "otp_compiler")
+    Precompiled.OtpFloor.check(built, running, otp, Precompiled.OtpFloor.builtin())
+  end
 
   # A replaced install that neither stayed nor hit is removed: Mix compiles
   # it.
@@ -1119,6 +1154,7 @@ defmodule Precompiled.Check do
       elixir: elixir,
       otp: otp,
       otp_full: Map.get(config, :otp_full),
+      compiler: Map.get(config, :compiler),
       otp_floors: Map.get(config, :otp_floors) || Precompiled.OtpFloor.builtin(),
       dep_env: Map.get(candidate, :dep_env, "prod"),
       config: config_fun,

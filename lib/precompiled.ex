@@ -1220,6 +1220,7 @@ defmodule Precompiled do
         "arch" => env.arch || :null,
         "otp" => env.otp,
         "otp_full" => env.otp_full || :null,
+        "compiler" => env.compiler || :null,
         "elixir" => env.elixir,
         "cpu" => env.cpu,
         "present" => Map.new(env.present, fn {app, info} -> {Atom.to_string(app), info.vsn} end)

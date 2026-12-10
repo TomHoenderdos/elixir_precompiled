@@ -96,6 +96,7 @@ defmodule Precompiled.EnvDepsTest do
       system: {"host", ""},
       elixir: "1.20.3",
       otp: "29",
+      otp_full: "29.0",
       dep_env: "prod",
       config: fn _app, _path -> :error end
     }
@@ -104,6 +105,7 @@ defmodule Precompiled.EnvDepsTest do
       build = %{
         "elixir" => "1.20.3",
         "otp" => "29",
+        "otp_compiler" => "29.0",
         "dep_env" => "prod",
         "system_version" => nil,
         "run_id" => "r",

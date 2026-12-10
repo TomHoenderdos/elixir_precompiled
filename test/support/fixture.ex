@@ -236,6 +236,13 @@ defmodule Precompiled.Fixture do
 
   defp lock_children(_entry, _lock), do: []
 
+  @doc """
+  The OTP release a build made on this VM records as its compiler's
+  (`build.otp_compiler`): this VM's own (`Precompiled.OtpFloor`).
+  """
+  @spec otp_compiler() :: String.t()
+  def otp_compiler(), do: Precompiled.OtpFloor.running_otp() || raise("OTP_VERSION unreadable")
+
   @spec withdraw_batch() :: :ok
   def withdraw_batch(), do: put(:batch, nil)
 

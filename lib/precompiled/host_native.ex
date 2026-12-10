@@ -61,8 +61,7 @@ defmodule Precompiled.HostNative do
     %{
       triple: triple,
       system_architecture: arch,
-      # The release's full version (27.3.4.1), nil when unreadable.
-      otp_full: Precompiled.OtpFloor.running(),
+      otp_full: otp_full(),
       nif_version: List.to_string(:erlang.system_info(:nif_version)),
       wordsize: Integer.to_string(:erlang.system_info(:wordsize)),
       # Resolved on first use (`roots/2`): `ldconfig -p` runs only when a
@@ -210,6 +209,18 @@ defmodule Precompiled.HostNative do
   defp cpu(c) when c in ["x86_64", "amd64"], do: {:ok, "x86_64"}
   defp cpu(c) when c in ["aarch64", "arm64"], do: {:ok, "aarch64"}
   defp cpu(_c), do: :error
+
+  # The release's full version (27.3.4.1), as rebar3 reads it; nil when the
+  # release's OTP_VERSION file cannot be read.
+  defp otp_full() do
+    release = List.to_string(:erlang.system_info(:otp_release))
+    file = Path.join([List.to_string(:code.root_dir()), "releases", release, "OTP_VERSION"])
+
+    case File.read(file) do
+      {:ok, _} = read -> release |> Precompiled.Rebar3Arch.otp_version(read) |> String.trim()
+      {:error, _} -> nil
+    end
+  end
 
   @doc false
   # Where the dynamic loader finds a triple's libraries: the dirs of

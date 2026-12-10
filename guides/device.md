@@ -453,10 +453,10 @@ It plans on the host as the device would, from the device's facts: the
 flags (`--pure` for a device with no Nerves system, `--cpu` for another
 CPU than `aarch64-unknown-linux-gnu`), or the JSON a dry run wrote on the
 device itself (`Precompiled.install(:recon, dry_run: true, report:
-"/data/report.json")`, then `--device-report report.json`). `--otp` takes
-the major or the full release: for a device on an OTP with a compiler fix
-([What matches](matching.md#the-fine-print), rule 3), give the full one
-(`--otp 29.2`), or builds the device then refuses are bundled. Every byte
+"/data/report.json")`, then `--device-report report.json`). `--otp` is the
+device's full OTP release (`--otp 29.2`): which builds a device takes
+depends on its side of a compiler fix
+([What matches](matching.md#the-fine-print), rule 3). Every byte
 is checked against its signed hash before it is written. `mix help
 precompiled.bundle` has the details.
 

@@ -31,6 +31,7 @@ defmodule Precompiled.ClosestBuildTest do
         system: {"nerves_system_rpi4", "1.31.0"},
         elixir: "1.20.3",
         otp: "29",
+        otp_full: "29.0",
         dep_env: "prod",
         config: fn _app, _path -> :error end,
         env_closure: [:decimal, :spark]
@@ -45,6 +46,7 @@ defmodule Precompiled.ClosestBuildTest do
       %{
         "elixir" => "1.20.3",
         "otp" => "29",
+        "otp_compiler" => "29.0",
         "dep_env" => "prod",
         "system_version" => nil,
         "run_id" => "r",
