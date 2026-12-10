@@ -400,6 +400,33 @@ defmodule Precompiled.MatchTierTest do
       end
     end
 
+    # Fix round 3: the runtime rule of a host-native build (its OTP no
+    # newer than this machine's) follows OTP's version tree too: a build
+    # on another branch than this machine's release misses.
+    test "a host-native build from another branch than this machine's release misses", c do
+      on_branch = fn otp_full ->
+        host_native("branch", %{"otp_compiler" => "29.1.3", "otp_full" => otp_full})
+      end
+
+      # The compile here runs compiler 10.0.8 (29.1.3's, before the fix);
+      # a release on a branch says nothing about the compiler on its own.
+      host = fn release ->
+        [otp_full: release, compiler: "10.0.8", host_native: %{host(c) | otp_full: release}]
+      end
+
+      assert {:miss, %Reason{code: :toolchain_otp_minor, args: ["29.1.3.1", "29.1.4"]}} =
+               Match.select_reason(doc([on_branch.("29.1.3.1")]), ctx(c, host.("29.1.4")))
+
+      for {built, running} <- [
+            {"29.1.3", "29.1.3.1"},
+            {"29.1.3.1", "29.1.3.2"},
+            {"29.1.2", "29.1.4"}
+          ] do
+        build = on_branch.(built)
+        assert id(picked([build], c, host.(running))) == id(build), "#{built} on #{running}"
+      end
+    end
+
     test "the running compiler application decides over the release", c do
       fixed = entry("fixed", "pure_elixir", %{"otp_compiler" => "29.2"})
       pre = entry("pre", "pure_elixir", %{"otp_compiler" => "29.1.3"})

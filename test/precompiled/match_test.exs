@@ -1124,7 +1124,22 @@ defmodule Precompiled.MatchTest do
           {"27.3.4", "27.3.4.1", :hit},
           {"28.10.0", "28.9.0", :miss},
           {"28.1", "29.0", :miss},
-          {"junk", "28.2.0", :miss}
+          {"junk", "28.2.0", :miss},
+          # OTP's version tree (Precompiled.OtpFloor.relation/2), not number
+          # order: a build is taken only on its own release or a
+          # descendant of it. Releases from otp_versions.table, and
+          # branches OTP has not published.
+          {"28.5", "28.5.0.10", :hit},
+          {"28.4.3", "28.5.0.9", :hit},
+          {"28.5.0.9", "28.5.0.10", :hit},
+          {"28.3", "28.3", :hit},
+          {"28.5.0.9", "28.5.1", :miss},
+          {"28.5.0.10", "28.6", :miss},
+          {"28.1.1", "28.1.1.1", :hit},
+          {"28.1.1.1", "28.1.2", :miss},
+          {"28.1.1.1", "28.1.1.2", :hit},
+          {"28.1.1.2", "28.1.1.1", :miss},
+          {"28.1.1.1", "28.1.1.0.1", :miss}
         ] do
       test "OTP #{built} built, release #{release}: #{expect}" do
         built = unquote(built)

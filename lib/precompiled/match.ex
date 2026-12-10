@@ -898,18 +898,18 @@ defmodule Precompiled.Match do
   defp toolchain_series(%{"package" => pkg}), do: {pkg, nil}
   defp toolchain_series(_), do: {nil, nil}
 
-  # The OTP the build was made on must be the release's major, at or below
-  # its version: newer OTP releases load older code, not the reverse. OTP
-  # maintenance releases have four parts (27.3.4.1), so versions compare as
-  # integer lists padded with zeros to the same length. This compares the
-  # OTP a build runs against, not its compiler: rule 3 judges that
-  # (compiler_reason/2).
+  # The OTP the build was made on must be the release's major, and the
+  # release itself or an ancestor of it in OTP's version tree
+  # (Precompiled.OtpFloor.relation/2, OTP's versions:compare/2): newer
+  # OTP releases load older code, not the reverse, and a release on
+  # another branch (28.5.1 against 28.5.0.9) holds no promise either way.
+  # This compares the OTP a build runs against, not its compiler: rule 3
+  # judges that (compiler_reason/2).
   defp otp_minor(built, running) do
-    with {:ok, [bmaj | _] = b} <- otp_parts(built),
-         {:ok, [rmaj | _] = r} <- otp_parts(running),
+    with {:ok, [bmaj | _]} <- otp_parts(built),
+         {:ok, [rmaj | _]} <- otp_parts(running),
          true <- bmaj == rmaj,
-         {b, r} = pad(b, r),
-         true <- b <= r do
+         r when r in [:same, :ancestor] <- OtpFloor.relation(built, running) do
       :ok
     else
       _ -> {:miss, Reason.new(:toolchain_otp_minor, [built || "?", running || "?"])}
@@ -925,11 +925,6 @@ defmodule Precompiled.Match do
   end
 
   defp otp_parts(_), do: :error
-
-  defp pad(a, b) do
-    n = max(length(a), length(b))
-    {a ++ List.duplicate(0, n - length(a)), b ++ List.duplicate(0, n - length(b))}
-  end
 
   # A release without a library table is not known well enough to judge.
   # A native build with no ELF facts says nothing about the libraries it

@@ -1254,6 +1254,43 @@ defmodule Precompiled.Device.RulesTest do
                Rules.check(xbuild.("29.1.3", "29.1.3"), "x", ctx)
     end
 
+    # Fix round 3: across releases the table's OTP and the build's follow
+    # OTP's version tree: a build from another branch misses.
+    test "a native build for another release from another OTP branch misses" do
+      tc = "nerves_toolchain_aarch64_nerves_linux_gnu"
+
+      systems = fn otp ->
+        %{
+          "nerves_system_rpi4" => %{
+            "2.2.1" => %{
+              "toolchain" => %{"package" => tc, "version" => "15.3.2", "series" => "15.3"},
+              "otp" => otp,
+              "libs" => %{"libc.so.6" => ["GLIBC_2.17"]}
+            }
+          }
+        }
+      end
+
+      b = build(target: "nerves_system_rpi4", system_version: "2.2.0")
+
+      xbuild =
+        update_in(
+          b["build"],
+          &Map.merge(&1, %{
+            "native" => true,
+            "portable" => true,
+            "otp_full" => "29.1.3.1",
+            "toolchain" => %{"package" => tc, "version" => "15.3.1"},
+            "elf" => %{"needs" => %{"libc.so.6" => ["GLIBC_2.17"]}}
+          })
+        )
+
+      assert {:miss, "built on OTP 29.1.3.1, release has 29.1.4", 0} =
+               Rules.check(xbuild, "x", ctx(systems: systems.("29.1.4")))
+
+      assert {:ok, _} = Rules.check(xbuild, "x", ctx(systems: systems.("29.1.3.2")))
+    end
+
     test "a boundary the batch raised adds to the shipped one" do
       floors = Precompiled.OtpFloor.floors(%{"29" => "29.3"})
       between = ctx(env: env(otp_full: "29.2.5"), otp_floors: floors)

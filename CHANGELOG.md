@@ -10,7 +10,9 @@
   `toolchain_otp_compiler`, in every kind of build and on a device. Installed builds are held
   to it with no batch too. A batch's signed `otp_compiler_floors` adds boundaries (a release,
   or `{"otp", "compiler"}`), never removes one. `mix precompiled.bundle --otp` takes the full
-  release.
+  release. The rule that a build's OTP is no newer than yours (host-native builds, another
+  release of a Nerves system) follows OTP's version tree too: a build from another branch
+  misses.
 * A new root of trust. This release ships root version 2: two offline root keys (either one
   signs a new root) and one online batch key, where 0.x shipped version 1, whose single key
   was both. The trust state moves to a new directory under `PRECOMPILED_HOME` on the first

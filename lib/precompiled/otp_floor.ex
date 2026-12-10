@@ -216,15 +216,27 @@ defmodule Precompiled.OtpFloor do
   # How version `a` relates to version `b` in OTP's version tree, as
   # OTP's `versions:compare/2` defines it ("Versions", "Algorithm for
   # Comparing Versions"): :same, :ancestor (b holds every change of a),
-  # :descendant, or :undefined (another branch). A normal version (at most
-  # three parts) is read with its omitted trailing zeros put back. Both
-  # must be versions parts/1 reads.
-  @spec relation(String.t(), String.t()) :: :same | :ancestor | :descendant | :undefined
+  # :descendant, or :undefined (another branch, or a value that is no
+  # version: dotted parts of digits, a bare major included). A normal
+  # version (at most three parts) is read with its omitted trailing zeros
+  # put back.
+  @spec relation(term(), term()) :: :same | :ancestor | :descendant | :undefined
   def relation(a, b) do
-    {:ok, a} = parts(a)
-    {:ok, b} = parts(b)
-    cmp(normal(a), normal(b), length(a) <= 3, length(b) <= 3)
+    with {:ok, a} <- tree_parts(a),
+         {:ok, b} <- tree_parts(b) do
+      cmp(normal(a), normal(b), length(a) <= 3, length(b) <= 3)
+    else
+      _ -> :undefined
+    end
   end
+
+  defp tree_parts(v) when is_binary(v) do
+    if v =~ ~r/\A\d{1,6}(\.\d{1,6}){0,7}\z/,
+      do: {:ok, v |> String.split(".") |> Enum.map(&String.to_integer/1)},
+      else: :error
+  end
+
+  defp tree_parts(_v), do: :error
 
   defp normal(v) when length(v) < 3, do: v ++ List.duplicate(0, 3 - length(v))
   defp normal(v), do: v

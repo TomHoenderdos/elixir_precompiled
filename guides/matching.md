@@ -53,11 +53,14 @@ depends on what is in the build:
     `major.minor` series (toolchain 15.3.1 and 15.3.2 are both series
     15.3; 15.4.0 is not). Within a series the compiler and C library
     keep their ABI.
-  - **OTP.** The same OTP major, and the OTP the build was made on no
-    newer than your release's: OTP 28.1.0 code runs on OTP 28.2.0, not
-    the other way round. Versions compare part by part, so 27.3.4.1 is
-    older than 27.3.4.3. This compares the OTP the build runs against;
-    the OTP that compiled it is rule 3's (below), as for every build.
+  - **OTP.** The same OTP major, and the OTP the build was made on your
+    release's or an older one on its line: OTP 28.1.0 code runs on OTP
+    28.2.0, not the other way round. Versions follow OTP's version tree
+    (OTP's *Versions* guide, "Order of Versions"), so 27.3.4.1 is older
+    than 27.3.4.3, while 28.5.0.9 and 28.5.1 are on different branches
+    and a build made on one misses on the other. This compares the OTP
+    the build runs against; the OTP that compiled it is rule 3's
+    (below), as for every build.
   - **Libraries.** Every shared library the native code needs (its
     `DT_NEEDED` entries, such as `libc.so.6` or `libstdc++.so.6`) is in
     your release.
@@ -574,7 +577,8 @@ target holds, and also:
 
 - it was made for your machine's triple, with glibc (musl and macOS hosts
   have no triple, and miss);
-- its OTP major is yours and its full OTP version no newer than yours,
+- its OTP major is yours and its full OTP version yours or an older one
+  on its line in OTP's version tree (a release on another branch misses),
   and it was compiled on your side of every compiler fix (rule 3);
 - its NIF version is no newer than your VM's (an exact-origin build's:
   equal);
