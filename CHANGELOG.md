@@ -2,6 +2,12 @@
 
 ## v1.0.0 - unreleased
 
+* The compiler floor (OTP security release of 2026-12-09, CVE-2026-133560): on OTP 27.3.4.21,
+  28.5.0.10, 29.2 or later in that major, a build is used only when the OTP that compiled it
+  (`build.otp_compiler`, or a host-native build's `otp_full`) is at or past that release too;
+  otherwise it misses with `toolchain_otp_compiler`, in every kind of build, for another
+  release of a Nerves system, and on a device. A batch's signed `otp_compiler_floors` can
+  only raise these floors. `mix precompiled.bundle --otp` takes the full release.
 * A new root of trust. This release ships root version 2: two offline root keys (either one
   signs a new root) and one online batch key, where 0.x shipped version 1, whose single key
   was both. The trust state moves to a new directory under `PRECOMPILED_HOME` on the first

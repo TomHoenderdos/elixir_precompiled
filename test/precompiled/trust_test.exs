@@ -89,6 +89,7 @@ defmodule Precompiled.TrustTest do
     assert batch |> Map.keys() |> Enum.sort() == [
              :content,
              :manifests,
+             :otp_compiler_floors,
              :release_index,
              :sequence,
              :systems
@@ -934,6 +935,39 @@ defmodule Precompiled.TrustTest do
     F.publish(f, %{}, sequence: 4)
 
     assert {:ok, %{sequence: 4, systems: nil}} =
+             Trust.fetch_batch_cached(config, root, &cond_fetch/2)
+  end
+
+  # The compiler floors the batch signs (major => release): kept as a map
+  # of strings, which Precompiled.OtpFloor.floors/1 merges raise-only into
+  # the shipped table; any other shape is ignored, as none.
+  test "a batch's otp_compiler_floors are read as a map of strings, and a malformed one is ignored",
+       %{config: config, f: f} do
+    {:ok, root} = Trust.load_root(config)
+    floors = %{"28" => "28.5.0.12", "29" => "29.3"}
+    F.publish(f, %{}, batch_extra: %{"otp_compiler_floors" => floors})
+
+    assert {:ok, %{otp_compiler_floors: ^floors}} =
+             Trust.fetch_batch_cached(config, root, &cond_fetch/2)
+
+    F.publish(f, %{},
+      sequence: 2,
+      batch_extra: %{"otp_compiler_floors" => %{"28" => "28.5.0.12", "29" => 29.3}}
+    )
+
+    assert {:ok, %{sequence: 2, otp_compiler_floors: %{"28" => "28.5.0.12"}}} =
+             Trust.fetch_batch_cached(config, root, &cond_fetch/2)
+
+    for {seq, bad} <- [{3, ["29.3"]}, {4, "29.3"}, {5, 42}] do
+      F.publish(f, %{}, sequence: seq, batch_extra: %{"otp_compiler_floors" => bad})
+
+      assert {:ok, %{sequence: ^seq, otp_compiler_floors: nil}} =
+               Trust.fetch_batch_cached(config, root, &cond_fetch/2)
+    end
+
+    F.publish(f, %{}, sequence: 6)
+
+    assert {:ok, %{sequence: 6, otp_compiler_floors: nil}} =
              Trust.fetch_batch_cached(config, root, &cond_fetch/2)
   end
 

@@ -45,6 +45,8 @@ defmodule Precompiled.Check do
   #   `CompileEnv.lookup/2`);
   # - `:toolchain`: `{elixir, otp}` in place of the running ones: it lets a
   #   test change the toolchain under an unchanged batch;
+  # - `:otp_full`: the full OTP release in place of this VM's
+  #   (`OtpFloor.running/0`), which the compiler floor reads;
   # - `:native_host`: the machine host-native builds are matched against
   #   (`HostNative.host/0`) in place of this one.
   @spec check(map(), Env.t(), keyword()) :: :nothing_to_do | {:ok, report()}
@@ -184,16 +186,18 @@ defmodule Precompiled.Check do
     end
   end
 
-  # The Elixir and OTP builds are matched against; the `:toolchain` seam
-  # stands in for the running ones.
+  # The Elixir and OTP builds are matched against, and the full OTP release
+  # the compiler floor reads (nil when unreadable); the `:toolchain` and
+  # `:otp_full` seams stand in for the running ones.
   defp with_toolchain(config, opts) do
-    Map.put(
-      config,
+    config
+    |> Map.put(
       :toolchain,
       seam(opts, :toolchain, fn ->
         {System.version(), to_string(:erlang.system_info(:otp_release))}
       end)
     )
+    |> Map.put(:otp_full, seam(opts, :otp_full, &Precompiled.OtpFloor.running/0))
   end
 
   # A test seam's value, else `default`'s. The client re-review's R8: only
@@ -252,6 +256,10 @@ defmodule Precompiled.Check do
           config
           |> Map.put(:content, Map.get(config, :content_override) || batch.content)
           |> Map.put(:by_sha, is_list(batch.content))
+          |> Map.put(
+            :otp_floors,
+            Precompiled.OtpFloor.floors(Map.get(batch, :otp_compiler_floors))
+          )
 
         # 0.10.0: what the project holds, for a build's probe items, the
         # installed ones' recheck included.
@@ -1110,6 +1118,8 @@ defmodule Precompiled.Check do
       system: env.system || {"host", ""},
       elixir: elixir,
       otp: otp,
+      otp_full: Map.get(config, :otp_full),
+      otp_floors: Map.get(config, :otp_floors) || Precompiled.OtpFloor.builtin(),
       dep_env: Map.get(candidate, :dep_env, "prod"),
       config: config_fun,
       getenv: &System.get_env/1,

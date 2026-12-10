@@ -582,7 +582,8 @@ defmodule Precompiled.Trust do
           required(:manifests) => %{String.t() => String.t()},
           required(:content) => [String.t()] | nil,
           required(:systems) => String.t() | nil,
-          optional(:release_index) => release_index() | nil
+          optional(:release_index) => release_index() | nil,
+          optional(:otp_compiler_floors) => %{String.t() => String.t()} | nil
         }
 
   @typedoc """
@@ -889,10 +890,11 @@ defmodule Precompiled.Trust do
   def write_state(dir, seq, tag), do: write_scoped(dir, "state", "sequence", seq, tag)
 
   # "manifests" names the manifest documents (`Precompiled.Manifest`).
-  # "content", "systems" and "release_index" are optional; any other key is
-  # ignored, except "manifests_v2": a portal before the single manifest
-  # format signed that map beside a "manifests" that names documents of the
-  # retired shape, so such a batch is refused whole rather than read.
+  # "content", "systems", "release_index" and "otp_compiler_floors" are
+  # optional; any other key is ignored, except "manifests_v2": a portal
+  # before the single manifest format signed that map beside a "manifests"
+  # that names documents of the retired shape, so such a batch is refused
+  # whole rather than read.
   defp batch_fields(%{"manifests_v2" => _}), do: {:error, @retired_batch}
 
   defp batch_fields(
@@ -908,7 +910,8 @@ defmodule Precompiled.Trust do
     extra = %{
       content: content(Map.get(decoded, "content")),
       systems: systems(Map.get(decoded, "systems")),
-      release_index: release_index(Map.get(decoded, "release_index"))
+      release_index: release_index(Map.get(decoded, "release_index")),
+      otp_compiler_floors: otp_compiler_floors(Map.get(decoded, "otp_compiler_floors"))
     }
 
     {:ok, seq, issued, exp, manifests, extra}
@@ -943,6 +946,14 @@ defmodule Precompiled.Trust do
   end
 
   defp release_index(_), do: nil
+
+  # The compiler floors the batch signs, OTP major => release: its string
+  # entries, which Precompiled.OtpFloor.floors/1 merges raise-only into the
+  # shipped ones (and checks further). Of any other shape, none.
+  defp otp_compiler_floors(floors) when is_map(floors),
+    do: for({k, v} <- floors, is_binary(k) and is_binary(v), into: %{}, do: {k, v})
+
+  defp otp_compiler_floors(_), do: nil
 
   defp https_origin?(o) when is_binary(o) do
     match?(%URI{scheme: "https", host: h} when is_binary(h) and h != "", URI.parse(o))

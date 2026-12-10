@@ -43,6 +43,7 @@ defmodule Precompiled.Device.Rules do
   alias Precompiled.CompileInputs
   alias Precompiled.ForeignPriv
   alias Precompiled.Match
+  alias Precompiled.OtpFloor
   alias Precompiled.Reason
 
   @type ctx :: %{
@@ -57,6 +58,9 @@ defmodule Precompiled.Device.Rules do
           optional(:requested) => [atom()],
           # The batch's systems table (Fetch.systems/2), nil without one.
           optional(:systems) => map() | nil,
+          # The compiler floors (OtpFloor.floors/1 of the batch's); absent
+          # or nil, the shipped ones.
+          optional(:otp_floors) => %{String.t() => String.t()} | nil,
           optional(:loaded) => [{atom(), charlist(), charlist()}]
         }
 
@@ -106,7 +110,7 @@ defmodule Precompiled.Device.Rules do
       fn acc -> build["target"] |> target(b, ctx) |> with_acc(acc) end,
       fn acc -> b |> Match.toolchain_reason() |> with_acc(acc) end,
       fn acc -> b["elixir"] |> Match.elixir_reason(ctx.env.elixir) |> with_acc(acc) end,
-      fn acc -> b["otp"] |> Match.otp_reason(ctx.env.otp) |> with_acc(acc) end,
+      fn acc -> b |> otp(build, ctx) |> with_acc(acc) end,
       fn acc -> b["dep_env"] |> Match.dep_env_reason("prod") |> with_acc(acc) end,
       fn acc -> b |> checksum(ctx) |> with_acc(acc) end,
       fn acc -> runtime_deps(build, name, b, ctx, acc) end,
@@ -169,7 +173,7 @@ defmodule Precompiled.Device.Rules do
   defp target_known(_t, _b, %{env: %{system: nil}}), do: {:miss, unknown_system()}
 
   defp target_known(t, b, ctx) do
-    rule_ctx = %{systems: Map.get(ctx, :systems)}
+    rule_ctx = %{systems: Map.get(ctx, :systems), otp_floors: Match.otp_floors(ctx)}
 
     case Match.target_reason(t, b, ctx.env.system, rule_ctx) do
       :ok -> platform_note(t, ctx.env)
@@ -189,6 +193,29 @@ defmodule Precompiled.Device.Rules do
     do: {:ok, "KV platform #{p} is not #{name}; the system name decides"}
 
   defp platform_note(_, _), do: :ok
+
+  # Rule 3: the device's OTP major, and the compiler floor (OtpFloor)
+  # against the device's own release, else its release's OTP in the
+  # systems table: a compile on the device runs that release.
+  defp otp(b, build, ctx) do
+    with :ok <- Match.otp_reason(b["otp"], ctx.env.otp) do
+      OtpFloor.check(
+        OtpFloor.built(build),
+        Map.get(ctx.env, :otp_full) || release_otp(ctx),
+        ctx.env.otp,
+        Match.otp_floors(ctx)
+      )
+    end
+  end
+
+  defp release_otp(%{env: %{system: {system, version}}} = ctx) do
+    case Map.get(ctx, :systems) do
+      %{^system => %{^version => %{"otp" => otp}}} when is_binary(otp) -> otp
+      _ -> nil
+    end
+  end
+
+  defp release_otp(_ctx), do: nil
 
   # Rule 6. The device has no lock entry for a package it does not have, so
   # the checksum must be there (it came through the signed chain); a closure

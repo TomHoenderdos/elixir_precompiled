@@ -10,7 +10,7 @@ defmodule Precompiled.MatchTierTest do
   # a nearer release of a later tier must not push out a regular build.
   use ExUnit.Case, async: true
 
-  alias Precompiled.{Match, Reason, Relocate}
+  alias Precompiled.{Match, OtpFloor, Reason, Relocate}
 
   @moduletag :tmp_dir
 
@@ -58,7 +58,10 @@ defmodule Precompiled.MatchTierTest do
       getenv: fn _ -> nil end,
       env_closure: [:kino],
       relocate: {:ok, @slots},
-      host_native: Keyword.get(over, :host_native, host(c))
+      host_native: Keyword.get(over, :host_native, host(c)),
+      otp_full: Keyword.get(over, :otp_full, "29.0.1"),
+      otp_floors: Keyword.get(over, :otp_floors),
+      systems: Keyword.get(over, :systems)
     })
   end
 
@@ -285,6 +288,153 @@ defmodule Precompiled.MatchTierTest do
 
     for builds <- [[r1, r2], [r2, r1]] do
       assert id(picked(builds, c, [])) == id(r2)
+    end
+  end
+
+  # The compiler floor (OTP 29.2, the security release of 2026-12-09): a
+  # build compiled before it is not what a compile on 29.2 produces, in any
+  # tier. Builds compiled at the floor, and users below it, are as before.
+  describe "the compiler floor in every tier" do
+    @tc "nerves_toolchain_aarch64_nerves_linux_gnu"
+
+    defp post(c), do: [otp_full: "29.2", host_native: %{host(c) | otp_full: "29.2"}]
+
+    defp floor_miss(builds, c, over) do
+      assert {:miss, %Reason{code: :toolchain_otp_compiler} = r} =
+               Match.select_reason(doc(builds), ctx(c, over))
+
+      r
+    end
+
+    test "a regular build", c do
+      unrecorded = entry("unrecorded", "pure_elixir", %{})
+      pre = entry("pre", "pure_elixir", %{"otp_compiler" => "29.1.3"})
+      fixed = entry("fixed", "pure_elixir", %{"otp_compiler" => "29.2"})
+
+      for build <- [unrecorded, pre] do
+        floor_miss([build], c, post(c))
+        assert id(picked([build], c, otp_full: "29.1.3")) == id(build)
+      end
+
+      assert %Reason{args: ["29.1.3", "29.2", "29.2"]} = floor_miss([pre], c, post(c))
+      assert %Reason{args: ["?", "29.2", "29.2"]} = floor_miss([unrecorded], c, post(c))
+
+      for builds <- [[pre, fixed], [fixed, pre], [unrecorded, fixed]] do
+        assert id(picked(builds, c, post(c))) == id(fixed)
+      end
+    end
+
+    test "a regular build for this system's own release", c do
+      rpi4 = [system: {"nerves_system_rpi4", "2.2.2"}, host_native: nil]
+      own = %{"system_version" => "2.2.2", "otp_full" => "29.2"}
+      pre = entry("pre", "nerves_system_rpi4", own)
+      fixed = entry("fixed", "nerves_system_rpi4", Map.put(own, "otp_compiler", "29.2"))
+
+      # The system's otp_full is the target's release, not the compiler's.
+      floor_miss([pre], c, rpi4 ++ [otp_full: "29.2"])
+      assert id(picked([pre], c, rpi4 ++ [otp_full: "29.1.3"])) == id(pre)
+      assert id(picked([pre, fixed], c, rpi4 ++ [otp_full: "29.2"])) == id(fixed)
+    end
+
+    test "a portable native build for another release, through the systems table", c do
+      systems = %{
+        "nerves_system_rpi4" => %{
+          "2.2.2" => %{
+            "toolchain" => %{"package" => @tc, "version" => "15.3.2", "series" => "15.3"},
+            "otp" => "29.2",
+            "libs" => %{"libc.so.6" => ["GLIBC_2.17"]}
+          }
+        }
+      }
+
+      xbuild = fn id, otp_full ->
+        entry(id, "nerves_system_rpi4", %{
+          "system_version" => "2.2.0",
+          "native" => true,
+          "portable" => true,
+          "otp_full" => otp_full,
+          "otp_compiler" => "29.2",
+          "toolchain" => %{"package" => @tc, "version" => "15.3.1"},
+          "elf" => %{"needs" => %{"libc.so.6" => ["GLIBC_2.17"]}}
+        })
+      end
+
+      rpi4 = [system: {"nerves_system_rpi4", "2.2.2"}, host_native: nil, systems: systems]
+
+      # Compiled at the floor, but for a release whose OTP is before it,
+      # while the project's release is at it: as otp_full is compared, so
+      # is the floor.
+      assert %Reason{args: ["29.1.3", "29.2", "29.2"]} =
+               floor_miss([xbuild.("pre", "29.1.3")], c, rpi4 ++ [otp_full: "29.2"])
+
+      fixed = xbuild.("fixed", "29.2")
+      assert id(picked([fixed], c, rpi4 ++ [otp_full: "29.2"])) == id(fixed)
+    end
+
+    test "a host-native build", c do
+      pre = host_native("pre", %{"otp_full" => "29.1.3"})
+      fixed = host_native("fixed", %{"otp_full" => "29.2"})
+
+      assert %Reason{args: ["29.1.3", "29.2", "29.2"]} = floor_miss([pre], c, post(c))
+      assert id(picked([pre, fixed], c, post(c))) == id(fixed)
+
+      below = [otp_full: "29.1.3", host_native: %{host(c) | otp_full: "29.1.3"}]
+      assert id(picked([pre], c, below)) == id(pre)
+    end
+
+    test "a foreign build", c do
+      pre = foreign("pre", %{"otp_compiler" => "29.1.3"})
+      fixed = foreign("fixed", %{"otp_compiler" => "29.2"})
+
+      floor_miss([pre], c, post(c))
+      floor_miss([foreign("unrecorded", %{})], c, post(c))
+      assert id(picked([pre, fixed], c, post(c))) == id(fixed)
+      assert id(picked([pre], c, otp_full: "29.1.3")) == id(pre)
+    end
+
+    test "a relocated build", c do
+      pre = relocated("pre", "pure_elixir", %{"otp_compiler" => "29.1.3"})
+      fixed = relocated("fixed", "pure_elixir", %{"otp_compiler" => "29.2"})
+
+      floor_miss([pre], c, post(c))
+      floor_miss([relocated("unrecorded", "pure_elixir", %{})], c, post(c))
+      assert id(picked([pre, fixed], c, post(c))) == id(fixed)
+      assert id(picked([pre], c, otp_full: "29.1.3")) == id(pre)
+    end
+
+    # No tier lets a pre-floor build through after an earlier one missed.
+    test "every tier at once", c do
+      builds = [
+        entry("regular", "pure_elixir", %{"otp_compiler" => "29.1.3"}),
+        host_native("host_native", %{"otp_full" => "29.1.3"}),
+        foreign("foreign", %{"otp_compiler" => "29.1.3"}),
+        relocated("relocated", "pure_elixir", %{"otp_compiler" => "29.1.3"})
+      ]
+
+      floor_miss(builds, c, post(c))
+    end
+
+    test "a floor the batch raised applies in every tier", c do
+      floors = OtpFloor.floors(%{"29" => "29.3"})
+
+      over = [
+        otp_full: "29.3",
+        host_native: %{host(c) | otp_full: "29.3"},
+        otp_floors: floors
+      ]
+
+      builds = [
+        entry("regular", "pure_elixir", %{"otp_compiler" => "29.2"}),
+        host_native("host_native", %{"otp_full" => "29.2"}),
+        foreign("foreign", %{"otp_compiler" => "29.2"}),
+        relocated("relocated", "pure_elixir", %{"otp_compiler" => "29.2"})
+      ]
+
+      assert %Reason{args: ["29.2", "29.3", "29.3"]} = floor_miss(builds, c, over)
+
+      # The shipped floor alone takes every one of them on 29.3.
+      assert {:ok, _, _} =
+               Match.select_reason(doc(builds), ctx(c, Keyword.delete(over, :otp_floors)))
     end
   end
 end

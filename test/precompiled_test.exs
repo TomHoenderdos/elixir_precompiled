@@ -131,13 +131,14 @@ defmodule PrecompiledTest do
   @tc "nerves_toolchain_aarch64_nerves_linux_gnu"
   @libz Path.expand("fixtures/elf/libz_aarch64.so.1", __DIR__)
 
-  # The batch's systems table: nerves_system_rpi4 2.2.0 on this OTP major.
+  # The batch's systems table: nerves_system_rpi4 2.2.0 on this OTP major,
+  # below every compiler floor (Precompiled.OtpFloor), as native_for/4's.
   defp systems_table(otp, libs) do
     %{
       "nerves_system_rpi4" => %{
         "2.2.0" => %{
           "toolchain" => %{"package" => @tc, "version" => "15.3.2", "series" => "15.3"},
-          "otp" => "#{otp}.9",
+          "otp" => "#{otp}.0.1",
           "libs" => libs
         }
       }

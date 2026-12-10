@@ -262,6 +262,21 @@ defmodule Precompiled.CheckTest do
     Check.ctx(candidate, env, config, fn _, _ -> :error end, nil)
   end
 
+  # The release a compile here runs, and the compiler floors (the shipped
+  # table raised by the batch's), reach Match. An unreadable release stays
+  # nil: Match then takes only builds compiled at or after the floor.
+  test "the running OTP release and the compiler floors reach Match", %{
+    config: config,
+    env: env
+  } do
+    assert Map.fetch(ctx_of(config, env), :otp_full) == {:ok, nil}
+    assert ctx_of(Map.put(config, :otp_full, "29.2"), env).otp_full == "29.2"
+    assert ctx_of(config, env).otp_floors == Precompiled.OtpFloor.builtin()
+
+    raised = Precompiled.OtpFloor.floors(%{"29" => "29.3"})
+    assert ctx_of(Map.put(config, :otp_floors, raised), env).otp_floors == raised
+  end
+
   # The candidate's closure in the env's dep tree reaches the closure rule;
   # an env without the tree (one whose deps did not load) leaves it nil, and
   # then no build matches.
@@ -1354,6 +1369,33 @@ defmodule Precompiled.CheckTest do
       refute File.exists?(Path.join(lib, "ash"))
     end
 
+    # The compiler floor: a release past it (here a floor the batch raised
+    # for this VM's major, so the test holds on any OTP) never keeps a
+    # build that records no compiler release at or after the floor.
+    test "a release past the compiler floor: the installed build is removed", %{
+      f: f,
+      config: config,
+      env: env,
+      lib: lib
+    } do
+      env = install_ash(f, config, env)
+      otp = System.otp_release()
+      floor = "#{otp}.99"
+
+      F.publish(f, ash_packages(f, "1.31.0"),
+        sequence: 2,
+        batch_extra: %{"otp_compiler_floors" => %{otp => floor}}
+      )
+
+      out = run_capturing(config, env, otp_full: floor)
+      assert_received {:report, {:ok, %{misses: 1}}}
+
+      fix = Regex.escape("built on OTP ?, before the compiler fix in #{floor}; running #{floor}")
+      assert out =~ ~r/ash 3\.5\.2\s+MISS\s+#{fix}/
+
+      refute File.exists?(Path.join(lib, "ash"))
+    end
+
     test "same batch, an older Elixir: the installed build is removed", %{
       f: f,
       config: config,
@@ -1601,7 +1643,8 @@ defmodule Precompiled.CheckTest do
       release = fn series ->
         %{
           "toolchain" => %{"package" => tc, "version" => series <> ".0", "series" => series},
-          "otp" => otp <> ".9",
+          # Below every compiler floor (Precompiled.OtpFloor), as the build's.
+          "otp" => otp <> ".0.1",
           "libs" => libs
         }
       end

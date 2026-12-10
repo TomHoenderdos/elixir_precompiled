@@ -33,7 +33,12 @@ defmodule Mix.Tasks.Precompiled.Bundle do
   The device facts come from the flags: `--system` (or `--pure` for a
   device with no Nerves system, which takes `pure_elixir` builds only),
   `--otp`, `--elixir` and `--cpu` (default `aarch64-unknown-linux-gnu`),
-  with `kernel`, `stdlib`, `elixir`, `logger` and `crypto` present. Or they
+  with `kernel`, `stdlib`, `elixir`, `logger` and `crypto` present. `--otp`
+  takes the major (`29`) or the full release (`29.2`): a major alone plans
+  as a release before every compiler floor, so for a device at or past one
+  give the full release, or builds compiled before its fix are bundled and
+  then refused by the device. A device report names its full release
+  (`otp_full`), or, written before it did, plans as a major alone. Or they
   come from `--device-report FILE`, the JSON that
   `Precompiled.install(..., dry_run: true, report: path)` writes on the
   device: its system, OTP, Elixir, CPU and present apps, so the bundle
@@ -170,7 +175,8 @@ defmodule Mix.Tasks.Precompiled.Bundle do
 
   defp flags_env!(opts) do
     system = system!(opts[:system], opts[:pure])
-    otp = opts[:otp] || Mix.raise("precompiled.bundle: --otp N is required")
+    otp_full = opts[:otp] || Mix.raise("precompiled.bundle: --otp N is required")
+    [otp | _] = String.split(otp_full, ".")
     elixir = opts[:elixir] || Mix.raise("precompiled.bundle: --elixir V is required")
 
     present =
@@ -182,6 +188,7 @@ defmodule Mix.Tasks.Precompiled.Bundle do
     %Env{
       system: system,
       otp: otp,
+      otp_full: otp_full,
       elixir: elixir,
       cpu: opts[:cpu] || @default_cpu,
       present: present,
@@ -257,6 +264,7 @@ defmodule Mix.Tasks.Precompiled.Bundle do
          platform: string_or_nil(e["platform"]),
          arch: string_or_nil(e["arch"]),
          otp: otp,
+         otp_full: string_or_nil(e["otp_full"]) || otp,
          elixir: elixir,
          cpu: cpu,
          present: present,
@@ -447,7 +455,8 @@ defmodule Mix.Tasks.Precompiled.Bundle do
       # and an app that is neither present nor planned has none set.
       config: fn _app, _path -> :error end,
       loaded: [],
-      pin: nil
+      pin: nil,
+      otp_floors: Precompiled.OtpFloor.floors(Map.get(batch, :otp_compiler_floors))
     }
 
     opts = [

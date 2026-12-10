@@ -80,6 +80,7 @@ defmodule Precompiled.DeviceFixture do
       %Env{
         system: {"nerves_system_rpi4", "2.2.1"},
         otp: "29",
+        otp_full: "29.1.3",
         elixir: "1.20.3",
         cpu: "aarch64-unknown-linux-gnu",
         present: present,

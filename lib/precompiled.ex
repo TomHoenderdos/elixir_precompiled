@@ -1179,6 +1179,7 @@ defmodule Precompiled do
       config: &CompileEnv.lookup/2,
       pin: nil,
       systems: if(Check.nerves_system?(env.system), do: Check.systems_table(config, batch)),
+      otp_floors: Precompiled.OtpFloor.floors(Map.get(batch, :otp_compiler_floors)),
       lib_roots: Keyword.get_lazy(opts, :lib_roots, &Libs.default_roots/0)
     }
   end
@@ -1218,6 +1219,7 @@ defmodule Precompiled do
         "platform" => env.platform || :null,
         "arch" => env.arch || :null,
         "otp" => env.otp,
+        "otp_full" => env.otp_full || :null,
         "elixir" => env.elixir,
         "cpu" => env.cpu,
         "present" => Map.new(env.present, fn {app, info} -> {Atom.to_string(app), info.vsn} end)

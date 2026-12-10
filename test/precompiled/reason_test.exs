@@ -23,11 +23,11 @@ defmodule Precompiled.ReasonTest do
              relocation_refused relocated_path_spelling relocated_path_ascii
              relocated_path_envelope config_all_differs closure_source probe_definer
              probe_otp_app probe_unknown system_info_differs nif_version_differs
-             closure_unknown)a
+             closure_unknown toolchain_otp_compiler)a
 
   test "the codes are exactly the table shared with the portal" do
     assert Reason.codes() == @shared
-    assert length(Reason.codes()) == 71
+    assert length(Reason.codes()) == 72
   end
 
   test "the probe codes render the probed name and what supplies it" do

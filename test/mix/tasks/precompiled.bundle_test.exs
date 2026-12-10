@@ -334,6 +334,32 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
     assert File.regular?(Path.join(out, "manifests/bun_rtop.json"))
   end
 
+  # The compiler floor (Precompiled.OtpFloor), here one the batch raised
+  # for this VM's major: a full --otp at it plans as the device would and
+  # leaves out a build that records no compiler release at or after it; a
+  # major alone plans as a release before every floor.
+  test "a full --otp release past a compiler floor plans as the device would", %{tmp_dir: dir} do
+    f = Fixture.new(dir)
+    a = publish_app(f, dir, :bun_fl, "1.0.0")
+    otp = System.otp_release()
+    floor = "#{otp}.99"
+
+    Fixture.publish(f, %{"bun_fl" => manifest(%{"1.0.0" => [a]})},
+      batch_extra: %{"otp_compiler_floors" => %{otp => floor}}
+    )
+
+    out = Path.join(dir, "bundle")
+    args = pure_args(f, out)
+    full = List.replace_at(args, Enum.find_index(args, &(&1 == "--otp")) + 1, floor)
+    fix = Regex.escape("built on OTP ?, before the compiler fix in #{floor}; running #{floor}")
+
+    assert_raise Mix.Error, ~r/bun_fl: #{fix}/, fn -> Bundle.run(["bun_fl" | full]) end
+    refute File.exists?(out)
+
+    Bundle.run(["bun_fl" | args])
+    assert bundle_files(out) == shas([a])
+  end
+
   test "an app the report has at another version is bundled", %{tmp_dir: dir} do
     f = Fixture.new(dir)
     a = publish_app(f, dir, :bun_v, "1.0.0")
