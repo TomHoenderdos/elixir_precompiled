@@ -381,6 +381,25 @@ defmodule Precompiled.MatchTierTest do
       end
     end
 
+    # The review's R5: a compiler of another series says nothing, and the
+    # release does not stand in for it.
+    test "a compiler of another series takes nothing", c do
+      for compiler <- ["11.0", "9.0.6.5"], over <- [pre(c), post(c)] do
+        for build <- every_tier("29.1.3") ++ every_tier("29.2") do
+          floor_miss([build], c, over ++ [compiler: compiler])
+        end
+      end
+    end
+
+    # The review's R2: a release on another branch than the fix's is
+    # unknown.
+    test "a build from a release on another branch than the fix's takes nothing", c do
+      for build <- every_tier("29.1.3.1") do
+        assert %Reason{args: ["29.1.3.1", "?" | _]} = floor_miss([build], c, pre(c))
+        floor_miss([build], c, post(c))
+      end
+    end
+
     test "the running compiler application decides over the release", c do
       fixed = entry("fixed", "pure_elixir", %{"otp_compiler" => "29.2"})
       pre = entry("pre", "pure_elixir", %{"otp_compiler" => "29.1.3"})

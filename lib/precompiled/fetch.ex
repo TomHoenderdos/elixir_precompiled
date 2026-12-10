@@ -1399,6 +1399,7 @@ defmodule Precompiled.Fetch do
     %{"manifest_sha256" => sha, "manifest_path" => path, "batch_sequence" => seq}
     |> put_present("files_sha256", p[:files_sha256])
     |> put_present("otp_compiler", p[:otp_compiler])
+    |> put_present("otp_floors", p[:otp_floors])
     |> put_present("source", p[:source])
     |> put_present("foreign", p[:foreign])
     |> put_present("relocated", p[:relocated])

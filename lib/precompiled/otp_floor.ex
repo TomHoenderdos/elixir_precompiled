@@ -9,27 +9,41 @@ defmodule Precompiled.OtpFloor do
   # on one side of a boundary is not what a compile on the other side
   # produces. The OTP security release of 2026-12-09 (CVE-2026-133560: the
   # compiler's destructive-update pass modified literals in place) is fixed
-  # in 27.3.4.21, 28.5.0.10 and 29.2 (compiler 8.6.1.9, 9.0.6.5 and
-  # 10.0.9), and code compiled before the fix must be compiled again.
+  # in 27.3.4.21, 28.5.0.10 and 29.2, which ship compiler 8.6.1.9, 9.0.6.5
+  # and 10.0.9 (otp_versions.table), and code compiled before the fix must
+  # be compiled again.
   #
   # A build passes only when, for EVERY boundary of the user's major, the
   # release that compiled it is known to be on the same side as the
   # user's: a pre-fix build never stands in for a fixed compile, nor a
   # fixed build for a pre-fix one (`toolchain_otp_compiler`). A side that
-  # cannot be read is unknown, and unknown is on neither side: a build
-  # that does not record its compiler release, or a user whose release
-  # cannot be read, misses wherever the major has a boundary.
+  # cannot be read is unknown, and unknown is on neither side.
+  #
+  # Sides follow OTP's version tree, not number order (OTP's "Versions"
+  # guide, "Order of Versions"; relation/2): a version is with a fix when
+  # it is the fixed version or a descendant of it, before it when it is an
+  # ancestor of it, and unknown when the order is undefined, such as a
+  # release on another branch (28.5.1 against 28.5.0.10) or a compiler on
+  # another branch (9.0.7 against 9.0.6.5). A descendant holds every change
+  # of its ancestors, so a later release on the fixed line (29.2.1, 29.3,
+  # 28.5.0.11) is with the fix, and nothing else is assumed.
   #
   # The user's side is read from the running `compiler` application's
-  # version where the boundary names one (exact: the compiler application
-  # is what compiles, and `otp_patch_apply` can update it alone), else from
-  # the full OTP release (`releases/<major>/OTP_VERSION`, unknown when it
-  # is marked patched with `**`). A build's side is read from the OTP
-  # release that compiled it (built/1).
+  # version where the boundary names one (the compiler application is what
+  # compiles, and `otp_patch_apply` can update it alone); only where the
+  # compiler is not known, or the boundary names none, from the full OTP
+  # release (`releases/<major>/OTP_VERSION`; a patched `29.1**` reads as
+  # unknown). A compiler of another series than the boundary's is unknown.
+  # A build's side is read from the OTP release that compiled it
+  # (built/1).
   #
-  # The batch may sign `otp_compiler_floors` (major => release), which
-  # adds a boundary above the shipped ones (floors/1): it never replaces or
-  # drops one, so a source cannot reopen what the client ships closed.
+  # The batch may sign `otp_compiler_floors`: per major a release, or
+  # `{"otp", "compiler"}`, or a list of those, each added as a boundary
+  # unless it is the same as or an ancestor of one the major has
+  # (floors/1). It never replaces or drops one, so a source cannot reopen
+  # what the client ships closed. An install records the boundaries it was
+  # matched under, and a run with no batch judges it by those and the
+  # shipped ones.
 
   alias Precompiled.Reason
 
@@ -43,6 +57,7 @@ defmodule Precompiled.OtpFloor do
   # A release or application version: two to six dotted parts. A bare
   # major says nothing about a boundary inside it.
   @version ~r/\A\d{1,4}(\.\d{1,6}){1,5}\z/
+  @max_entries 16
 
   @type boundary :: %{otp: String.t(), compiler: String.t() | nil}
   @type floors :: %{String.t() => [boundary()]}
@@ -52,36 +67,63 @@ defmodule Precompiled.OtpFloor do
   def builtin(), do: @shipped
 
   @doc false
-  # The shipped boundaries plus the batch's: a batch entry is a major
-  # (digits) to a release of that major (digits in dotted parts), added as
-  # a boundary of its own when it is above every boundary that major has.
-  # Anything else is left out, and a value that is no map adds nothing.
+  # The shipped boundaries plus `extra`'s: per major (digits) a release of
+  # that major, or `%{"otp", "compiler"}` (the compiler optional), or a
+  # list of those (at most 16), each added unless it is the same as or an
+  # ancestor of a boundary the major has. Anything else is left out, and a
+  # value that is no map adds nothing. Also reads what to_json/1 wrote.
   @spec floors(term()) :: floors()
-  def floors(batch) when is_map(batch) do
-    Enum.reduce(batch, @shipped, fn
-      {major, release}, acc when is_binary(major) and is_binary(release) ->
-        with true <- major =~ @major,
-             [^major | _] <- String.split(release, "."),
-             {:ok, parts} <- parts(release),
-             current = Map.get(acc, major, []),
-             true <- Enum.all?(current, &above?(parts, &1.otp)) do
-          Map.put(acc, major, current ++ [%{otp: release, compiler: nil}])
-        else
-          _ -> acc
-        end
+  def floors(extra) when is_map(extra) do
+    Enum.reduce(extra, @shipped, fn
+      {major, entries}, acc when is_binary(major) ->
+        if major =~ @major,
+          do:
+            entries
+            |> List.wrap()
+            |> Enum.take(@max_entries)
+            |> Enum.reduce(acc, &add(major, &1, &2)),
+          else: acc
 
       _entry, acc ->
         acc
     end)
   end
 
-  def floors(_batch), do: @shipped
+  def floors(_extra), do: @shipped
 
-  defp above?(parts, release) do
-    {:ok, r} = parts(release)
-    {a, b} = pad(parts, r)
-    a > b
+  defp add(major, release, acc) when is_binary(release),
+    do: add(major, %{"otp" => release}, acc)
+
+  defp add(major, %{"otp" => release} = entry, acc) when is_binary(release) do
+    # JSON null, as the batch decodes it, is no compiler.
+    compiler = with :null <- Map.get(entry, "compiler"), do: nil
+    current = Map.get(acc, major, [])
+
+    with [^major | _] <- String.split(release, "."),
+         {:ok, _} <- parts(release),
+         true <- compiler == nil or match?({:ok, _}, parts(compiler)),
+         true <- Enum.all?(current, &(relation(release, &1.otp) not in [:same, :ancestor])) do
+      Map.put(acc, major, current ++ [%{otp: release, compiler: compiler}])
+    else
+      _ -> acc
+    end
   end
+
+  defp add(_major, _entry, acc), do: acc
+
+  @doc false
+  # `floors` as JSON for an install's provenance, a boundary without a
+  # compiler without the key (`:json` writes nil as "nil"); floors/1 reads
+  # it back.
+  @spec to_json(floors()) :: map()
+  def to_json(floors),
+    do:
+      Map.new(floors, fn {major, boundaries} ->
+        {major, Enum.map(boundaries, &boundary_json/1)}
+      end)
+
+  defp boundary_json(%{otp: otp, compiler: nil}), do: %{"otp" => otp}
+  defp boundary_json(%{otp: otp, compiler: compiler}), do: %{"otp" => otp, "compiler" => compiler}
 
   @doc false
   # The release that compiled `entry`'s beams: its `otp_compiler`, else,
@@ -108,22 +150,22 @@ defmodule Precompiled.OtpFloor do
     floors
     |> Map.get(to_string(major), [])
     |> Enum.find_value(:ok, fn boundary ->
-      build = side(built, major, boundary.otp)
-      user = user_side(running, major, boundary)
+      build = release_side(built, major, boundary.otp)
+      {user, shown} = user_side(running, major, boundary)
 
       if build == user and build != :unknown,
         do: nil,
-        else: {:miss, reason(built, build, boundary, running, user)}
+        else: {:miss, reason(built, build, boundary, shown, user)}
     end)
   end
 
-  defp reason(built, build, boundary, running, user),
+  defp reason(built, build, boundary, shown, user),
     do:
       Reason.new(:toolchain_otp_compiler, [
         shown(built),
         word(build),
         boundary.otp,
-        shown_running(running),
+        shown,
         word(user)
       ])
 
@@ -131,52 +173,75 @@ defmodule Precompiled.OtpFloor do
   defp word(:with), do: "with"
   defp word(:unknown), do: "?"
 
-  # The compiler application's version where the boundary names one and
-  # the running one is of the same series (its first part), else the full
-  # release.
+  # The user's side and what decided it, as the line names it: the
+  # compiler application where the boundary names one and it is known
+  # ("compiler-10.0.9"), else the full release, else "?".
   defp user_side(running, major, boundary) do
     compiler = Map.get(running, :compiler)
 
-    with c when is_binary(c) <- boundary.compiler,
-         {:ok, [s | _]} <- parts(compiler),
-         {:ok, [^s | _]} <- parts(c) do
-      compare(compiler, c)
-    else
-      _ -> side(Map.get(running, :otp), major, boundary.otp)
-    end
+    if is_binary(boundary.compiler) and match?({:ok, _}, parts(compiler)),
+      do: {compiler_side(compiler, boundary.compiler), "compiler-" <> compiler},
+      else:
+        {release_side(Map.get(running, :otp), major, boundary.otp), shown(Map.get(running, :otp))}
+  end
+
+  # A compiler of another series (first part) than the boundary's is
+  # unknown: it says nothing about this major's fix.
+  defp compiler_side(compiler, boundary) do
+    {:ok, [s | _]} = parts(compiler)
+    {:ok, [b | _]} = parts(boundary)
+    if s == b, do: side(compiler, boundary), else: :unknown
   end
 
   # Which side of `boundary` a release of `major` is on: :unknown for one
   # that does not parse or is of another major.
-  defp side(v, major, boundary) do
+  defp release_side(v, major, boundary) do
     with {:ok, [m | _]} <- parts(v),
          true <- Integer.to_string(m) == to_string(major) do
-      compare(v, boundary)
+      side(v, boundary)
     else
       _ -> :unknown
     end
   end
 
-  defp compare(v, boundary) do
-    {:ok, p} = parts(v)
-    {:ok, b} = parts(boundary)
-    {p, b} = pad(p, b)
-    if p < b, do: :before, else: :with
+  defp side(v, boundary) do
+    case relation(v, boundary) do
+      r when r in [:same, :descendant] -> :with
+      :ancestor -> :before
+      :undefined -> :unknown
+    end
   end
+
+  @doc false
+  # How version `a` relates to version `b` in OTP's version tree, as
+  # OTP's `versions:compare/2` defines it ("Versions", "Algorithm for
+  # Comparing Versions"): :same, :ancestor (b holds every change of a),
+  # :descendant, or :undefined (another branch). A normal version (at most
+  # three parts) is read with its omitted trailing zeros put back. Both
+  # must be versions parts/1 reads.
+  @spec relation(String.t(), String.t()) :: :same | :ancestor | :descendant | :undefined
+  def relation(a, b) do
+    {:ok, a} = parts(a)
+    {:ok, b} = parts(b)
+    cmp(normal(a), normal(b), length(a) <= 3, length(b) <= 3)
+  end
+
+  defp normal(v) when length(v) < 3, do: v ++ List.duplicate(0, 3 - length(v))
+  defp normal(v), do: v
+
+  defp cmp([x | a], [x | b], an, bn), do: cmp(a, b, an, bn)
+  defp cmp([], [], _an, _bn), do: :same
+  defp cmp([], _b, _an, _bn), do: :ancestor
+  defp cmp(_a, [], _an, _bn), do: :descendant
+
+  defp cmp([x | a], [y | _], an, _bn) when x < y,
+    do: if(an or a == [], do: :ancestor, else: :undefined)
+
+  defp cmp([_ | _], [_ | b], _an, bn),
+    do: if(bn or b == [], do: :descendant, else: :undefined)
 
   # A release as a line names it: "?" for one that does not parse.
   defp shown(v), do: if(match?({:ok, _}, parts(v)), do: v, else: "?")
-
-  defp shown_running(running) do
-    otp = Map.get(running, :otp)
-    compiler = Map.get(running, :compiler)
-
-    cond do
-      match?({:ok, _}, parts(otp)) -> otp
-      match?({:ok, _}, parts(compiler)) -> "compiler-" <> compiler
-      true -> "?"
-    end
-  end
 
   defp parts(v) when is_binary(v) do
     if v =~ @version,
@@ -185,11 +250,6 @@ defmodule Precompiled.OtpFloor do
   end
 
   defp parts(_v), do: :error
-
-  defp pad(a, b) do
-    n = max(length(a), length(b))
-    {a ++ List.duplicate(0, n - length(a)), b ++ List.duplicate(0, n - length(b))}
-  end
 
   @doc false
   # What a compile here runs: the full OTP release and the compiler

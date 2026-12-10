@@ -5,10 +5,12 @@
 * The compiler fix (OTP security release of 2026-12-09, CVE-2026-133560: 27.3.4.21, 28.5.0.10,
   29.2): a build is used only when the OTP that compiled it (`build.otp_compiler`, or a
   host-native build's `otp_full`) is on the same side of the fix as the running `compiler`
-  application (else the full OTP release), both ways; else, or when either side is unknown, it
-  misses with `toolchain_otp_compiler`, in every kind of build and on a device. Installed
-  builds are held to it with no batch too. A batch's signed `otp_compiler_floors` adds
-  boundaries, never removes one. `mix precompiled.bundle --otp` takes the full release.
+  application (else the full OTP release), both ways, in OTP's version-tree order (a release
+  on another branch is unknown); else, or when either side is unknown, it misses with
+  `toolchain_otp_compiler`, in every kind of build and on a device. Installed builds are held
+  to it with no batch too. A batch's signed `otp_compiler_floors` adds boundaries (a release,
+  or `{"otp", "compiler"}`), never removes one. `mix precompiled.bundle --otp` takes the full
+  release.
 * A new root of trust. This release ships root version 2: two offline root keys (either one
   signs a new root) and one online batch key, where 0.x shipped version 1, whose single key
   was both. The trust state moves to a new directory under `PRECOMPILED_HOME` on the first

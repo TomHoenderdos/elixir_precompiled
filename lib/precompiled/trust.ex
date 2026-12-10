@@ -583,7 +583,7 @@ defmodule Precompiled.Trust do
           required(:content) => [String.t()] | nil,
           required(:systems) => String.t() | nil,
           optional(:release_index) => release_index() | nil,
-          optional(:otp_compiler_floors) => %{String.t() => String.t()} | nil
+          optional(:otp_compiler_floors) => %{String.t() => term()} | nil
         }
 
   @typedoc """
@@ -947,11 +947,12 @@ defmodule Precompiled.Trust do
 
   defp release_index(_), do: nil
 
-  # The compiler floors the batch signs, OTP major => release: its string
-  # entries, which Precompiled.OtpFloor.floors/1 merges raise-only into the
-  # shipped ones (and checks further). Of any other shape, none.
+  # The compiler boundaries the batch signs, OTP major => release,
+  # `{"otp", "compiler"}` or a list of those: kept by string key as they
+  # are, for Precompiled.OtpFloor.floors/1 to read (it adds only what it
+  # can, and never removes a boundary). Of any other shape, none.
   defp otp_compiler_floors(floors) when is_map(floors),
-    do: for({k, v} <- floors, is_binary(k) and is_binary(v), into: %{}, do: {k, v})
+    do: for({k, v} <- floors, is_binary(k), into: %{}, do: {k, v})
 
   defp otp_compiler_floors(_), do: nil
 

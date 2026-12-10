@@ -938,10 +938,10 @@ defmodule Precompiled.TrustTest do
              Trust.fetch_batch_cached(config, root, &cond_fetch/2)
   end
 
-  # The compiler floors the batch signs (major => release): kept as a map
-  # of strings, which Precompiled.OtpFloor.floors/1 merges raise-only into
-  # the shipped table; any other shape is ignored, as none.
-  test "a batch's otp_compiler_floors are read as a map of strings, and a malformed one is ignored",
+  # The compiler boundaries the batch signs: kept by string key as they
+  # are, for Precompiled.OtpFloor.floors/1 to read; a value that is no map
+  # is ignored, as none.
+  test "a batch's otp_compiler_floors are read as a map, and one of another shape is ignored",
        %{config: config, f: f} do
     {:ok, root} = Trust.load_root(config)
     floors = %{"28" => "28.5.0.12", "29" => "29.3"}
@@ -955,7 +955,7 @@ defmodule Precompiled.TrustTest do
       batch_extra: %{"otp_compiler_floors" => %{"28" => "28.5.0.12", "29" => 29.3}}
     )
 
-    assert {:ok, %{sequence: 2, otp_compiler_floors: %{"28" => "28.5.0.12"}}} =
+    assert {:ok, %{sequence: 2, otp_compiler_floors: %{"28" => "28.5.0.12", "29" => 29.3}}} =
              Trust.fetch_batch_cached(config, root, &cond_fetch/2)
 
     for {seq, bad} <- [{3, ["29.3"]}, {4, "29.3"}, {5, 42}] do

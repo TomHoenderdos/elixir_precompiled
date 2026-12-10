@@ -16,7 +16,7 @@ defmodule Precompiled.OtpFloorTest do
   # the compiler application's version below, at and above it.
   @majors [
     {"27", {"27.3.4.20", "27.3.4.21", "27.3.4.22"}, {"8.6.1.8", "8.6.1.9", "8.6.1.10"}},
-    {"28", {"28.5.0.2", "28.5.0.10", "28.5.0.11"}, {"9.0.6.4", "9.0.6.5", "9.0.7"}},
+    {"28", {"28.5.0.2", "28.5.0.10", "28.5.0.11"}, {"9.0.6.4", "9.0.6.5", "9.0.6.6"}},
     {"29", {"29.1.3", "29.2", "29.2.1"}, {"10.0.8", "10.0.9", "10.0.10"}}
   ]
 
@@ -55,11 +55,6 @@ defmodule Precompiled.OtpFloorTest do
         assert :ok = OtpFloor.check(at, %{otp: nil, compiler: c_above}, major, @floors)
         assert :ok = OtpFloor.check(below, %{otp: at, compiler: c_below}, major, @floors)
       end
-    end
-
-    test "a compiler of another series is not read; the release decides" do
-      assert :ok = OtpFloor.check("29.2", %{otp: "29.2", compiler: "9.0.6.5"}, "29", @floors)
-      assert {:miss, _} = OtpFloor.check("29.2", %{otp: nil, compiler: "9.9"}, "29", @floors)
     end
 
     test "the lines name both sides" do
@@ -160,7 +155,7 @@ defmodule Precompiled.OtpFloorTest do
         "32" => "",
         "33" => "33..1",
         "34" => String.duplicate("34.", 40) <> "1",
-        "35" => ["35.1"],
+        "35" => ["35.x"],
         30 => "30.2"
       }
 
@@ -287,6 +282,273 @@ defmodule Precompiled.OtpFloorTest do
       %{otp: otp, compiler: compiler} = OtpFloor.running()
       assert String.starts_with?(otp, System.otp_release() <> ".")
       assert compiler == to_string(Application.spec(:compiler, :vsn))
+    end
+  end
+
+  # Fix round 2. Every release of OTP 27, 28 and 29 and its compiler
+  # application's version, from erlang/otp's otp_versions.table (fetched
+  # 2026-12-10, its top line OTP-29.2). The three fixed releases, and only
+  # they, ship the fix.
+  @releases [
+    {"29.2", "10.0.9"},
+    {"29.1.3", "10.0.8"},
+    {"29.1.2", "10.0.7"},
+    {"29.1.1", "10.0.6"},
+    {"29.1", "10.0.5"},
+    {"29.0.6", "10.0.4"},
+    {"29.0.5", "10.0.3"},
+    {"29.0.4", "10.0.3"},
+    {"29.0.3", "10.0.2"},
+    {"29.0.2", "10.0.1"},
+    {"29.0.1", "10.0.1"},
+    {"29.0", "10.0"},
+    {"28.5.0.10", "9.0.6.5"},
+    {"28.5.0.9", "9.0.6.4"},
+    {"28.5.0.8", "9.0.6.4"},
+    {"28.5.0.7", "9.0.6.3"},
+    {"28.5.0.6", "9.0.6.2"},
+    {"28.5.0.5", "9.0.6.1"},
+    {"28.5.0.4", "9.0.6.1"},
+    {"28.5.0.3", "9.0.6.1"},
+    {"28.5.0.2", "9.0.6.1"},
+    {"28.5.0.1", "9.0.6.1"},
+    {"28.5", "9.0.6"},
+    {"28.4.3", "9.0.6"},
+    {"28.4.2", "9.0.6"},
+    {"28.4.1", "9.0.5"},
+    {"28.4", "9.0.5"},
+    {"28.3.3", "9.0.4"},
+    {"28.3.2", "9.0.4"},
+    {"28.3.1", "9.0.4"},
+    {"28.3", "9.0.4"},
+    {"28.2", "9.0.3"},
+    {"28.1.1", "9.0.2"},
+    {"28.1", "9.0.2"},
+    {"28.0.4", "9.0.1"},
+    {"28.0.3", "9.0.1"},
+    {"28.0.2", "9.0.1"},
+    {"28.0.1", "9.0"},
+    {"28.0", "9.0"},
+    {"27.3.4.21", "8.6.1.9"},
+    {"27.3.4.20", "8.6.1.8"},
+    {"27.3.4.19", "8.6.1.8"},
+    {"27.3.4.18", "8.6.1.7"},
+    {"27.3.4.17", "8.6.1.6"},
+    {"27.3.4.16", "8.6.1.5"},
+    {"27.3.4.15", "8.6.1.5"},
+    {"27.3.4.14", "8.6.1.5"},
+    {"27.3.4.13", "8.6.1.5"},
+    {"27.3.4.12", "8.6.1.5"},
+    {"27.3.4.11", "8.6.1.4"},
+    {"27.3.4.10", "8.6.1.4"},
+    {"27.3.4.9", "8.6.1.3"},
+    {"27.3.4.8", "8.6.1.3"},
+    {"27.3.4.7", "8.6.1.3"},
+    {"27.3.4.6", "8.6.1.2"},
+    {"27.3.4.5", "8.6.1.2"},
+    {"27.3.4.4", "8.6.1.2"},
+    {"27.3.4.3", "8.6.1.2"},
+    {"27.3.4.2", "8.6.1.1"},
+    {"27.3.4.1", "8.6.1"},
+    {"27.3.4", "8.6.1"},
+    {"27.3.3", "8.6.1"},
+    {"27.3.2", "8.6.1"},
+    {"27.3.1", "8.6"},
+    {"27.3", "8.6"},
+    {"27.2.4", "8.5.5"},
+    {"27.2.3", "8.5.5"},
+    {"27.2.2", "8.5.5"},
+    {"27.2.1", "8.5.4"},
+    {"27.2", "8.5.4"},
+    {"27.1.3", "8.5.3"},
+    {"27.1.2", "8.5.2"},
+    {"27.1.1", "8.5.2"},
+    {"27.1", "8.5.2"},
+    {"27.0.1", "8.5.1"},
+    {"27.0", "8.5"}
+  ]
+
+  @fixed %{"29.2" => "10.0.9", "28.5.0.10" => "9.0.6.5", "27.3.4.21" => "8.6.1.9"}
+
+  describe "the side of every published release (otp_versions.table)" do
+    test "the shipped compiler versions are those the fixed releases ship" do
+      for {major, [%{otp: otp, compiler: compiler}]} <- @floors do
+        assert List.keyfind(@releases, otp, 0) == {otp, compiler}, major
+        assert @fixed[otp] == compiler
+      end
+    end
+
+    test "only the fixed releases are with the fix, by release and by compiler" do
+      for {release, compiler} <- @releases do
+        [major | _] = String.split(release, ".")
+        fixed? = Map.has_key?(@fixed, release)
+
+        for running <- [otp(release), %{otp: nil, compiler: compiler}] do
+          # A build from that same release passes; one from the other side
+          # misses.
+          assert :ok = OtpFloor.check(release, running, major, @floors),
+                 "#{release} #{inspect(running)}"
+
+          other = if fixed?, do: "#{major}.0", else: hd(@floors[major]).otp
+
+          assert {:miss, _} = OtpFloor.check(other, running, major, @floors),
+                 "#{release} #{inspect(running)}"
+        end
+      end
+    end
+  end
+
+  # OTP's version tree, not number order (the review's R2): a release on
+  # another branch than the fix's is unknown, never with it.
+  describe "relation/2 (OTP's versions:compare/2)" do
+    test "the examples of OTP's Versions guide, against 35.3.0.2.2" do
+      for {v, expected} <- [
+            {"35.2.7", :ancestor},
+            {"35.3", :ancestor},
+            {"35.3.1", :undefined},
+            {"35.3.0.1", :ancestor},
+            {"35.3.0.2", :ancestor},
+            {"35.3.0.3", :undefined},
+            {"35.3.0.4", :undefined},
+            {"35.3.0.2.1", :ancestor},
+            {"35.3.0.2.2", :same},
+            {"35.3.0.2.3", :descendant},
+            {"35.3.0.2.4", :descendant},
+            {"35.3.0.2.3.1", :descendant}
+          ] do
+        assert OtpFloor.relation(v, "35.3.0.2.2") == expected, v
+      end
+    end
+
+    test "omitted zeros of a normal version" do
+      assert OtpFloor.relation("29.2", "29.2.0") == :same
+      assert OtpFloor.relation("28.5", "28.5.0.10") == :ancestor
+      assert OtpFloor.relation("29.10", "29.2") == :descendant
+      assert OtpFloor.relation("28.5.0.9", "28.5.0.10") == :ancestor
+    end
+
+    test "a later release on another branch is unknown, both as release and as compiler" do
+      for {release, major} <- [{"28.5.1", "28"}, {"28.6", "28"}, {"27.3.5", "27"}, {"27.4", "27"}] do
+        assert {:miss, %Reason{args: [_, _, _, _, "?"]}} =
+                 OtpFloor.check(hd(@floors[major]).otp, otp(release), major, @floors),
+               release
+
+        assert {:miss, %Reason{args: [_, "?" | _]}} =
+                 OtpFloor.check(release, otp(hd(@floors[major]).otp), major, @floors)
+      end
+
+      for {compiler, major} <- [{"9.0.7", "28"}, {"9.1", "28"}, {"8.6.2", "27"}, {"8.7", "27"}] do
+        assert {:miss, %Reason{args: [_, _, _, _, "?"]}} =
+                 OtpFloor.check(
+                   hd(@floors[major]).otp,
+                   %{otp: nil, compiler: compiler},
+                   major,
+                   @floors
+                 ),
+               compiler
+      end
+    end
+
+    test "a later release on the fix's own line is with it" do
+      for {release, major} <- [
+            {"29.2.1", "29"},
+            {"29.3", "29"},
+            {"29.2.0.1", "29"},
+            {"28.5.0.11", "28"},
+            {"28.5.0.10.1", "28"},
+            {"27.3.4.22", "27"}
+          ] do
+        assert :ok = OtpFloor.check(release, otp(release), major, @floors), release
+        assert {:miss, _} = OtpFloor.check(release, otp("#{major}.0"), major, @floors)
+      end
+
+      for {compiler, major} <- [
+            {"10.0.10", "29"},
+            {"10.1", "29"},
+            {"9.0.6.6", "28"},
+            {"8.6.1.10", "27"}
+          ] do
+        assert :ok =
+                 OtpFloor.check(
+                   hd(@floors[major]).otp,
+                   %{otp: nil, compiler: compiler},
+                   major,
+                   @floors
+                 ),
+               compiler
+      end
+    end
+  end
+
+  # The review's R3: a batch boundary may name its compiler, so a machine
+  # whose release is unknown (a device, a patched install) can place
+  # itself.
+  describe "batch boundaries with a compiler" do
+    test "an entry {otp, compiler} is judged by the compiler where known" do
+      floors = OtpFloor.floors(%{"29" => %{"otp" => "29.3", "compiler" => "10.1"}})
+      assert List.last(floors["29"]) == %{otp: "29.3", compiler: "10.1"}
+
+      assert :ok = OtpFloor.check("29.3", %{otp: nil, compiler: "10.1.2"}, "29", floors)
+
+      assert {:miss, %Reason{args: ["29.2.1", "before", "29.3", "compiler-10.1", "with"]}} =
+               OtpFloor.check("29.2.1", %{otp: nil, compiler: "10.1"}, "29", floors)
+    end
+
+    test "an entry without a compiler decides by the release only" do
+      floors = OtpFloor.floors(%{"29" => "29.3"})
+      assert OtpFloor.floors(%{"29" => %{"otp" => "29.3", "compiler" => :null}}) == floors
+
+      assert {:miss, %Reason{args: [_, _, "29.3", "?", "?"]}} =
+               OtpFloor.check("29.3", %{otp: nil, compiler: "10.1.2"}, "29", floors)
+
+      assert :ok = OtpFloor.check("29.3", %{otp: "29.3", compiler: "10.1.2"}, "29", floors)
+    end
+
+    test "a list of entries, and one on another branch, are added; an ancestor is not" do
+      floors =
+        OtpFloor.floors(%{
+          "28" => [
+            %{"otp" => "28.5.0.12", "compiler" => "9.0.6.7"},
+            "28.6",
+            "28.5.0.3",
+            %{"otp" => "28.7", "compiler" => "x"},
+            %{"compiler" => "9.1"}
+          ]
+        })
+
+      assert floors["28"] == [
+               %{otp: "28.5.0.10", compiler: "9.0.6.5"},
+               %{otp: "28.5.0.12", compiler: "9.0.6.7"},
+               %{otp: "28.6", compiler: nil}
+             ]
+    end
+
+    test "to_json/1 round-trips through floors/1" do
+      floors =
+        OtpFloor.floors(%{"29" => %{"otp" => "29.3", "compiler" => "10.1"}, "28" => "28.6"})
+
+      json =
+        floors |> OtpFloor.to_json() |> :json.encode() |> IO.iodata_to_binary() |> :json.decode()
+
+      assert OtpFloor.floors(json) == floors
+    end
+  end
+
+  # The review's R4 and R5.
+  describe "what decided the user's side" do
+    test "the line names the compiler where it decided" do
+      assert {:miss, %Reason{text: text}} =
+               OtpFloor.check("29.1.3", %{otp: "29.0.1", compiler: "10.0.9"}, "29", @floors)
+
+      assert text ==
+               "built on OTP 29.1.3, before the compiler fix in 29.2; running compiler-10.0.9, with it"
+    end
+
+    test "a compiler of another series is unknown, never the release" do
+      for compiler <- ["11.0", "9.0.6.5"], built <- ["29.1", "29.2"] do
+        assert {:miss, %Reason{args: [_, _, _, "compiler-" <> _, "?"]}} =
+                 OtpFloor.check(built, %{otp: "29.1", compiler: compiler}, "29", @floors)
+      end
     end
   end
 end

@@ -1494,6 +1494,45 @@ defmodule Precompiled.CheckTest do
       refute File.exists?(Path.join(lib, "ash"))
     end
 
+    # The review's R1: a boundary the batch added at install still holds
+    # when no batch can be read later. The build and the first run are
+    # past the shipped boundary and before the batch's.
+    test "no batch: the boundaries an install was matched under still hold", %{
+      f: f,
+      config: config,
+      env: env,
+      lib: lib
+    } do
+      otp = System.otp_release()
+      fix = shipped_fix()
+      added = "#{fix}.5"
+
+      F.publish(f, ash_packages(f, "1.31.0", %{"otp_compiler" => "#{fix}.1"}),
+        batch_extra: %{"otp_compiler_floors" => %{otp => added}}
+      )
+
+      run_capturing(config, %{env | candidates: [hd(env.candidates)]},
+        otp_full: "#{fix}.2",
+        compiler: nil
+      )
+
+      assert_received {:report, {:ok, %{hits: 1}}}
+      prov = Path.join(lib, "ash/.mix/precompiled.json") |> File.read!() |> :json.decode()
+      assert List.last(prov["otp_floors"][otp]) == %{"otp" => added}
+
+      env = %{env | candidates: [], installed: [:ash]}
+      unreachable = %{config | source: "http://127.0.0.1:1/precompiled"}
+
+      run_capturing(unreachable, env, otp_full: "#{fix}.3", compiler: nil)
+      assert_received {:report, {:ok, %{fails: 1}}}
+      assert File.exists?(Path.join(lib, "ash/ebin/Elixir.X.beam"))
+
+      out = run_capturing(unreachable, env, otp_full: added, compiler: nil)
+      assert_received {:report, {:ok, %{misses: 1}}}
+      floor_line(out, "#{fix}.1", "before", added, added, "with")
+      refute File.exists?(Path.join(lib, "ash"))
+    end
+
     test "no batch: an install that recorded no compiler release is removed", %{
       f: f,
       config: config,

@@ -117,12 +117,22 @@ compiler fix in 29.2; running 29.1.3, before it`). Both are
 is not the bytes your own compile produces, which is what this library
 promises.
 
+Sides follow OTP's version tree, not number order (see OTP's *Versions*
+guide, "Order of Versions"): a version is with the fix when it is the
+fixed version or a descendant of it (29.2.1, 29.3, 28.5.0.11), before it
+when it is an ancestor of it (29.1.3, 28.5, 28.5.0.9), and unknown when
+it is on another branch (28.5.1 against 28.5.0.10, compiler 9.0.7 against
+9.0.6.5), as no descendant is known to hold the fix there.
+
 Your side is read from the running `compiler` application's version,
 which is what compiles and which `otp_patch_apply` can update on its own;
-else from your full OTP release (`releases/<major>/OTP_VERSION`). A
-release marked patched (`29.1**`) says nothing, as the compiler may have
-been patched, and a Mix release (a Nerves device) has no such file, so
-there the `compiler` application decides. The OTP that compiled a build is
+only when it is not known, from your full OTP release
+(`releases/<major>/OTP_VERSION`). A compiler of another series than the
+fix's (`11.0` on OTP 29) is unknown. A release marked patched (`29.1**`)
+says nothing, as the compiler may have been patched, and a Mix release (a
+Nerves device) has no such file, so there the `compiler` application
+decides. The miss names what decided: `running compiler-10.0.9, with it`
+or `running 29.2, with it`. The OTP that compiled a build is
 its `build.otp_compiler`, or for a host-native build its `build.otp_full`;
 a system build's `otp_full` is the Nerves system's release and does not
 count.
@@ -134,17 +144,22 @@ fix in 29.2; ...`). The same rule holds on a device, where the device's
 own compiler application, else its release's OTP in the systems table,
 is your side.
 
-An installed build is held to the shipped boundaries even with no batch
-to recheck it against (the source unreachable, or offline without its
+An installed build is held to the boundaries even with no batch to
+recheck it against (the source unreachable, or offline without its
 manifest cached): its install records the OTP that compiled it, and one
 on the other side of a boundary from your compile is removed, so Mix
 compiles it. An install that recorded none is removed too.
 
-The batch may carry a signed `otp_compiler_floors` map (`{"28":
-"28.5.0.12"}`) for a later fix. Each entry adds a boundary above the ones
-the major has, judged by the release; it never replaces or removes one,
-so the shipped boundaries always hold. An entry that is not a major
-mapped to a release of that major above its boundaries is ignored.
+The batch may carry a signed `otp_compiler_floors` map for a later fix:
+per major a release (`{"28": "28.5.0.12"}`), or the release and the
+compiler application it ships (`{"28": {"otp": "28.5.0.12", "compiler":
+"9.0.6.7"}}`), or a list of those. Each entry adds a boundary unless it is
+the same as or an ancestor of one the major has; it never replaces or
+removes one, so the shipped boundaries always hold. An entry without a
+compiler is judged by the release alone, so a machine whose release is
+unknown misses on it. An entry that is not a major mapped to a release of
+that major is ignored. An install records the boundaries it was matched
+under, and those still hold when no batch can be read.
 
 **Rule 6, dependencies.** Three parts:
 

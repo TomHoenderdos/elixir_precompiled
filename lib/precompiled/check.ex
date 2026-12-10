@@ -930,11 +930,9 @@ defmodule Precompiled.Check do
                 path: Fetch.manifest_dir(),
                 sequence: batch.sequence,
                 files_sha256: Match.files_hash(entry),
-                # The release that compiled it, for a run with no batch
-                # to recheck it against (installed_floor/3).
-                otp_compiler: Precompiled.OtpFloor.built(entry),
                 source: Map.get(config, :source)
-              },
+              }
+              |> Map.merge(otp_provenance(entry, match_ctx)),
               entry
             )
 
@@ -967,6 +965,15 @@ defmodule Precompiled.Check do
         {crashed(candidate, env, inspect(reason)), :missed}
     end
   end
+
+  # The release that compiled an install and the compiler boundaries it
+  # was matched under (the batch's may have added to the shipped ones),
+  # for a run with no batch to recheck it against (installed_floor/3).
+  defp otp_provenance(entry, match_ctx),
+    do: %{
+      otp_compiler: Precompiled.OtpFloor.built(entry),
+      otp_floors: Precompiled.OtpFloor.to_json(Match.otp_floors(match_ctx))
+    }
 
   # 0.8.0: a build that places archives into kino waits for Phase B.
   defp place_or_defer(candidate, entry, provenance, label, {config, env, config_fun}) do
@@ -1041,14 +1048,16 @@ defmodule Precompiled.Check do
   defp verify_kept(result, _candidate, _config, _env, _config_fun), do: result
 
   # An installed build, kept with no batch or manifest to recheck it
-  # against, judged by the shipped compiler boundaries alone: the release
-  # its provenance records as its compiler's (none recorded is unknown)
+  # against, judged by the compiler boundaries alone: the shipped ones and
+  # those its install was matched under (its provenance), the release its
+  # provenance records as its compiler's (none recorded is unknown)
   # against what a compile here runs.
   defp installed_floor(dep, config, env) do
     {_elixir, otp} = config.toolchain
     running = %{otp: Map.get(config, :otp_full), compiler: Map.get(config, :compiler)}
     built = provenance_field(env.build_lib, dep.name, "otp_compiler")
-    Precompiled.OtpFloor.check(built, running, otp, Precompiled.OtpFloor.builtin())
+    floors = Precompiled.OtpFloor.floors(provenance_value(env.build_lib, dep.name, "otp_floors"))
+    Precompiled.OtpFloor.check(built, running, otp, floors)
   end
 
   # A replaced install that neither stayed nor hit is removed: Mix compiles

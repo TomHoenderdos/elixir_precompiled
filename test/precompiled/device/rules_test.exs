@@ -1173,6 +1173,27 @@ defmodule Precompiled.Device.RulesTest do
       assert {:ok, _} = Rules.check(compiled("29.1.3"), "x", ctx(env: no_release.("10.0.8")))
     end
 
+    # The review's R3: a batch boundary that names its compiler places a
+    # device with no release of its own; one that names none cannot.
+    test "a batch boundary with a compiler places a device with no release" do
+      with_compiler =
+        Precompiled.OtpFloor.floors(%{"29" => %{"otp" => "29.3", "compiler" => "10.1"}})
+
+      without = Precompiled.OtpFloor.floors(%{"29" => "29.3"})
+      device = env(otp_full: nil, compiler: "10.1.1")
+
+      assert {:ok, _} =
+               Rules.check(compiled("29.3"), "x", ctx(env: device, otp_floors: with_compiler))
+
+      assert {:miss,
+              "built on OTP 29.2.1, before the compiler fix in 29.3; running compiler-10.1.1, with it",
+              3} =
+               Rules.check(compiled("29.2.1"), "x", ctx(env: device, otp_floors: with_compiler))
+
+      assert {:miss, "built on OTP 29.3, with the compiler fix in 29.3; running ?, ? it", 3} =
+               Rules.check(compiled("29.3"), "x", ctx(env: device, otp_floors: without))
+    end
+
     test "without either, the release's OTP in the systems table decides" do
       systems = fn otp ->
         %{"nerves_system_rpi4" => %{"2.2.1" => %{"otp" => otp, "libs" => %{}}}}
