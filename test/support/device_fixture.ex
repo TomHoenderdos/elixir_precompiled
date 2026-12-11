@@ -78,6 +78,11 @@ defmodule Precompiled.DeviceFixture do
       |> Map.merge(present)
       |> Map.new(fn {app, vsn} -> {app, %{vsn: vsn, loaded?: true}} end)
 
+    # One VM gives both: a major with another major's full release is no
+    # device, and the compiler boundaries would read its side as unknown.
+    if Keyword.has_key?(rest, :otp) and not Keyword.has_key?(rest, :otp_full),
+      do: raise(ArgumentError, "env/1: :otp given without :otp_full; use host_env/1")
+
     struct!(
       %Env{
         system: {"nerves_system_rpi4", "2.2.1"},
@@ -90,6 +95,25 @@ defmodule Precompiled.DeviceFixture do
         mounts: []
       },
       rest
+    )
+  end
+
+  @doc """
+  This VM as the device: its OTP major and full release, its compiler
+  application, Elixir and CPU, no Nerves system. What publish_app/5's
+  builds were compiled on.
+  """
+  @spec host_env(keyword()) :: Env.t()
+  def host_env(overrides \\ []) do
+    env(
+      [
+        system: nil,
+        otp: System.otp_release(),
+        otp_full: Precompiled.OtpFloor.running_otp(),
+        compiler: Precompiled.OtpFloor.running_compiler(),
+        elixir: System.version(),
+        cpu: to_string(:erlang.system_info(:system_architecture))
+      ] ++ overrides
     )
   end
 

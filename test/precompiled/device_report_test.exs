@@ -23,13 +23,7 @@ defmodule Precompiled.DeviceReportTest do
     fixture = Fixture.new(dir)
     Fixture.clear_reports()
 
-    device =
-      env(
-        system: nil,
-        otp: System.otp_release(),
-        elixir: System.version(),
-        cpu: to_string(:erlang.system_info(:system_architecture))
-      )
+    device = host_env()
 
     opts = [
       source: Fixture.base_url(),

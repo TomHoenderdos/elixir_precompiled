@@ -18,13 +18,7 @@ defmodule PrecompiledTest do
     start_supervised!(Precompiled.TestServer)
     fixture = Fixture.new(dir, offline_key: true)
 
-    host_env =
-      env(
-        system: nil,
-        otp: System.otp_release(),
-        elixir: System.version(),
-        cpu: to_string(:erlang.system_info(:system_architecture))
-      )
+    host_env = host_env()
 
     opts = [
       source: Fixture.base_url(),

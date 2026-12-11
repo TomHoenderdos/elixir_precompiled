@@ -31,16 +31,6 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
     %{store: store}
   end
 
-  defp host_env() do
-    env(
-      system: nil,
-      otp: System.otp_release(),
-      otp_full: Precompiled.OtpFloor.running_otp(),
-      elixir: System.version(),
-      cpu: to_string(:erlang.system_info(:system_architecture))
-    )
-  end
-
   defp pure_args(f, out) do
     [
       "--out",
@@ -339,13 +329,13 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
   # The compiler boundaries (Precompiled.OtpFloor): the plan reads the
   # device's release as the device does. The build here was compiled on
   # this VM's release, before every shipped boundary on the releases CI
-  # runs; `<major>.50` is past it.
+  # runs; a patch on the fixed line (`<fix>.1`) is past it.
   test "a full --otp past a compiler fix plans as the device would", %{tmp_dir: dir} do
     f = Fixture.new(dir)
     a = publish_app(f, dir, :bun_fl, "1.0.0")
     otp = System.otp_release()
-    past = "#{otp}.50"
     fix = hd(Precompiled.OtpFloor.builtin()[otp]).otp
+    past = "#{fix}.1"
     Fixture.publish(f, %{"bun_fl" => manifest(%{"1.0.0" => [a]})})
 
     out = Path.join(dir, "bundle")

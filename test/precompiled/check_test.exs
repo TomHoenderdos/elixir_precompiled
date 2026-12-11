@@ -1370,8 +1370,11 @@ defmodule Precompiled.CheckTest do
     # The compiler boundaries (Precompiled.OtpFloor). The build installed
     # here records this VM's release; the runs after it say which release
     # and compiler a compile here runs (the :otp_full and :compiler seams):
-    # `<major>.0.1` is before every shipped boundary, `<major>.50` past it.
-    defp past(), do: "#{System.otp_release()}.50"
+    # `<major>.0.1` is before every shipped boundary, a patch on the fixed
+    # line (`<fix>.1`, a descendant in OTP's version tree) past it.
+    # `<major>.50` is past it only where the fix is a normal version (29.2):
+    # 27.50 is on another branch than 27.3.4.21, so not known to be with it.
+    defp past(), do: "#{shipped_fix()}.1"
     defp before(), do: "#{System.otp_release()}.0.1"
 
     defp floor_line(out, built, word, fix, running, side) do
@@ -1410,10 +1413,12 @@ defmodule Precompiled.CheckTest do
       fresh = %{env | candidates: [hd(env.candidates)]}
       env = install_ash(f, config, env)
       otp = System.otp_release()
+      # A later fix on the same line: past() is before it.
+      raised = "#{shipped_fix()}.5"
 
       F.publish(f, ash_packages(f, "1.31.0"),
         sequence: 2,
-        batch_extra: %{"otp_compiler_floors" => %{otp => "#{otp}.99"}}
+        batch_extra: %{"otp_compiler_floors" => %{otp => raised}}
       )
 
       out = run_capturing(config, env, otp_full: past(), compiler: nil)
@@ -1422,17 +1427,17 @@ defmodule Precompiled.CheckTest do
       refute File.exists?(Path.join(lib, "ash"))
 
       # Past the raised one too: that one decides as well.
-      raised = "#{otp}.99.1"
-      past_both = %{"otp_compiler" => "#{otp}.60"}
+      past_raised = "#{raised}.1"
+      between = %{"otp_compiler" => "#{shipped_fix()}.4"}
 
-      F.publish(f, ash_packages(f, "1.31.0", past_both),
+      F.publish(f, ash_packages(f, "1.31.0", between),
         sequence: 3,
-        batch_extra: %{"otp_compiler_floors" => %{otp => "#{otp}.99"}}
+        batch_extra: %{"otp_compiler_floors" => %{otp => raised}}
       )
 
-      out = run_capturing(config, fresh, otp_full: raised, compiler: nil)
+      out = run_capturing(config, fresh, otp_full: past_raised, compiler: nil)
       assert_received {:report, {:ok, %{misses: 1}}}
-      floor_line(out, "#{otp}.60", "before", "#{otp}.99", raised, "with")
+      floor_line(out, "#{shipped_fix()}.4", "before", raised, past_raised, "with")
     end
 
     # The review's F4: same side both ways. A build compiled past the fix

@@ -21,13 +21,7 @@ defmodule PrecompiledMixInstallTest do
 
     # A device with no Nerves system on this VM's Elixir and OTP. Its
     # firmware apps are the fixture's: logger 1.20.3 among them.
-    env =
-      env(
-        system: nil,
-        otp: System.otp_release(),
-        elixir: System.version(),
-        cpu: to_string(:erlang.system_info(:system_architecture))
-      )
+    env = host_env()
 
     opts = [
       source: Fixture.base_url(),
