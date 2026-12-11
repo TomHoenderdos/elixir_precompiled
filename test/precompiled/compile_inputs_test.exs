@@ -439,7 +439,7 @@ defmodule Precompiled.CompileInputsTest do
       end
     end
 
-    # 1.0.0: every Nerves firmware is compiled on a little-endian machine
+    # Every Nerves firmware is compiled on a little-endian machine
     # (official toolchains exist for x86_64 and aarch64 hosts only).
     test "a device running a Nerves system takes a little-endian item" do
       assert :ok = CompileInputs.device([endian("little")], fn _ -> false end, %{nerves: true})
