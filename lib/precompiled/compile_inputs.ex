@@ -13,9 +13,7 @@ defmodule Precompiled.CompileInputs do
   # one platform_define regex against the builder's arch string, checked
   # against this machine's (Rebar3Arch): only the regex reaches a reason. An
   # endian item is the byte order the build's compile read (nx's float
-  # layouts), checked against this machine's System.endianness/0; on a
-  # device that runs a Nerves system a little item holds, as every
-  # Nerves firmware build machine is little-endian. An os_type
+  # layouts), checked against this machine's System.endianness/0. An os_type
   # item is the :os.type/0 the build's compile read (kino's asset hook),
   # checked against this machine's: both elements, or the family alone when
   # the item carries no name; on a device that runs a Nerves system
@@ -505,13 +503,7 @@ defmodule Precompiled.CompileInputs do
     {:miss, Reason.new(:platform_define_differs, [regex], text)}
   end
 
-  # The device cannot know the byte order of the machine its firmware was
-  # compiled on: as with platform_define, a miss. Its byte order it does
-  # know: every Nerves firmware is compiled where an official Nerves
-  # toolchain runs, and those exist for x86_64 and aarch64 hosts on linux
-  # and darwin only (WSL2 included), all little-endian, so on a device that
-  # runs a Nerves system a little item holds. A big item, or any item on a
-  # device not known to run a Nerves system, misses.
+  # Nerves toolchains only run on little-endian hosts.
   defp device_item(%{"kind" => "endian", "value" => "little"} = item, _d, %{nerves: true})
        when map_size(item) == 2,
        do: :ok

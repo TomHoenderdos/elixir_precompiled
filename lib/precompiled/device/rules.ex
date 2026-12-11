@@ -22,13 +22,12 @@ defmodule Precompiled.Device.Rules do
   # build's compile_inputs: an environment variable recorded unset is
   # accepted, one recorded set is a miss naming it (no build environment of
   # the firmware is here to compare), as is reading the whole environment or
-  # unrecorded config. Four items hold (three since 0.10.4): Nerves's
-  # CROSSCOMPILE, in its canonical shape, for a build of the device's own
-  # system at exactly its release; a Mix.target() read equal to the target
-  # the firmware was built for (Env reads it from the firmware's own
-  # nerves_runtime); and, on a device that runs a Nerves system, an os_type
-  # item of the unix family alone and a little endian item. A config_order
-  # item is decided only when the app's
+  # unrecorded config. Four items hold: Nerves's CROSSCOMPILE, in
+  # its canonical shape, for a build of the device's own system at exactly
+  # its release; a Mix.target() read equal to the target the firmware was
+  # built for (Env reads it from the firmware's own nerves_runtime); and,
+  # on a device that runs a Nerves system, an os_type item of the unix
+  # family alone or a little endian item. A config_order item is decided only when the app's
   # .app gives the key no default, so that no compile order changes what its
   # reader saw, only the config does; it is then a compile_env item with the
   # value its reader saw, and any other config_order item is a miss.

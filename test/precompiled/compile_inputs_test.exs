@@ -439,8 +439,6 @@ defmodule Precompiled.CompileInputsTest do
       end
     end
 
-    # Every Nerves firmware is compiled on a little-endian machine
-    # (official toolchains exist for x86_64 and aarch64 hosts only).
     test "a device running a Nerves system takes a little-endian item" do
       assert :ok = CompileInputs.device([endian("little")], fn _ -> false end, %{nerves: true})
 
@@ -452,7 +450,6 @@ defmodule Precompiled.CompileInputsTest do
                })
     end
 
-    # Any other release may have been built on a big-endian machine.
     test "a device not known to run a Nerves system misses on a little-endian item" do
       for firmware <- [%{}, %{nerves: false}, %{nerves: nil}, %{exact_release: true}] do
         assert {:miss, %{code: :endian_differs, args: ["little"], text: text}} =
@@ -467,7 +464,6 @@ defmodule Precompiled.CompileInputsTest do
                CompileInputs.device([endian("little")])
     end
 
-    # No Nerves firmware is compiled on a big-endian machine.
     test "a device misses on a big-endian item, Nerves system or not" do
       for firmware <- [%{}, %{nerves: true}, %{nerves: false}] do
         assert {:miss, %{code: :endian_differs, args: ["big"], text: text}} =
