@@ -198,6 +198,12 @@
   file left under that name is never written through, and a file a power loss left behind never
   makes a later write fail. A kept document is read only from the file its `lstat` saw, at most
   its size bound, so a link swapped in between is neither followed nor read.
+* On a device that runs a Nerves system, a build whose compile read the byte order
+  (`System.endianness/0`: nx and every package with nx in its closure, such as nx_signal),
+  recorded as `endian` `little`, now installs: every Nerves firmware is compiled where an
+  official Nerves toolchain runs, and those exist for x86_64 and aarch64 hosts on Linux and macOS
+  only (a Windows build runs in WSL2), all little-endian. A build made on a big-endian machine, or
+  a device with no Nerves system, still misses. The host decides as before.
 
 ## v0.10.4 - 2026-11-30
 

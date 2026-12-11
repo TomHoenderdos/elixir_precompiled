@@ -432,14 +432,50 @@ defmodule Precompiled.CompileInputsTest do
                inspect(bad)
 
         assert {:miss, %{code: :malformed_entry}} = CompileInputs.device([bad]), inspect(bad)
+
+        assert {:miss, %{code: :malformed_entry}} =
+                 CompileInputs.device([bad], fn _ -> false end, %{nerves: true}),
+               inspect(bad)
       end
     end
 
-    # The firmware was compiled on some machine the device cannot name.
-    test "a device misses on an endian item whatever its value" do
-      for value <- ["little", "big"] do
-        assert {:miss, %{code: :endian_differs, args: [^value]}} =
-                 CompileInputs.device([endian(value)])
+    # 1.0.0: every Nerves firmware is compiled on a little-endian machine
+    # (official toolchains exist for x86_64 and aarch64 hosts only).
+    test "a device running a Nerves system takes a little-endian item" do
+      assert :ok = CompileInputs.device([endian("little")], fn _ -> false end, %{nerves: true})
+
+      assert :ok =
+               CompileInputs.device([endian("little")], fn _ -> false end, %{
+                 nerves: true,
+                 exact_release: false,
+                 mix_target: "rpi3"
+               })
+    end
+
+    # Any other release may have been built on a big-endian machine.
+    test "a device not known to run a Nerves system misses on a little-endian item" do
+      for firmware <- [%{}, %{nerves: false}, %{nerves: nil}, %{exact_release: true}] do
+        assert {:miss, %{code: :endian_differs, args: ["little"], text: text}} =
+                 CompileInputs.device([endian("little")], fn _ -> false end, firmware),
+               inspect(firmware)
+
+        assert text ==
+                 "built on a little-endian machine; a device cannot check its firmware's build machine"
+      end
+
+      assert {:miss, %{code: :endian_differs, args: ["little"]}} =
+               CompileInputs.device([endian("little")])
+    end
+
+    # No Nerves firmware is compiled on a big-endian machine.
+    test "a device misses on a big-endian item, Nerves system or not" do
+      for firmware <- [%{}, %{nerves: true}, %{nerves: false}] do
+        assert {:miss, %{code: :endian_differs, args: ["big"], text: text}} =
+                 CompileInputs.device([endian("big")], fn _ -> false end, firmware),
+               inspect(firmware)
+
+        assert text ==
+                 "built on a big-endian machine; a device cannot check its firmware's build machine"
       end
     end
 

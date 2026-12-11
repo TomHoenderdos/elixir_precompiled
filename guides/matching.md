@@ -756,7 +756,7 @@ time is accepted; one built with it set misses, and the line names the
 variable: `built with CI set at compile time; a device cannot check its
 firmware's build environment`.
 
-Three inputs are the exception (0.10.4):
+Four inputs are the exception (0.10.4, the byte order 1.0.0):
 
 - `CROSSCOMPILE`, which Nerves sets to `<NERVES_TOOLCHAIN>/bin/<tuple>`,
   the tuple named by the toolchain your system release pins. A build for
@@ -783,6 +783,15 @@ Three inputs are the exception (0.10.4):
   with `built on unix:linux; a device cannot check its firmware's build
   machine`, as does one of the `win32` family, and one on a device with no
   Nerves system.
+- A byte order read (`System.endianness/0`: nx and every package with nx in
+  its closure). On a device whose os-release names a Nerves system a build
+  made on a little-endian machine is accepted: every Nerves firmware is
+  compiled where an official Nerves toolchain runs, and those exist for
+  x86_64 and aarch64 hosts on Linux and macOS only (a Windows build runs
+  in WSL2 on one of these), all little-endian. A build made on a big-endian
+  machine still misses with `built on a big-endian machine; a device cannot
+  check its firmware's build machine`, as does a little-endian one on a
+  device with no Nerves system.
 
 These stand for the firmware the device runs, built the way Nerves builds
 it. Not checked:
@@ -797,7 +806,9 @@ it. Not checked:
   name. The default build path, `_build/<target>_<env>`, has one per
   target;
 - a firmware built where `:os.type()` is not unix: a native Windows VM
-  with a toolchain that is not an official Nerves one.
+  with a toolchain that is not an official Nerves one;
+- a firmware built on a big-endian machine, again with a toolchain that is
+  not an official Nerves one.
 
 A device has no compile order either. A build whose dependency read an
 unset config key of an app outside its tree matches only when that app's
