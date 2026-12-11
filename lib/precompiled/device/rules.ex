@@ -22,7 +22,7 @@ defmodule Precompiled.Device.Rules do
   # build's compile_inputs: an environment variable recorded unset is
   # accepted, one recorded set is a miss naming it (no build environment of
   # the firmware is here to compare), as is reading the whole environment or
-  # unrecorded config. Four items hold (0.10.4, endian 1.0.0): Nerves's
+  # unrecorded config. Four items hold (three since 0.10.4): Nerves's
   # CROSSCOMPILE, in its canonical shape, for a build of the device's own
   # system at exactly its release; a Mix.target() read equal to the target
   # the firmware was built for (Env reads it from the firmware's own
