@@ -1553,7 +1553,7 @@ defmodule Precompiled.CheckTest do
       unreachable = %{config | source: "http://127.0.0.1:1/precompiled"}
       out = run_capturing(unreachable, env, otp_full: before(), compiler: nil)
       assert_received {:report, {:ok, %{misses: 1}}}
-      floor_line(out, "?", "?", shipped_fix(), before(), "before")
+      floor_line(out, "?", "not known whether with or before", shipped_fix(), before(), "before")
       refute File.exists?(Path.join(lib, "ash"))
     end
 

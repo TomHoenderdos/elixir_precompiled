@@ -7,7 +7,8 @@
   host-native build's `otp_full`) is on the same side of the fix as the running `compiler`
   application (else the full OTP release), both ways, in OTP's version-tree order (a release
   on another branch is unknown); else, or when either side is unknown, it misses with
-  `toolchain_otp_compiler`, in every kind of build and on a device. Installed builds are held
+  `toolchain_otp_compiler`, in every kind of build and on a device (an unknown side reads "not
+  known whether with or before" on the line, `?` in a report's args). Installed builds are held
   to it with no batch too. A batch's signed `otp_compiler_floors` adds boundaries (a release,
   or `{"otp", "compiler"}`), never removes one. `mix precompiled.bundle --otp` takes the full
   release. The rule that a build's OTP is no newer than yours (host-native builds, another

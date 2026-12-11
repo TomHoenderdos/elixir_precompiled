@@ -70,11 +70,15 @@ defmodule Precompiled.OtpFloorTest do
       assert text == "built on OTP 29.2, with the compiler fix in 29.2; running 29.1.3, before it"
       assert args == ["29.2", "with", "29.2", "29.1.3", "before"]
 
-      assert {:miss, %Reason{text: text}} =
+      # An unknown side reads as words on the line; the report's args keep
+      # "?", a name-or-version token.
+      assert {:miss, %Reason{text: text, args: args}} =
                OtpFloor.check(nil, %{otp: nil, compiler: "10.0.9"}, "29", @floors)
 
       assert text ==
-               "built on OTP ?, ? the compiler fix in 29.2; running compiler-10.0.9, with it"
+               "built on OTP ?, not known whether with or before the compiler fix in 29.2; running compiler-10.0.9, with it"
+
+      assert args == ["?", "?", "29.2", "compiler-10.0.9", "with"]
     end
 
     test "versions compare part by part, padded with zeros" do

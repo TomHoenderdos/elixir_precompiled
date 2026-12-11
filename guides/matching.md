@@ -142,8 +142,8 @@ count.
 
 A side that cannot be read is on neither side: a build that records no
 compiler release, or a machine whose compiler and release cannot be read,
-misses on every major with a boundary (`built on OTP ?, ? the compiler
-fix in 29.2; ...`). The same rule holds on a device, where the device's
+misses on every major with a boundary (`built on OTP ?, not known whether
+with or before the compiler fix in 29.2; ...`). The same rule holds on a device, where the device's
 own compiler application, else its release's OTP in the systems table,
 is your side.
 

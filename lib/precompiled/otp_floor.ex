@@ -159,19 +159,29 @@ defmodule Precompiled.OtpFloor do
     end)
   end
 
-  defp reason(built, build, boundary, shown, user),
-    do:
-      Reason.new(:toolchain_otp_compiler, [
+  # The args are what a report sends, names and versions only, so an
+  # unknown side is "?" there; the line says it in words.
+  defp reason(built, build, boundary, shown, user) do
+    args = [shown(built), word(build), boundary.otp, shown, word(user)]
+
+    text =
+      Reason.render(:toolchain_otp_compiler, [
         shown(built),
-        word(build),
+        said(build),
         boundary.otp,
         shown,
-        word(user)
+        said(user)
       ])
+
+    Reason.new(:toolchain_otp_compiler, args, text)
+  end
 
   defp word(:before), do: "before"
   defp word(:with), do: "with"
   defp word(:unknown), do: "?"
+
+  defp said(:unknown), do: "not known whether with or before"
+  defp said(side), do: word(side)
 
   # The user's side and what decided it, as the line names it: the
   # compiler application where the boundary names one and it is known

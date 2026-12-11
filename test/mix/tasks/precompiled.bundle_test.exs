@@ -409,7 +409,7 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
     run.(Path.join(dir, "b2"), report.("before.json", "#{series}.0"))
     assert bundle_files(Path.join(dir, "b2")) == shas([a])
 
-    assert_raise Mix.Error, ~r/bun_dr: .*running \?, \? it/, fn ->
+    assert_raise Mix.Error, ~r/bun_dr: .*running \?, not known whether with or before it/, fn ->
       run.(Path.join(dir, "b3"), report.("none.json", :null))
     end
   end

@@ -1154,7 +1154,9 @@ defmodule Precompiled.Device.RulesTest do
 
     test "a build that records no compiler release misses on either side" do
       for env <- [env(), env(otp_full: "29.2")] do
-        assert {:miss, "built on OTP ?, ? the compiler fix in 29.2; " <> _, 3} =
+        assert {:miss,
+                "built on OTP ?, not known whether with or before the compiler fix in 29.2; " <> _,
+                3} =
                  Rules.check(build(otp_compiler: nil), "x", ctx(env: env))
       end
     end
@@ -1190,7 +1192,9 @@ defmodule Precompiled.Device.RulesTest do
               3} =
                Rules.check(compiled("29.2.1"), "x", ctx(env: device, otp_floors: with_compiler))
 
-      assert {:miss, "built on OTP 29.3, with the compiler fix in 29.3; running ?, ? it", 3} =
+      assert {:miss,
+              "built on OTP 29.3, with the compiler fix in 29.3; running ?, not known whether with or before it",
+              3} =
                Rules.check(compiled("29.3"), "x", ctx(env: device, otp_floors: without))
     end
 
