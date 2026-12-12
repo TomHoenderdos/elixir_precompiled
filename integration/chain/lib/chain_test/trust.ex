@@ -84,6 +84,17 @@ defmodule ChainTest.Trust do
   @list_ahead_us 35 * 86_400 * 1_000_000
   @list_invalid "signing key list signature invalid"
 
+  # Ed25519 field prime, curve constant d = -121665/121666, and the y of the
+  # small-order points (identity, order 2, order 4, order 8 and its negation).
+  @ed_p 2 ** 255 - 19
+  @ed_d rem(
+          (@ed_p - 121_665) *
+            :binary.decode_unsigned(:crypto.mod_pow(121_666, @ed_p - 2, @ed_p)),
+          @ed_p
+        )
+  @ed_y8 0x05FC536D880238B13933C6D305ACDFD5F098EFF289F4C345B027B2C28F95E826
+  @ed_small_order [1, @ed_p - 1, 0, @ed_y8, @ed_p - @ed_y8]
+
   @type info :: %{
           required(:sequence) => integer(),
           optional(:issued) => DateTime.t(),
@@ -201,6 +212,7 @@ defmodule ChainTest.Trust do
   def verify_list(body, root, now) when is_binary(body) and is_map(root) do
     with {:ok, payload} <- signed_list(body, root),
          {:ok, list} <- list_fields(payload),
+         :ok <- list_floor(list.version, root),
          :ok <- list_dates(list, now) do
       {:ok, %{list | keys: usable_signing_keys(list.entries, root)}}
     end
@@ -260,6 +272,20 @@ defmodule ChainTest.Trust do
        }}
     else
       _ -> {:error, @list_invalid}
+    end
+  end
+
+  # The root's min_signing_keys_version, 0 when absent.
+  defp list_floor(version, root) do
+    case Map.get(root, "min_signing_keys_version", 0) do
+      min when is_integer(min) and min >= 0 and version >= min ->
+        :ok
+
+      min when is_integer(min) and min >= 0 ->
+        {:error, "signing key list version #{version} is older than #{min}"}
+
+      bad ->
+        {:error, "root min_signing_keys_version is malformed: #{inspect(bad)}"}
     end
   end
 
@@ -777,6 +803,39 @@ defmodule ChainTest.Trust do
 
   # envelope and keys
 
+  @doc """
+  One envelope (bytes) under `prefix` (one of the four, or `{:kind,
+  "batch"}` and the like) by the key entries `entries` (each with its
+  `keyid`) to `threshold`: at most 16 entries, distinct valid keyids.
+  `{:ok, payload, signers}`. For the vectors shared with the client.
+  """
+  @spec verify_envelope(binary(), binary() | {:kind, String.t()}, [map()], pos_integer()) ::
+          {:ok, binary(), [String.t()]} | {:error, String.t()}
+  def verify_envelope(body, {:kind, kind}, entries, threshold) do
+    case Enum.find(@prefixes, fn {k, _} -> Atom.to_string(k) == kind end) do
+      {_, prefix} -> verify_envelope(body, prefix, entries, threshold)
+      nil -> {:error, "unknown kind #{inspect(kind)}"}
+    end
+  end
+
+  def verify_envelope(body, prefix, entries, threshold)
+      when is_binary(body) and is_list(entries) and is_integer(threshold) and threshold > 0 do
+    keys =
+      for %{"keyid" => id} = e <- entries,
+          is_binary(id),
+          {:ok, key} <- [key_of(e, id, [:ed25519, :p256])],
+          into: %{},
+          do: {id, key}
+
+    with true <- prefix in Map.values(@prefixes) || {:error, "unknown prefix"},
+         {:ok, payload, sigs} <- parse_envelope(body),
+         :ok <- capped(sigs, "more than 16 signatures"),
+         signers = valid_keyids(sigs, prefix <> payload, keys),
+         :ok <- meets(signers, threshold, "the given keys") do
+      {:ok, payload, signers}
+    end
+  end
+
   defp parse_envelope(body) do
     with {:ok, %{"payload" => p, "signatures" => sigs}} when is_binary(p) and is_list(sigs) <-
            decode(body),
@@ -840,7 +899,8 @@ defmodule ChainTest.Trust do
     with true <- :ed25519 in types,
          {:ok, raw} <- b64(pub),
          32 <- byte_size(raw),
-         ^id <- sha256_hex(raw) do
+         ^id <- sha256_hex(raw),
+         true <- ed25519_point?(raw) do
       {:ok, {:ed25519, raw}}
     else
       _ -> :error
@@ -858,6 +918,22 @@ defmodule ChainTest.Trust do
   end
 
   defp key_of(_entry, _id, _types), do: :error
+
+  # Canonical y, a point on the curve, not of small order.
+  defp ed25519_point?(<<n::little-size(256)>>) do
+    y = Bitwise.band(n, 2 ** 255 - 1)
+    y < @ed_p and y not in @ed_small_order and ed25519_x?(y)
+  end
+
+  # x^2 = (y^2 - 1) / (d y^2 + 1) must be a square mod p (Euler's criterion).
+  defp ed25519_x?(y) do
+    y2 = rem(y * y, @ed_p)
+    den = rem(@ed_d * y2 + 1, @ed_p)
+    x2 = rem(Integer.mod(y2 - 1, @ed_p) * ed_pow(den, @ed_p - 2), @ed_p)
+    den != 0 and (x2 == 0 or ed_pow(x2, div(@ed_p - 1, 2)) == 1)
+  end
+
+  defp ed_pow(base, exp), do: :binary.decode_unsigned(:crypto.mod_pow(base, exp, @ed_p))
 
   defp get_in_map(m, [k | rest]) when is_map(m), do: get_in_map(m[k], rest)
   defp get_in_map(v, []), do: v

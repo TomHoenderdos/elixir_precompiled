@@ -401,7 +401,7 @@ What the cases test, one row per vector; case ids name these rows. Layer
 | T10 | The sequence state reset by pointing `PRECOMPILED_HOME` at a fresh dir, then an older batch | no rollback beyond the 24-hour freshness bound (as R1, R2) |
 | T11 | The client adopted a root that replaced the intermediate key; a signing key list the previous intermediate key signed | refused; the adopted root kept |
 | T12 | A root role that needs 2 of 3 keys; a new root signed by one of them | not adopted; its batch refused (gate: signed by two, adopted) |
-| T13 | A sequence floor pushed high by one signing key, then a list that revokes it for another | the new key's batches are accepted from their own sequence (gate: the same floor with the key still active refuses) |
+| T13 | A sequence floor pushed high by one signing key, then a list that revokes it for another, or adds another beside it | revoked: the new key's batches are accepted from their own sequence; added: the floor still binds (gate: the same floor with the key still active refuses) |
 | T14 | A new root signed by the old root's key but living 100 years | refused by the 400-day cap; the list only its intermediate key signed refused |
 | M1 | Manifest bytes that differ from the hash the batch names | refused, nothing installed |
 | M2 | One package's manifest served as another's | refused on the hash |
@@ -542,6 +542,7 @@ is its gate. P7, P5 for a git dep and the other "known, not testable" items are 
 | `T12-pair` | T12 | 2 | Root role 2 of 3: v2 signed by two of them adopted, the batch accepted under its list. |
 | `T12` | T12 | 2 | Root role 2 of 3: v2 signed by one of them not adopted, its list and every dependency refused. (after T12-pair) |
 | `T13-floor` | T13 | 2 | A floor of 10^12 set by signing key s1, still active: s1's batch refused as older. |
+| `T13-added` | T13 | 2 | The same floor, a list that adds s2 beside s1 and an s2-signed batch at the snapshot's sequence: refused as older, the floor still binds. (after T13-floor) |
 | `T13` | T13 | 2 | The same floor, a list that revokes s1 for s2 and an s2-signed batch at the snapshot's sequence: accepted. (after T13-floor) |
 | `T14` | T14 | 2 | v2 signed by v1 but living 100 years: refused by the 400-day cap, the list only its intermediate key signed refused. (after T7-chained) |
 | `P1-dotdot` | P1 | 2 | jason's build names a file at ebin/../..: refused, nothing of jason installed. |

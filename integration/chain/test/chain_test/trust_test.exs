@@ -37,6 +37,7 @@ defmodule ChainTest.TrustTest do
 
   defp by_check(results), do: Map.new(results, &{&1.check, &1})
   defp class(results, check), do: Map.fetch!(by_check(results), check).class
+  defp detail(results, check), do: Map.fetch!(by_check(results), check).detail
 
   test "a correctly signed root and batch pass every check", ctx do
     manifests = %{"jason" => String.duplicate("b", 64)}
@@ -557,6 +558,39 @@ defmodule ChainTest.TrustTest do
       assert {:error, _} = Trust.follows(legacy, v1)
     end
 
+    test "a list older than the root's min_signing_keys_version is refused", ctx do
+      now = DateTime.utc_now()
+      floor = &Map.put(ctx.root_map, "min_signing_keys_version", &1)
+
+      assert {:error, "signing key list version 1 is older than 5"} =
+               Trust.verify_list(ctx.list, floor.(5), now)
+
+      assert {:ok, %{version: 1}} = Trust.verify_list(ctx.list, floor.(1), now)
+      assert {:ok, %{version: 1}} = Trust.verify_list(ctx.list, ctx.root_map, now)
+
+      for bad <- [-1, "5", 1.5, nil] do
+        assert {:error, why} = Trust.verify_list(ctx.list, floor.(bad), now), inspect(bad)
+        assert why =~ "min_signing_keys_version"
+      end
+    end
+
+    test "a root whose min_signing_keys_version is above the served list fails signing_keys",
+         ctx do
+      spec = %{root: [ctx.r], intermediate: [ctx.i]}
+
+      root =
+        Tiered.envelope(
+          JSON.encode!(Map.put(Tiered.root(spec), "min_signing_keys_version", 2)),
+          :root,
+          [ctx.r]
+        )
+
+      {results, info} = tiered(ctx, Tiered.batch([ctx.s]), root: root)
+      assert class(results, "signing_keys") == :fail
+      assert detail(results, "signing_keys") =~ "signing key list version 1 is older than 2"
+      assert info == nil
+    end
+
     test "follows/2: the first tiered root after a legacy one needs both flavours", ctx do
       {legacy_pub, _} = ctx.key
 
@@ -589,6 +623,26 @@ defmodule ChainTest.TrustTest do
       assert {:ok, %{"version" => 2}} = Trust.follows(both, v1)
       assert {:error, _} = Trust.follows(env.([entry.(r2, :root), entry.(old, :root)]), v1)
       assert {:error, _} = Trust.follows(env.([entry.(r2, :none), entry.(old, :none)]), v1)
+
+      assert {:error, why} = Trust.follows(env.([entry.(r2, :root), entry.(old, :none)]), v1)
+      assert why =~ "its own root role, unprefixed"
+    end
+  end
+
+  describe "the envelope vectors shared with the client and the portal" do
+    @vectors Path.expand("../../../../test/fixtures/envelope_vectors.json", __DIR__)
+
+    test "every vector gives the outcome it names" do
+      %{"vectors" => vectors} = @vectors |> File.read!() |> JSON.decode!()
+      assert length(vectors) >= 43
+
+      for %{"kind" => kind, "key" => key, "envelope" => env, "valid" => valid} = v <- vectors do
+        keys = [key | Map.get(v, "extra_keys", [])]
+        prefix = Map.get(v, "prefix", {:kind, kind})
+        threshold = Map.get(v, "threshold", 1)
+        result = Trust.verify_envelope(JSON.encode!(env), prefix, keys, threshold)
+        assert match?({:ok, _, _}, result) == valid, "vector #{v["name"]}: #{inspect(result)}"
+      end
     end
   end
 

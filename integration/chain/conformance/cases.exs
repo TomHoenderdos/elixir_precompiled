@@ -762,6 +762,14 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
         transform: {ChainTest.Mirror.TestBatch, %{signers: [:s1]}},
         setup: {ChainTest.Conformance.Setup.ScopedFloor, %{}}
       }),
+      Map.merge(l2_refused.("batch sequence"), %{
+        id: "T13-added",
+        gate: "T13-floor",
+        description:
+          "The same floor; the mirror serves a list that adds s2 beside s1 and a batch s2 signed at the snapshot's sequence: refused as older, adding a key does not reset the floor.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l2, signers: [:s2]}},
+        setup: {ChainTest.Conformance.Setup.ScopedFloor, %{}}
+      }),
       l2_accepted.(fresh)
       |> Map.merge(%{
         id: "T13",

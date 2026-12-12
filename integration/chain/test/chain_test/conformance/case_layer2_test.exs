@@ -269,6 +269,7 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
             {"T11", "signing key list signature invalid"},
             {"T12", "signing key list signature invalid"},
             {"T13-floor", "batch sequence"},
+            {"T13-added", "batch sequence"},
             {"T14", "signing key list signature invalid"},
             {"R21-expired-final", "root document at "},
             {"R22-gap", "signing key list signature invalid"},
@@ -323,6 +324,14 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
       assert by["T11"].after.root_version == 2
       assert {ChainTest.Conformance.Setup.ScopedFloor, %{}} = by["T13"].setup
       assert by["T13"].transform == {ChainTest.Mirror.TestKeyList, %{list: :l3, signers: [:s2]}}
+
+      # Adding s2 beside s1 leaves the floor s1 set binding.
+      assert {ChainTest.Conformance.Setup.ScopedFloor, %{}} = by["T13-added"].setup
+      assert Case.gate(by["T13-added"]) == "T13-floor"
+
+      assert by["T13-added"].transform ==
+               {ChainTest.Mirror.TestKeyList, %{list: :l2, signers: [:s2]}}
+
       assert by["T3-pair"].transform == {ChainTest.Mirror.TestKeyList, %{list: :l1_pair}}
       assert by["T3-duplicated"].transform == {ChainTest.Mirror.TestKeyList, %{list: :l1_twice}}
 
