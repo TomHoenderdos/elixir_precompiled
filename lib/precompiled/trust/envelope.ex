@@ -28,6 +28,7 @@ defmodule Precompiled.Trust.Envelope do
   @ed_p 2 ** 255 - 19
   @ed_y8 0x05FC536D880238B13933C6D305ACDFD5F098EFF289F4C345B027B2C28F95E826
   @ed_small_order_y [0, 1, @ed_p - 1, @ed_y8, @ed_p - @ed_y8]
+  @ed_d 37_095_705_934_669_439_343_138_083_508_754_565_189_542_113_879_843_219_016_388_785_533_085_940_283_555
   # NIST P-256 field prime and coefficient b; a = -3.
   @p256_p 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
   @p256_b 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
@@ -82,7 +83,7 @@ defmodule Precompiled.Trust.Envelope do
   # Re-checked on every signature too, so a hand-built key map cannot relabel or weaken a key.
   defp sound?({:ed25519, <<n::little-size(256)>> = raw}, id) when is_binary(id) do
     y = Bitwise.band(n, 2 ** 255 - 1)
-    id == sha256_hex(raw) and y < @ed_p and y not in @ed_small_order_y
+    id == sha256_hex(raw) and y < @ed_p and y not in @ed_small_order_y and ed_has_x?(y)
   end
 
   defp sound?({:p256, <<4, x::256, y::256>> = point}, id) when is_binary(id) do
@@ -91,6 +92,16 @@ defmodule Precompiled.Trust.Envelope do
   end
 
   defp sound?(_key, _id), do: false
+
+  # y names a curve point when x^2 = (y^2 - 1) / (d y^2 + 1) has a root (Euler's criterion).
+  defp ed_has_x?(y) do
+    y2 = rem(y * y, @ed_p)
+    v = rem(@ed_d * y2 + 1, @ed_p)
+    x2 = rem(Integer.mod(y2 - 1, @ed_p) * ed_pow(v, @ed_p - 2), @ed_p)
+    v != 0 and (x2 == 0 or ed_pow(x2, div(@ed_p - 1, 2)) == 1)
+  end
+
+  defp ed_pow(base, exp), do: :binary.decode_unsigned(:crypto.mod_pow(base, exp, @ed_p))
 
   @spec verify(term(), binary(), %{String.t() => key()}, pos_integer()) ::
           {:ok, binary(), [String.t()]}

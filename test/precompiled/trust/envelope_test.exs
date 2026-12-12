@@ -296,6 +296,29 @@ defmodule Precompiled.Trust.EnvelopeTest do
       end
     end
 
+    defp ed_pow(b, e), do: :binary.decode_unsigned(:crypto.mod_pow(b, e, @ed_p))
+
+    test "an Ed25519 y with no x on the curve never resolves; one with an x does" do
+      d = Integer.mod(-121_665 * ed_pow(121_666, @ed_p - 2), @ed_p)
+
+      outcomes =
+        for y <- 2..40, sign <- [0, 1] do
+          u = Integer.mod(y * y - 1, @ed_p)
+          v = Integer.mod(d * y * y + 1, @ed_p)
+          point? = ed_pow(Integer.mod(u * ed_pow(v, @ed_p - 2), @ed_p), div(@ed_p - 1, 2)) == 1
+          <<low::binary-size(31), top>> = le32(y)
+          raw = low <> <<Bitwise.bor(top, sign * 0x80)>>
+          {id, entry} = ed_entry(raw)
+          expected = if point?, do: {:ok, {:ed25519, raw}}, else: :error
+          assert Envelope.key(entry, id) == expected, "y=#{y} sign=#{sign}"
+          point?
+        end
+
+      assert true in outcomes and false in outcomes
+      {id, entry} = ed_entry(le32(2))
+      assert Envelope.key(entry, id) == :error
+    end
+
     test "a non-canonical Ed25519 encoding (y >= p) never resolves" do
       for y <- (@ed_p + 2)..(@ed_p + 18), sign <- [0, 1] do
         <<low::binary-size(31), top>> = le32(y)
