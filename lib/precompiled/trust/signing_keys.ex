@@ -7,8 +7,8 @@ defmodule Precompiled.Trust.SigningKeys do
   # The signing key list: which keys may sign batches, signed by the root's
   # intermediate role over "precompiled-signing-keys\n" <> payload, valid at
   # most 35 days. The rules are the Hex registry's ("Key list update"). Every
-  # function is total over the list bytes and the root map; `min_version` and
-  # `now` come from code.
+  # function is total over the list bytes, the root map and the version floor;
+  # `now` comes from code.
 
   alias Precompiled.Trust.Envelope
 
@@ -38,10 +38,15 @@ defmodule Precompiled.Trust.SigningKeys do
         %{"roles" => %{"intermediate" => %{"keyids" => ids, "threshold" => t}} = roles} = root
       )
       when is_integer(t) and t > 0 do
-    {root
-     |> Map.get("keys")
-     |> Envelope.resolve(ids)
-     |> Map.drop(role_keyids(roles, "intermediate")), t}
+    # A role whose keyids are not a list of strings is no role, as on the portal.
+    if strings?(ids) do
+      {root
+       |> Map.get("keys")
+       |> Envelope.resolve(ids)
+       |> Map.drop(role_keyids(roles, "intermediate")), t}
+    else
+      {%{}, nil}
+    end
   end
 
   def intermediate_keys(_root), do: {%{}, nil}
@@ -76,7 +81,7 @@ defmodule Precompiled.Trust.SigningKeys do
   def verify_signed(_body, _root), do: {:error, @invalid}
 
   @doc "`verify_signed/2`, then the version floor, then the date rules, in that order."
-  @spec verify(term(), term(), non_neg_integer(), DateTime.t()) ::
+  @spec verify(term(), term(), term(), DateTime.t()) ::
           {:ok, t()} | {:error, String.t()}
   def verify(body, root, min_version, now) do
     with {:ok, list} <- verify_signed(body, root),
@@ -87,11 +92,12 @@ defmodule Precompiled.Trust.SigningKeys do
   end
 
   @doc false
-  @spec at_least(non_neg_integer(), non_neg_integer()) :: :ok | {:error, String.t()}
-  def at_least(v, min) when is_integer(min) and v < min,
-    do: {:error, "signing key list version #{v} is older than #{min}"}
+  @spec at_least(term(), term()) :: :ok | {:error, String.t()}
+  def at_least(v, min) when is_integer(v) and is_integer(min) and min >= 0 and v >= min, do: :ok
 
-  def at_least(_v, min) when is_integer(min), do: :ok
+  # A floor below the list's, or one that is not a non-negative integer, refuses the list.
+  def at_least(v, min),
+    do: {:error, "signing key list version #{inspect(v)} is older than #{inspect(min)}"}
 
   @doc false
   @spec dates(t(), DateTime.t()) :: :ok | {:error, String.t()}
@@ -119,6 +125,10 @@ defmodule Precompiled.Trust.SigningKeys do
   defp role_keyids(roles, except) do
     for {name, %{"keyids" => ids}} <- roles, name != except, id <- proper(ids), do: id
   end
+
+  defp strings?([]), do: true
+  defp strings?([id | rest]) when is_binary(id), do: strings?(rest)
+  defp strings?(_), do: false
 
   defp proper([id | rest]) when is_binary(id), do: [id | proper(rest)]
   defp proper([_ | rest]), do: proper(rest)

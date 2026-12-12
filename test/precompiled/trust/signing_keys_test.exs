@@ -182,6 +182,49 @@ defmodule Precompiled.Trust.SigningKeysTest do
              )
   end
 
+  test "a malformed version floor refuses the list, never raises", ctx do
+    for min <- [1.0, 0.0, nil, "1", -1, :x, [1]] do
+      assert {:error, "signing key list version 5 is older than " <> _} =
+               SigningKeys.verify(body(ctx), ctx.root, min, @now),
+             inspect(min)
+    end
+
+    assert SigningKeys.at_least(5, nil) ==
+             {:error, "signing key list version 5 is older than nil"}
+
+    assert SigningKeys.at_least(5, 0) == :ok
+  end
+
+  test "a key entry without a status field is listed, never usable", ctx do
+    full =
+      :json.decode(
+        TestKeys.list_payload(spec(ctx, %{keys: [{ctx.s1, "active"}, {ctx.s2, "active"}]}))
+      )
+
+    keys = Map.update!(full["keys"], ctx.s2.keyid, &Map.delete(&1, "status"))
+    refute Map.has_key?(keys[ctx.s2.keyid], "status")
+
+    assert {:ok, list} =
+             SigningKeys.verify(
+               signed(TestKeys.encode(%{full | "keys" => keys}), ctx),
+               ctx.root,
+               0,
+               @now
+             )
+
+    assert %{key: {:p256, _}, status: nil} = list.keys[ctx.s2.keyid]
+    assert Map.keys(SigningKeys.usable_signing_keys(list, ctx.root)) == [ctx.s1.keyid]
+  end
+
+  test "an intermediate role whose keyids are not a list of strings is no role", ctx do
+    for ids <- [[ctx.i.keyid, 7], [nil, ctx.i.keyid], ctx.i.keyid, [ctx.i.keyid | :x], %{}, nil] do
+      role = %{"keyids" => ids, "threshold" => 1}
+      root = %{ctx.root | "roles" => Map.put(ctx.root["roles"], "intermediate", role)}
+      assert SigningKeys.intermediate_keys(root) == {%{}, nil}, inspect(ids)
+      assert SigningKeys.verify(body(ctx), root, 0, @now) == @invalid
+    end
+  end
+
   test "revoked, retiring, absent or unknown status and unknown types are listed, never usable",
        ctx do
     odd = %{TestKeys.new(:p256) | entry: %{"type" => "ml-dsa-65", "public" => "AAAA"}}
