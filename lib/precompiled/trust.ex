@@ -219,7 +219,7 @@ defmodule Precompiled.Trust do
       dir = state_dir(config, shipped)
       {root, adopted} = fold_chain(shipped, read_chain(dir))
 
-      case version_regression(dir, root) do
+      case if(Keyword.get(opts, :regression, true), do: version_regression(dir, root), else: :ok) do
         :ok -> if offline?(opts), do: {:ok, root}, else: expiry_outcome(config, root, adopted)
         error -> error
       end
@@ -248,8 +248,8 @@ defmodule Precompiled.Trust do
     if v < stored,
       do:
         {:error,
-         "root version #{v} is older than #{stored}: the adopted roots are gone; " <>
-           "delete #{path} to start again from version #{v}"},
+         "root version #{v} is older than #{stored}, the version this home already adopted " <>
+           "(#{path}): the roots in between are missing and could not be fetched again"},
       else: :ok
   end
 
@@ -291,22 +291,42 @@ defmodule Precompiled.Trust do
   # expiry does not end the chain: v2 expiring after v3 was adopted must not
   # strand a client on v1. Only the root the fold ends on must be unexpired,
   # which load_root/1 checks.
+  # An entry no newer than the root reached so far is passed over, not an
+  # end: a client whose shipped root lies inside a chain another client
+  # adopted in the same home folds on from it. A newer entry that does not
+  # chain ends the fold.
   defp fold_chain(shipped, envs) do
     {root, adopted} =
       Enum.reduce_while(envs, {shipped, []}, fn env, {current, adopted} ->
         case chain_step(env, current, nil) do
-          {:ok, next} -> {:cont, {next, [env | adopted]}}
-          :error -> {:halt, {current, adopted}}
+          {:ok, next} ->
+            {:cont, {next, [env | adopted]}}
+
+          _refused ->
+            if newer_claim?(env, current),
+              do: {:halt, {current, adopted}},
+              else: {:cont, {current, adopted}}
         end
       end)
 
     {root, Enum.reverse(adopted)}
   end
 
+  defp newer_claim?(env, %{"version" => cv}) when is_integer(cv) do
+    case claimed_version(env) do
+      {:ok, v} -> v > cv
+      :error -> true
+    end
+  end
+
+  defp newer_claim?(_env, _current), do: true
+
   # A root may follow `current` when it verifies under its own root role and
   # under current's, is newer, and its dates hold (root_dates/2). `now` is
   # nil where no clock is read: the fold of roots already adopted, and the
   # offline path.
+  # `{:ahead, issued}` when the clock alone refuses it: issued more than
+  # 300 s ahead of `now`, and every other rule holds.
   defp chain_step(env, current, now) do
     {keys, t} = root_keys(current, "root")
 
@@ -314,9 +334,12 @@ defmodule Precompiled.Trust do
          {:ok, %{} = root} <- safe_decode(payload),
          true <- tiered?(current),
          true <- newer?(root, current),
-         :ok <- root_dates(root, now),
          {:ok, ^payload, _signers} <- verify_root(env, keys, t) do
-      {:ok, root}
+      case root_dates(root, now) do
+        :ok -> {:ok, root}
+        {:error, {:ahead, issued}} -> {:ahead, issued}
+        _ -> :error
+      end
     else
       _ -> :error
     end
@@ -367,8 +390,10 @@ defmodule Precompiled.Trust do
   Adopt the source's served root when it chains from `root` (the root in
   use), walking `roots/{v+1}.json` upward first when it claims to be more
   than one version ahead (at most 64 steps). Every step must chain; only
-  the root reached last must be unexpired. Adopted roots are appended to
-  `roots.json` and the version reached is recorded as the floor
+  the root reached last must be unexpired. Adopted roots are added to
+  `roots.json`, which keeps every root already on file (a client that
+  ships an older root may need it), and the version reached is recorded
+  as the floor
   `load_root/1` will not go back below. A gap on the wire is reported in
   one line. Anything else keeps `root`.
 
@@ -399,7 +424,7 @@ defmodule Precompiled.Trust do
             _ =
               write_atomic(state_dir(config), "root_checked", Integer.to_string(unix_now(config)))
 
-        adopt_served(config, root, body, fetch, offline?(opts))
+        adopt_served(config, root, body, fetch, opts)
 
       _ ->
         {:ok, root}
@@ -413,11 +438,16 @@ defmodule Precompiled.Trust do
   # walking `roots/{v+1}.json` upward first. Every step must chain (TUF
   # 5.3); only the root the walk ends on must be unexpired. A bundle
   # (`offline?`) holds only its root.json: no walk, and no clock.
-  defp adopt_served(config, root, body, fetch, offline?) do
+  defp adopt_served(config, root, body, fetch, opts) do
+    offline? = offline?(opts)
+    on_ahead = Keyword.get(opts, :on_ahead, fn _issued -> :ok end)
+
     with {:ok, env} when is_map(env) <- safe_decode(body),
          {:ok, served} <- claimed_version(env) do
-      {last, steps} = if offline?, do: {root, []}, else: walk(config, root, served, fetch)
-      {last, steps} = final_step(config, env, last, steps, offline?)
+      {last, steps} =
+        if offline?, do: {root, []}, else: walk(config, root, served, fetch, on_ahead)
+
+      {last, steps} = final_step(config, env, last, steps, offline?, on_ahead)
       if not offline?, do: report_gap(served, last, root)
       persist(config, root, last, steps, offline?)
     else
@@ -436,7 +466,8 @@ defmodule Precompiled.Trust do
     end
   end
 
-  defp walk(config, %{"version" => current} = root, served, fetch) when is_integer(current) do
+  defp walk(config, %{"version" => current} = root, served, fetch, on_ahead)
+       when is_integer(current) do
     last_to_try = min(served - 1, current + @max_walk)
     now = now(config)
 
@@ -446,17 +477,48 @@ defmodule Precompiled.Trust do
            {:ok, %{"version" => ^v} = next} <- chain_step(env, at, now) do
         {:cont, {next, steps ++ [env]}}
       else
-        _ -> {:halt, {at, steps}}
+        {:ahead, issued} ->
+          on_ahead.(issued)
+          {:halt, {at, steps}}
+
+        _ ->
+          {:halt, {at, steps}}
       end
     end)
   end
 
-  defp walk(_config, root, _served, _fetch), do: {root, []}
+  defp walk(_config, root, _served, _fetch, _on_ahead), do: {root, []}
 
-  defp final_step(config, env, last, steps, offline?) do
+  # `on_ahead` hears of a root refused only for the clock: the caller may
+  # name the clock when what that root would have authorized then fails.
+  defp final_step(config, env, last, steps, offline?, on_ahead) do
     case chain_step(env, last, if(offline?, do: nil, else: now(config))) do
-      {:ok, next} -> {next, steps ++ [env]}
-      :error -> {last, steps}
+      {:ok, next} ->
+        {next, steps ++ [env]}
+
+      {:ahead, issued} ->
+        on_ahead.(issued)
+        {last, steps}
+
+      :error ->
+        {last, steps}
+    end
+  end
+
+  # Every root on file stays (a client that ships an older root may need
+  # it; one that cannot fold it passes over it), once each, in version
+  # order. Only roots that verify under their own root role are kept.
+  defp merge_chain(on_file, steps) do
+    (on_file ++ steps)
+    |> Enum.filter(&match?({:ok, _}, self_verify(&1)))
+    |> Enum.uniq_by(&Envelope.decode_payload/1)
+    |> Enum.sort_by(&chain_order/1)
+  end
+
+  defp chain_order(env) do
+    case claimed_version(env) do
+      {:ok, v} -> v
+      :error -> -1
     end
   end
 
@@ -488,10 +550,8 @@ defmodule Precompiled.Trust do
 
   defp persist(config, root, last, steps, offline?) do
     with :ok <- if(offline?, do: :ok, else: check_expiry(expires_of(last), now(config))),
-         shipped = shipped_root(config),
-         dir = state_dir(config, shipped),
-         {_, adopted} = fold_chain(shipped, read_chain(dir)),
-         :ok <- write_atomic(dir, "roots.json", :json.encode(adopted ++ steps)) do
+         dir = state_dir(config),
+         :ok <- write_atomic(dir, "roots.json", :json.encode(merge_chain(read_chain(dir), steps))) do
       write_root_version(dir, last["version"])
       {:ok, last}
     else
@@ -902,7 +962,13 @@ defmodule Precompiled.Trust do
   def write_state(dir, seq, keys, signers) do
     stored = floor(dir, keys)
 
-    with :ok <- write_atomic(dir, "state", Integer.to_string(max(stored, seq))),
+    # A newer sequence this home already holds keeps its keys too: an older
+    # batch's signers must never take over a floor they did not set.
+    if stored > seq, do: :ok, else: write_floor(dir, seq, signers)
+  end
+
+  defp write_floor(dir, seq, signers) do
+    with :ok <- write_atomic(dir, "state", Integer.to_string(seq)),
          :ok <- write_atomic(dir, "state_keys", signers |> Enum.sort() |> Enum.join("\n")) do
       :ok
     else

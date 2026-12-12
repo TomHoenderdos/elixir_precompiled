@@ -826,6 +826,7 @@ defmodule Precompiled.Check do
   end
 
   @max_list_bytes 65_536
+  @root_ahead {__MODULE__, :root_ahead}
   @max_root_bytes 65_536
 
   # One conditional batch request on a warm run. The root and the signing
@@ -850,6 +851,7 @@ defmodule Precompiled.Check do
     offline? = Map.get(meta, :offline, false)
     fetch = &Fetch.get_conditional(meta, &1, &2)
     list_fetch = &Fetch.get_conditional(meta, &1, &2, max_bytes: @max_list_bytes)
+    _ = Process.delete(@root_ahead)
 
     with {:ok, root, refreshed?} <- root_in_use(meta, offline?) do
       checked? = not offline? and (refreshed? or check_due?(meta, root))
@@ -867,8 +869,35 @@ defmodule Precompiled.Check do
         other ->
           other
       end
+      |> clock_named()
       |> source_down(config)
     end
+  end
+
+  @authorized_by_root [
+    "signing key list signature invalid",
+    "signing key list version ",
+    "batch signature invalid"
+  ]
+
+  # A newer root this run refused only because the clock is behind its
+  # issued time explains a list or batch that then fails under the older
+  # root: the line names the clock, so a device waits for NTP.
+  defp clock_named({:error, why} = error) when is_binary(why) do
+    case Process.delete(@root_ahead) do
+      issued when is_binary(issued) ->
+        if String.starts_with?(why, @authorized_by_root),
+          do: {:error, "clock: root issued at #{issued} is in the future"},
+          else: error
+
+      _ ->
+        error
+    end
+  end
+
+  defp clock_named(result) do
+    _ = Process.delete(@root_ahead)
+    result
   end
 
   # Hourly, or now when no stored list is usable: the root is refreshed with it.
@@ -903,8 +932,11 @@ defmodule Precompiled.Check do
       {:ok, root} ->
         {:ok, root, false}
 
+      # Expired, or below the root version this home adopted (a chain
+      # another client wrote that this one cannot fold): walk from the root
+      # it can fold, then judge again.
       {:error, _} = error when not offline? ->
-        with {:ok, expired} <- Trust.load_root(meta, offline: true),
+        with {:ok, expired} <- Trust.load_root(meta, offline: true, regression: false),
              _ = refresh_root(meta, expired),
              {:ok, root} <- Trust.load_root(meta) do
           {:ok, root, true}
@@ -922,7 +954,8 @@ defmodule Precompiled.Check do
       Trust.update_root(
         config,
         root,
-        &Fetch.get_body(&1, [max_bytes: @max_root_bytes] ++ Fetch.metadata_opts(config))
+        &Fetch.get_body(&1, [max_bytes: @max_root_bytes] ++ Fetch.metadata_opts(config)),
+        on_ahead: &Process.put(@root_ahead, &1)
       )
 
     root

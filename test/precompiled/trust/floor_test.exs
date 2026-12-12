@@ -63,4 +63,13 @@ defmodule Precompiled.Trust.FloorTest do
     assert Trust.floor(dir, @s2) == 5
     assert File.read!(Path.join(dir, "state_keys")) == "s2"
   end
+
+  test "an older batch written after a newer one moves neither the floor nor its keys",
+       %{tmp_dir: dir} do
+    :ok = Trust.write_state(dir, 1_000_000_000, @both, ["s1"])
+    :ok = Trust.write_state(dir, 90, @both, ["s2"])
+    assert File.read!(Path.join(dir, "state")) == "1000000000"
+    assert File.read!(Path.join(dir, "state_keys")) == "s1"
+    assert Trust.floor(dir, @s2) == 0
+  end
 end

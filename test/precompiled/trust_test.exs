@@ -64,11 +64,13 @@ defmodule Precompiled.TrustTest do
     keys = %{"t" => :key}
     assert :ok = Trust.write_state(dir, 5, keys, ["t"])
     assert File.read!(Path.join(dir, "state")) == "9"
+    refute File.exists?(Path.join(dir, "state_keys"))
     assert :ok = Trust.cache_batch(dir, "five", nil, 5, keys)
     assert File.read!(Path.join(dir, "batch.json")) == "nine"
 
     assert :ok = Trust.write_state(dir, 10, keys, ["t"])
     assert File.read!(Path.join(dir, "state")) == "10"
+    assert File.read!(Path.join(dir, "state_keys")) == "t"
     assert :ok = Trust.cache_batch(dir, "ten", nil, 10, keys)
     assert File.read!(Path.join(dir, "batch.json")) == "ten"
   end
@@ -589,7 +591,8 @@ defmodule Precompiled.TrustTest do
     path = Path.join(state_dir(config), "root_version")
 
     assert {:error, "root version 1 is older than 2" <> rest} = Trust.load_root(config)
-    assert rest =~ "delete #{path}"
+    assert rest =~ path
+    refute rest =~ "delete "
     _ = v2
   end
 
