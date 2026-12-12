@@ -16,8 +16,8 @@ defmodule Precompiled.Trust.BatchShapesTest do
           |> File.read!()
           |> :json.decode()
 
-  # Fields the client reads leniently where the portal refuses: a dropped
-  # origin, an ignored table, a manifest map checked per dependency later.
+  # Optional fields the client reads leniently where the portal refuses: a
+  # dropped origin, an ignored table. Each is as good as the field left out.
   @lenient ~w(content systems release_index otp_compiler_floors)
 
   setup %{tmp_dir: dir} do
@@ -47,10 +47,7 @@ defmodule Precompiled.Trust.BatchShapesTest do
     end)
   end
 
-  defp lenient?(%{"why" => why, "doc" => doc}),
-    do:
-      why in @lenient or (why == "sequence" and doc["sequence"] == 0) or
-        (why == "manifests" and is_map(doc["manifests"]))
+  defp lenient?(%{"why" => why}), do: why in @lenient
 
   test "every valid shape is accepted, its sequence and manifests read", c do
     for doc <- @shapes["valid"] do
@@ -62,13 +59,42 @@ defmodule Precompiled.Trust.BatchShapesTest do
 
   test "every invalid shape of a core field is refused", c do
     core = Enum.reject(@shapes["invalid"], &lenient?/1)
-    assert length(core) >= 6
+    assert length(core) >= 9
 
     for %{"why" => why, "doc" => doc} <- core do
       assert {:error, reason} = judge(doc, c), why
       # The shape's own refusal, never a clock or signature one.
       assert reason == "batch malformed" or reason =~ "before the single manifest format",
              "#{why}: #{reason}"
+    end
+  end
+
+  test "a zero sequence and manifest entries that are no package name and sha256 are core", c do
+    base = hd(@shapes["valid"])
+
+    for doc <- [
+          %{base | "sequence" => 0},
+          %{base | "sequence" => -1},
+          %{base | "manifests" => %{"Jason" => String.duplicate("a", 64)}},
+          %{base | "manifests" => %{"jason" => "AAAA"}},
+          %{base | "manifests" => %{"jason" => 1}},
+          %{base | "manifests" => %{"../jason" => String.duplicate("a", 64)}}
+        ] do
+      assert {:error, "batch malformed"} = judge(doc, c), inspect(doc)
+    end
+  end
+
+  test "each lenient shape is accepted as if the field were left out", c do
+    for %{"why" => why, "doc" => doc} <- Enum.filter(@shapes["invalid"], &lenient?/1) do
+      assert {:ok, batch} = judge(doc, c), why
+      assert batch.sequence == doc["sequence"]
+
+      case why do
+        "content" -> assert batch.content == [], why
+        "systems" -> assert batch.systems == nil, why
+        "release_index" -> assert batch.release_index == nil, why
+        "otp_compiler_floors" -> assert batch.otp_compiler_floors == nil, why
+      end
     end
   end
 

@@ -1067,8 +1067,10 @@ defmodule Precompiled.Trust do
     end
   end
 
-  # "manifests" names the manifest documents (`Precompiled.Manifest`).
-  # "content", "systems", "release_index" and "otp_compiler_floors" are
+  # "manifests" names the manifest documents (`Precompiled.Manifest`), each
+  # by a package name and a lowercase sha256, as the offline document's;
+  # the sequence is positive. "content", "systems", "release_index" and
+  # "otp_compiler_floors" are
   # optional; any other key is ignored, except "manifests_v2": a portal
   # before the single manifest format signed that map beside a "manifests"
   # that names documents of the retired shape, so such a batch is refused
@@ -1084,18 +1086,23 @@ defmodule Precompiled.Trust do
            "manifests" => manifests
          } = decoded
        )
-       when is_integer(seq) and is_binary(issued) and is_binary(exp) and is_map(manifests) do
-    extra = %{
+       when is_integer(seq) and seq > 0 and is_binary(issued) and is_binary(exp) and
+              is_map(manifests) do
+    if plain_entries?(manifests),
+      do: {:ok, seq, issued, exp, manifests, batch_extra(decoded)},
+      else: {:error, "batch malformed"}
+  end
+
+  defp batch_fields(_), do: {:error, "batch malformed"}
+
+  defp batch_extra(decoded) do
+    %{
       content: content(Map.get(decoded, "content")),
       systems: systems(Map.get(decoded, "systems")),
       release_index: release_index(Map.get(decoded, "release_index")),
       otp_compiler_floors: otp_compiler_floors(Map.get(decoded, "otp_compiler_floors"))
     }
-
-    {:ok, seq, issued, exp, manifests, extra}
   end
-
-  defp batch_fields(_), do: {:error, "batch malformed"}
 
   # Content origins the portal signs into the batch: where files and
   # by-sha manifests may also come from. Anything not https is dropped
