@@ -440,11 +440,14 @@ defmodule Precompiled.Trust.EnvelopeTest do
 
     test "every vector gives the outcome it names" do
       %{"vectors" => vectors} = @vectors |> File.read!() |> :json.decode()
-      assert length(vectors) >= 20
+      assert length(vectors) >= 43
+      assert Enum.count(vectors, & &1["valid"]) >= 15
 
       for %{"kind" => kind, "key" => key, "envelope" => env, "valid" => valid} = v <- vectors do
-        keys = Envelope.resolve(%{key["keyid"] => key}, [key["keyid"]])
-        result = Envelope.verify(env, Envelope.prefix(String.to_existing_atom(kind)), keys, 1)
+        all = [key | Map.get(v, "extra_keys", [])]
+        keys = Envelope.resolve(Map.new(all, &{&1["keyid"], &1}), Enum.map(all, & &1["keyid"]))
+        prefix = Map.get(v, "prefix", Envelope.prefix(String.to_existing_atom(kind)))
+        result = Envelope.verify(env, prefix, keys, Map.get(v, "threshold", 1))
         assert match?({:ok, _, _}, result) == valid, "vector #{v["name"]}: #{inspect(result)}"
       end
     end
