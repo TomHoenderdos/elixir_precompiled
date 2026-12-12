@@ -117,6 +117,13 @@ jobs:
           set -euo pipefail
           curl -fsS --retry 3 https://raw.githubusercontent.com/TomHoenderdos/nerves_compatibility/main/apps/portal/test/fixtures/precompiled/envelope_vectors.json -o "$RUNNER_TEMP/vectors.json"
           cmp test/fixtures/envelope_vectors.json "$RUNNER_TEMP/vectors.json"
+      # test/fixtures/batch_shapes.json is the portal's batch shape fixture,
+      # byte for byte: both sides agree on the core fields of a batch.
+      - name: the copied batch shapes are the portal's
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 3 https://raw.githubusercontent.com/TomHoenderdos/nerves_compatibility/main/apps/portal/test/fixtures/precompiled/batch_shapes.json -o "$RUNNER_TEMP/shapes.json"
+          cmp test/fixtures/batch_shapes.json "$RUNNER_TEMP/shapes.json"
   # A version tag's release check. It needs portal-roots: the test suite
   # proves the shipped root is one of test/fixtures/portal_roots and that
   # this client walks from it to the newest, but only portal-roots proves
