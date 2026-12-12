@@ -405,6 +405,12 @@ defmodule Precompiled.DeviceFixture do
     File.mkdir_p!(Path.join(bundle, "files"))
     write_json!(Path.join(bundle, "root.json"), own[:root_env] || Fixture.get(:root))
     write_json!(Path.join(bundle, "batch.json"), Fixture.get(:batch))
+
+    if list = Fixture.get(:signing_keys) do
+      File.mkdir_p!(Path.join(bundle, "keys"))
+      File.write!(Path.join([bundle, "keys", "signing.json"]), list)
+    end
+
     stored = Fixture.get(:manifests)
     files = Fixture.get(:files)
 

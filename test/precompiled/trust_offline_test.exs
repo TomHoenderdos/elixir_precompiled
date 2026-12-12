@@ -39,17 +39,20 @@ defmodule Precompiled.TrustOfflineTest do
   defp custom_root(dir, name, root_key, keys, roles, expires \\ "2030-01-01T00:00:00Z") do
     sub = Path.join(dir, name)
     File.mkdir_p!(sub)
+    intermediate = Precompiled.TestKeys.new(:p256)
 
     payload =
       %{
         "version" => 1,
         "expires" => expires,
-        "keys" => Map.new([entry(root_key) | Enum.map(keys, &entry/1)]),
+        "keys" =>
+          Map.new([entry(root_key) | Enum.map(keys, &entry/1)])
+          |> Map.put(intermediate.keyid, intermediate.entry),
         "roles" =>
           Map.merge(
             %{
               "root" => %{"keyids" => [root_key.keyid], "threshold" => 1},
-              "batch" => %{"keyids" => [root_key.keyid], "threshold" => 1}
+              "intermediate" => %{"keyids" => [intermediate.keyid], "threshold" => 1}
             },
             roles
           )
@@ -58,7 +61,7 @@ defmodule Precompiled.TrustOfflineTest do
       |> IO.iodata_to_binary()
 
     path = Path.join(sub, "root.json")
-    File.write!(path, :json.encode(Fixture.sign(payload, [root_key])))
+    File.write!(path, :json.encode(Fixture.sign(payload, [root_key], :root)))
     c = config(sub, %{root_path: path}, "home")
     {:ok, root} = Trust.load_root(c)
     {c, root}
@@ -68,7 +71,7 @@ defmodule Precompiled.TrustOfflineTest do
     payload
     |> :json.encode()
     |> IO.iodata_to_binary()
-    |> Fixture.sign(signers)
+    |> Fixture.sign(signers, :offline)
     |> :json.encode()
     |> IO.iodata_to_binary()
   end
@@ -220,7 +223,7 @@ defmodule Precompiled.TrustOfflineTest do
       assert {:error, "root has no offline role"} = Trust.verify_offline(c, root, "{}")
 
       # Even one signed by the root and batch key.
-      body = envelope(doc(%{}), [f.key])
+      body = envelope(doc(%{}), [f.root_key, f.key])
       assert {:error, "root has no offline role"} = Trust.verify_offline(c, root, body)
     end
 
@@ -369,7 +372,11 @@ defmodule Precompiled.TrustOfflineTest do
         })
         |> IO.iodata_to_binary()
 
-      body = Fixture.sign(payload, [f.offline_key]) |> :json.encode() |> IO.iodata_to_binary()
+      body =
+        Fixture.sign(payload, [f.offline_key], :offline)
+        |> :json.encode()
+        |> IO.iodata_to_binary()
+
       assert {:error, "offline document malformed"} = Trust.verify_offline(c, root, body)
     end
 
@@ -420,7 +427,11 @@ defmodule Precompiled.TrustOfflineTest do
     test "a signed payload that is not a JSON object is malformed",
          %{fixture: f, config: c, root: root} do
       for payload <- ["not json", "[1,2]", "5"] do
-        body = Fixture.sign(payload, [f.offline_key]) |> :json.encode() |> IO.iodata_to_binary()
+        body =
+          Fixture.sign(payload, [f.offline_key], :offline)
+          |> :json.encode()
+          |> IO.iodata_to_binary()
+
         assert {:error, "offline document malformed"} = Trust.verify_offline(c, root, body)
       end
     end
@@ -464,8 +475,11 @@ defmodule Precompiled.TrustOfflineTest do
   describe "the bundle's root on the offline path" do
     setup %{fixture: f} do
       next = key()
-      expired = Fixture.root_payload(f.key.keyid, f.key.public, "2020-01-01T00:00:00Z", 2, next)
-      %{next: next, expired_env: Fixture.sign(expired, [f.key])}
+
+      expired =
+        Fixture.root_payload(f.root_key.keyid, f.root_key.public, "2020-01-01T00:00:00Z", 2, next)
+
+      %{next: next, expired_env: Fixture.sign(expired, [f.root_key], :root)}
     end
 
     test "a newer root that expired is adopted for offline use only",
@@ -489,7 +503,7 @@ defmodule Precompiled.TrustOfflineTest do
 
       foreign =
         Fixture.root_payload(stranger.keyid, stranger.public, "2030-01-01T00:00:00Z", 2, next)
-        |> Fixture.sign([stranger])
+        |> Fixture.sign([stranger], :root)
         |> :json.encode()
         |> IO.iodata_to_binary()
 
@@ -507,7 +521,7 @@ defmodule Precompiled.TrustOfflineTest do
       fw = Path.join(dir, "fw")
       File.mkdir_p!(fw)
       v1 = Fixture.root_payload(k1.keyid, k1.public, Fixture.in_a_year(), 1)
-      File.write!(Path.join(fw, "root.json"), :json.encode(Fixture.sign(v1, [k1])))
+      File.write!(Path.join(fw, "root.json"), :json.encode(Fixture.sign(v1, [k1], :root)))
       bundle = Path.join(dir, "bundle")
       File.mkdir_p!(bundle)
       offline_keys = if offline == :root_a, do: [ra], else: [o]
@@ -515,7 +529,7 @@ defmodule Precompiled.TrustOfflineTest do
       v2 =
         Fixture.split_root_payload([ra, rb], [b1], offline_keys, Fixture.in_a_year(), 2, v2_opts)
 
-      File.write!(Path.join(bundle, "root.json"), :json.encode(Fixture.sign(v2, [k1, ra])))
+      File.write!(Path.join(bundle, "root.json"), :json.encode(Fixture.sign(v2, [k1, ra], :root)))
 
       config = %{
         source: "file://" <> bundle,
@@ -581,7 +595,7 @@ defmodule Precompiled.TrustOfflineTest do
         Fixture.split_root_payload([s.ra, s.rb], [s.b1], [o2], Fixture.in_a_year(), 3)
 
       bundle = String.replace_prefix(s.config.source, "file://", "")
-      File.write!(Path.join(bundle, "root.json"), :json.encode(Fixture.sign(v3, [s.ra])))
+      File.write!(Path.join(bundle, "root.json"), :json.encode(Fixture.sign(v3, [s.ra], :root)))
 
       {:ok, v3_root} =
         Trust.update_root(s.config, s.root, &Precompiled.Fetch.get_body/1, offline: true)

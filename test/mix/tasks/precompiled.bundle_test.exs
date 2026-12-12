@@ -77,17 +77,29 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
   # What `mix portal.precompiled.sign_offline --bundle DIR --key K --root R`
   # checks and writes (PRECOMPILED_API.md, "Offline bundles"), with the
   # fixture's throwaway offline key: the bundle's root.json has the payload
-  # of `--root`, its batch.json verifies under that root's batch role, every
+  # of `--root`, its batch.json verifies under its keys/signing.json, every
   # held manifest hashes to the batch's entry, and only the held manifests
   # are signed.
   defp sign_offline!(out, f) do
     trusted = File.read!(f.root_path)
     assert payload(File.read!(Path.join(out, "root.json"))) == payload(trusted)
     root = :json.decode(payload(trusted))
-    {keys, t} = Trust.root_keys(root, "batch")
 
-    assert {:ok, batch_bytes} =
-             Trust.verify_envelope(File.read!(Path.join(out, "batch.json")), keys, t)
+    assert {:ok, list} =
+             Precompiled.Trust.SigningKeys.verify_signed(
+               File.read!(Path.join([out, "keys", "signing.json"])),
+               root
+             )
+
+    keys = Precompiled.Trust.SigningKeys.usable_signing_keys(list, root)
+
+    assert {:ok, batch_bytes, _signers} =
+             Precompiled.Trust.Envelope.verify(
+               File.read!(Path.join(out, "batch.json")),
+               Precompiled.Trust.Envelope.prefix(:batch),
+               keys,
+               1
+             )
 
     batch = :json.decode(batch_bytes)
     refute File.exists?(Path.join(out, "offline.json"))
@@ -214,9 +226,9 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
 
   test "the served root is bundled when it chains from --root", %{tmp_dir: dir, store: store} do
     f = Fixture.new(dir)
-    k2 = Fixture.rotate_root(f, version: 2)
+    _k2 = Fixture.rotate_root(f, version: 2)
     a = publish_app(f, dir, :bun_rot, "1.0.0")
-    Fixture.publish(f, %{"bun_rot" => manifest(%{"1.0.0" => [a]})}, signers: [k2])
+    Fixture.publish(f, %{"bun_rot" => manifest(%{"1.0.0" => [a]})})
 
     out = Path.join(dir, "bundle")
     Bundle.run(["bun_rot" | pure_args(f, out)])
@@ -239,19 +251,23 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
     [k2, k3] = for _ <- 1..2, do: new_key()
 
     v2 =
-      Fixture.sign(Fixture.root_payload(k2.keyid, k2.public, Fixture.in_a_year(), 2), [f.key, k2])
+      Fixture.sign(
+        Fixture.root_payload(k2.keyid, k2.public, Fixture.in_a_year(), 2),
+        [f.root_key, k2],
+        :root
+      )
 
     v3 =
-      Fixture.sign(Fixture.root_payload(k3.keyid, k3.public, Fixture.in_a_year(), 3), [
-        f.key,
-        k2,
-        k3
-      ])
+      Fixture.sign(
+        Fixture.root_payload(k3.keyid, k3.public, Fixture.in_a_year(), 3),
+        [f.root_key, k2, k3],
+        :root
+      )
 
     Fixture.serve_roots(f, %{2 => v2})
     Fixture.serve_root(f, v3)
     a = publish_app(f, dir, :bun_walk, "1.0.0")
-    Fixture.publish(f, %{"bun_walk" => manifest(%{"1.0.0" => [a]})}, signers: [k3])
+    Fixture.publish(f, %{"bun_walk" => manifest(%{"1.0.0" => [a]})})
 
     out = Path.join(dir, "bundle")
     Bundle.run(["bun_walk" | pure_args(f, out)])

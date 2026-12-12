@@ -52,7 +52,12 @@ defmodule PrecompiledTest do
   end
 
   # The bytes the fixture server sends for :root or :batch.
-  defp served_bytes(key), do: byte_size(IO.iodata_to_binary(:json.encode(Fixture.get(key))))
+  defp served_bytes(key) do
+    case Fixture.get(key) do
+      bytes when is_binary(bytes) -> byte_size(bytes)
+      doc -> byte_size(IO.iodata_to_binary(:json.encode(doc)))
+    end
+  end
 
   # What the last install recorded it moved, as Device.Transfer counts it.
   defp recorded_transfer(opts) do
@@ -1932,8 +1937,9 @@ defmodule PrecompiledTest do
       documents = byte_size(Fixture.get(:manifests)["demo_tr"]) + byte_size(doc)
       files = Enum.sum(for e <- build["ebin"] ++ build["priv"], do: e["size"])
       app = Enum.find(build["ebin"], &String.ends_with?(&1["path"], ".app"))["size"]
-      # The root and the batch are documents too, though never kept here.
-      metadata = served_bytes(:root) + served_bytes(:batch)
+      # The root, the signing key list and the batch are documents too,
+      # though never kept here.
+      metadata = served_bytes(:root) + served_bytes(:signing_keys) + served_bytes(:batch)
 
       out =
         ExUnit.CaptureIO.capture_io(fn ->
@@ -2002,7 +2008,9 @@ defmodule PrecompiledTest do
 
       assert transfer == %{
                documents: %{
-                 fetched: served_bytes(:root) + served_bytes(:batch) + manifest,
+                 fetched:
+                   served_bytes(:root) + served_bytes(:signing_keys) + served_bytes(:batch) +
+                     manifest,
                  reused: 0
                },
                files: %{fetched: app, reused: 0}
@@ -2024,7 +2032,10 @@ defmodule PrecompiledTest do
         end)
 
       transfer = %{
-        documents: %{fetched: served_bytes(:root) + served_bytes(:batch), reused: 0},
+        documents: %{
+          fetched: served_bytes(:root) + served_bytes(:signing_keys) + served_bytes(:batch),
+          reused: 0
+        },
         files: %{fetched: 0, reused: 0}
       }
 
@@ -2276,14 +2287,13 @@ defmodule PrecompiledTest do
       f = Fixture.new(dir)
       [ra, rb, b1, offline] = for _ <- 1..4, do: new_key()
       root2 = Fixture.split_root_payload([ra, rb], [b1], [offline], Fixture.in_a_year(), 2)
-      root2_env = Fixture.sign(root2, [f.key, ra])
+      root2_env = Fixture.sign(root2, [f.root_key, ra], :root)
       build = publish_app(f, dir, :demo_split, "1.0.0")
 
       bundle =
         write_bundle!(f, dir, %{"demo_split" => manifest(%{"1.0.0" => [build]})},
           offline: true,
           offline_signers: [offline],
-          signers: [b1],
           root_env: root2_env
         )
 
@@ -2298,7 +2308,7 @@ defmodule PrecompiledTest do
       k2 = new_key()
       offline = new_key()
       root2 = Fixture.root_payload(k2.keyid, k2.public, Fixture.in_a_year(), 2, offline)
-      root2_env = Fixture.sign(root2, [f.key, k2])
+      root2_env = Fixture.sign(root2, [f.root_key, k2], :root)
       build = publish_app(f, dir, :demo_rot, "1.0.0")
 
       bundle =
@@ -2434,7 +2444,7 @@ defmodule PrecompiledTest do
       bundle =
         write_bundle!(f, dir, %{"demo_rx1" => manifest(%{"1.0.0" => [x1]})},
           offline: true,
-          root_env: Fixture.sign(root2, [f.key, k2])
+          root_env: Fixture.sign(root2, [f.root_key, k2], :root)
         )
 
       assert {:ok, [%{app: :demo_rx1}]} =
@@ -2447,12 +2457,9 @@ defmodule PrecompiledTest do
       # expired one, and the batch is signed under it.
       k3 = new_key()
       root3 = Fixture.root_payload(k3.keyid, k3.public, Fixture.in_a_year(), 3)
-      Fixture.serve_root(f, Fixture.sign(root3, [k2, k3]))
+      Fixture.serve_root(f, Fixture.sign(root3, [k2, k3], :root))
 
-      Fixture.publish(f, %{"demo_rx2" => manifest(%{"1.0.0" => [x2]})},
-        signers: [k3],
-        sequence: 2
-      )
+      Fixture.publish(f, %{"demo_rx2" => manifest(%{"1.0.0" => [x2]})}, sequence: 2)
 
       assert {:ok, [%{app: :demo_rx2}]} = Precompiled.install(:demo_rx2, opts)
     end

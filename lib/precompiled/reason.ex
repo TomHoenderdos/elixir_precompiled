@@ -177,6 +177,7 @@ defmodule Precompiled.Reason do
       cond do
         Precompiled.Trust.crashed?(why) -> :internal
         String.starts_with?(why, "batch unavailable") -> :fetch_failed
+        String.starts_with?(why, "signing key list unavailable") -> :fetch_failed
         true -> :verify_failed
       end
 

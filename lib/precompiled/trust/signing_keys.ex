@@ -10,6 +10,7 @@ defmodule Precompiled.Trust.SigningKeys do
   # function is total over the list bytes, the root map and the version floor;
   # `now` comes from code.
 
+  alias Precompiled.{FileUtil, Output, Trust}
   alias Precompiled.Trust.Envelope
 
   @max_bytes 65_536
@@ -17,6 +18,8 @@ defmodule Precompiled.Trust.SigningKeys do
   @max_ahead 35 * 86_400
   @skew 300
   @invalid "signing key list signature invalid"
+  @unavailable "signing key list unavailable"
+  @max_etag 512
 
   @type t :: %{
           version: non_neg_integer(),
@@ -103,14 +106,14 @@ defmodule Precompiled.Trust.SigningKeys do
   @spec dates(t(), DateTime.t()) :: :ok | {:error, String.t()}
   def dates(%{issued: issued, expires: expires}, now) do
     cond do
-      after?(issued, DateTime.add(now, @skew)) ->
+      after?(issued, plus(now, @skew)) ->
         {:error, "clock: signing key list issued at #{iso(issued)} is in the future"}
 
       not after?(expires, now) ->
         {:error, "signing key list expired at #{iso(expires)}"}
 
-      after?(expires, DateTime.add(now, @max_ahead)) or
-          after?(expires, DateTime.add(issued, @max_ahead)) ->
+      after?(expires, plus(now, @max_ahead)) or
+          after?(expires, plus(issued, @max_ahead)) ->
         {:error, "signing key list expires too far ahead (#{iso(expires)})"}
 
       true ->
@@ -120,6 +123,10 @@ defmodule Precompiled.Trust.SigningKeys do
 
   # Exact to the microsecond: DateTime.diff/3 in seconds would let 300.5 s of skew pass.
   defp after?(a, b), do: DateTime.compare(a, b) == :gt
+
+  # UTC arithmetic with the UTC-only database named, as Trust.now/1 does: the
+  # project's configured time zone database may not be compiled yet.
+  defp plus(dt, seconds), do: DateTime.add(dt, seconds, :second, Calendar.UTCOnlyTimeZoneDatabase)
 
   # The keyids of every role but `except`; an improper list yields its proper part.
   defp role_keyids(roles, except) do
@@ -177,6 +184,172 @@ defmodule Precompiled.Trust.SigningKeys do
   defp instant(_), do: :error
 
   defp iso(dt), do: DateTime.to_iso8601(dt)
+
+  @doc """
+  Fetches the source's signing key list and stores it when it verifies under
+  `root` and is not older than, or in conflict with, the stored one (Hex
+  "Key list update"). On any failure a stored list that is still usable is
+  kept with a warning; without one the failure is returned, and every
+  dependency misses with it.
+  """
+  @spec update(map(), map(), Trust.conditional_fetch()) :: :ok | {:error, String.t()}
+  def update(config, root, fetch) do
+    dir = Trust.state_dir(config)
+    stored = read_stored(dir)
+    trusted = stored_list(stored, root)
+    # An ETag is sent only for stored bytes this root verifies: a 304 then
+    # always vouches for a list it accepts.
+    etag = if trusted, do: stored.etag
+
+    result =
+      case fetch.(config.source <> "/keys/signing.json", etag) do
+        :not_modified when trusted != nil ->
+          :ok
+
+        {:ok, body, new_etag} when is_binary(body) ->
+          accept(config, dir, body, new_etag, root, trusted)
+
+        {:error, {:unreachable, why}} when is_binary(why) ->
+          {:error, "#{@unavailable}: #{why}"}
+
+        {:error, why} when is_binary(why) ->
+          {:error, "#{@unavailable}: #{why}"}
+
+        _ ->
+          {:error, @unavailable}
+      end
+
+    case result do
+      :ok -> :ok
+      {:error, why} -> keep_stored(config, root, why)
+    end
+  rescue
+    e -> Trust.crashed(Exception.message(e))
+  end
+
+  defp keep_stored(config, root, why) do
+    case usable_stored(config, root) do
+      {:ok, list} ->
+        Output.warning(
+          "precompiled: signing key list update failed (#{why}); using version #{list.version}"
+        )
+
+        :ok
+
+      {:error, _} ->
+        {:error, why}
+    end
+  end
+
+  # Signature first, then the version floors, then the dates.
+  defp accept(config, dir, body, etag, root, stored) do
+    with {:ok, list} <- verify_signed(body, root),
+         :ok <- at_least(list.version, Trust.min_signing_keys_version(config)),
+         :ok <- against_stored(list, stored),
+         :ok <- dates(list, Trust.now(config)) do
+      write(dir, body, etag)
+    end
+  end
+
+  # The stored list counts for rollback only when the root in use's
+  # intermediate keys verify it: a list an old or compromised intermediate
+  # key signed must not pin the version.
+  defp stored_list(nil, _root), do: nil
+
+  defp stored_list(%{body: body}, root) do
+    case verify_signed(body, root) do
+      {:ok, list} -> list
+      _ -> nil
+    end
+  end
+
+  defp against_stored(_list, nil), do: :ok
+
+  defp against_stored(%{version: v}, %{version: s}) when v < s,
+    do: {:error, "signing key list version #{v} is older than #{s}"}
+
+  defp against_stored(%{version: v, payload: p}, %{version: v, payload: q}) when p != q,
+    do: {:error, "signing key list version #{v} conflicts with the stored one"}
+
+  defp against_stored(_list, _stored), do: :ok
+
+  @doc """
+  The stored list when the root in use's intermediate keys verify it, its
+  version is at least every adopted root's `min_signing_keys_version`, and
+  it has not expired.
+  """
+  @spec usable_stored(map(), map()) :: {:ok, t()} | {:error, String.t()}
+  def usable_stored(config, root) do
+    now = Trust.now(config)
+
+    with %{body: body} <-
+           read_stored(Trust.state_dir(config)) || {:error, "#{@unavailable}: none stored"},
+         {:ok, list} <- verify_signed(body, root),
+         :ok <- at_least(list.version, Trust.min_signing_keys_version(config)),
+         :ok <- unexpired(list, now) do
+      {:ok, list}
+    end
+  rescue
+    e -> Trust.crashed(Exception.message(e))
+  end
+
+  defp unexpired(list, now) do
+    if after?(list.expires, now),
+      do: :ok,
+      else: {:error, "signing key list expired at #{iso(list.expires)}"}
+  end
+
+  defp read_stored(dir) do
+    path = Path.join(dir, "signing_keys.json")
+
+    with {:ok, %File.Stat{type: :regular, size: size}} when size <= @max_bytes <- File.stat(path),
+         {:ok, body} <- File.read(path),
+         true <- byte_size(body) <= @max_bytes do
+      %{body: body, etag: stored_etag(dir, body)}
+    else
+      _ -> nil
+    end
+  end
+
+  # The ETag file names the sha256 of the body it belongs to, as batch.etag does.
+  defp stored_etag(dir, body) do
+    with {:ok, line} <- File.read(Path.join(dir, "signing_keys.etag")),
+         [sha, etag] <- String.split(line, " ", parts: 2),
+         true <- sha == sha256_hex(body),
+         true <- etag?(etag) do
+      etag
+    else
+      _ -> nil
+    end
+  end
+
+  defp etag?(etag) when is_binary(etag),
+    do: etag != "" and byte_size(etag) <= @max_etag and String.match?(etag, ~r/\A[\x21-\x7e]+\z/)
+
+  defp etag?(_etag), do: false
+
+  # The body first, then its ETag: an old ETag left beside a new body names
+  # the old body's sha and is never sent.
+  defp write(dir, body, etag) do
+    case FileUtil.write_atomic(Path.join(dir, "signing_keys.json"), body) do
+      :ok ->
+        _ =
+          if etag?(etag),
+            do:
+              FileUtil.write_atomic(
+                Path.join(dir, "signing_keys.etag"),
+                sha256_hex(body) <> " " <> etag
+              ),
+            else: File.rm(Path.join(dir, "signing_keys.etag"))
+
+        :ok
+
+      {:error, reason} ->
+        {:error, "#{@unavailable}: state dir unwritable: #{inspect(reason)}"}
+    end
+  end
+
+  defp sha256_hex(bin), do: Base.encode16(:crypto.hash(:sha256, bin), case: :lower)
 
   defp safe_decode(bin) do
     {:ok, :json.decode(bin)}

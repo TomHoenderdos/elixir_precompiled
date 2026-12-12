@@ -243,23 +243,28 @@ defmodule Precompiled.Fetch do
 
   A `file://` URL (a bundle on local storage) is read from the disk, never
   over HTTP, and never answers `:not_modified`: see `get_body/2`.
+
+  `opts`: `max_bytes:` (default 8 MiB), honoured on both paths.
   """
-  @spec get_conditional(map(), String.t(), String.t() | nil) ::
+  @spec get_conditional(map(), String.t(), String.t() | nil, keyword()) ::
           {:ok, binary(), String.t() | nil}
           | :not_modified
           | {:error, String.t() | {:unreachable, String.t()}}
-  def get_conditional(_config, "file://" <> path, _etag) do
-    case file_get(path, @max_body_bytes) do
+  def get_conditional(config, url, etag, opts \\ [])
+
+  def get_conditional(_config, "file://" <> path, _etag, opts) do
+    case file_get(path, Keyword.get(opts, :max_bytes, @max_body_bytes)) do
       {:ok, body} -> {:ok, body, nil}
       {:error, reason} -> {:error, classify(reason)}
     end
   end
 
-  def get_conditional(config, url, etag) do
+  def get_conditional(config, url, etag, opts) do
     headers = if is_binary(etag), do: [{"if-none-match", etag}], else: []
+    max_bytes = Keyword.get(opts, :max_bytes, @max_body_bytes)
 
     opts =
-      [headers: headers, max_bytes: @max_body_bytes, same_origin: true] ++ metadata_opts(config)
+      [headers: headers, max_bytes: max_bytes, same_origin: true] ++ metadata_opts(config)
 
     http_opts = Keyword.drop(opts, [:dead_origins, :transfer])
 

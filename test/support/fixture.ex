@@ -7,59 +7,96 @@ defmodule Precompiled.Fixture do
   # A fake signed precompiled source: keys, root, batch, manifests and files
   # kept in an Agent that Precompiled.TestServer serves under /precompiled.
 
+  alias Precompiled.TestKeys
+  alias Precompiled.Trust.Envelope
+
   @spec start_link() :: {:ok, pid()} | {:error, term()}
   def start_link(), do: Agent.start_link(fn -> %{} end, name: __MODULE__)
 
+  @doc """
+  A source of the tiered shape: an Ed25519 root key, a P-256 intermediate
+  key and a P-256 signing key (`key`), the root (`root_version`, default 1;
+  `root_expires`; `offline_key: true` adds an offline role) signed over the
+  root prefix, and a signing key list version 1 naming `key` active, served
+  at keys/signing.json.
+  """
   @spec new(String.t(), keyword()) :: map()
   def new(tmp_dir, opts \\ []) do
-    {public, private} = :crypto.generate_key(:eddsa, :ed25519)
-    keyid = Base.encode16(:crypto.hash(:sha256, public), case: :lower)
-    key = %{keyid: keyid, public: public, private: private}
+    root_key = TestKeys.new(:ed25519)
+    intermediate = TestKeys.new(:p256)
+    signing = TestKeys.new(:p256)
+    offline_key = if Keyword.get(opts, :offline_key, false), do: TestKeys.new(:ed25519)
     expires = Keyword.get(opts, :root_expires, "2030-01-01T00:00:00Z")
-    offline_key = if Keyword.get(opts, :offline_key, false), do: generate_key()
     version = Keyword.get(opts, :root_version, 1)
-    root = root_payload(keyid, public, expires, version, offline_key)
-    root_env = sign(root, [key])
+    reset()
+    put(:intermediate, intermediate)
+    root = root_payload(root_key.keyid, root_key.public, expires, version, offline_key)
+    root_env = sign(root, [root_key], :root)
     root_path = Path.join(tmp_dir, "root.json")
     File.write!(root_path, :json.encode(root_env))
-    reset()
     put(:root, root_env)
-    %{key: key, root_env: root_env, root_path: root_path, offline_key: offline_key}
-  end
 
-  @spec root_payload(String.t(), binary(), String.t(), pos_integer()) :: binary()
-  def root_payload(keyid, public, expires, version),
-    do: root_payload(keyid, public, expires, version, nil)
-
-  # `offline_key`, when given, joins `keys` and is the one key of an
-  # `offline` role.
-  @spec root_payload(String.t(), binary(), String.t(), pos_integer(), map() | nil) :: binary()
-  def root_payload(keyid, public, expires, version, offline_key) do
-    keys = %{keyid => %{"type" => "ed25519", "public" => b64(public)}}
-
-    roles = %{
-      "root" => %{"keyids" => [keyid], "threshold" => 1},
-      "batch" => %{"keyids" => [keyid], "threshold" => 1}
+    fixture = %{
+      key: signing,
+      root_key: root_key,
+      intermediate: intermediate,
+      root_env: root_env,
+      root_path: root_path,
+      offline_key: offline_key
     }
 
-    {keys, roles} =
-      case offline_key do
-        nil ->
-          {keys, roles}
+    Map.put(fixture, :list_env, publish_signing_keys(fixture, [{signing, "active"}], version: 1))
+  end
 
-        k ->
-          {Map.put(keys, k.keyid, %{"type" => "ed25519", "public" => b64(k.public)}),
-           Map.put(roles, "offline", %{"keyids" => [k.keyid], "threshold" => 1})}
-      end
+  @doc """
+  Serves a signing key list the fixture's intermediate key signed
+  (`signers:` overrides) at keys/signing.json and returns its bytes.
+  `keys`: `[{key, status}]`; opts `version`, `issued`, `expires`
+  (DateTimes), `extra` (fields merged into the payload).
+  """
+  @spec publish_signing_keys(map(), [{map(), String.t()}], keyword()) :: binary()
+  def publish_signing_keys(fixture, keys, opts \\ []) do
+    body = signing_keys(fixture, keys, opts)
+    put(:signing_keys, body)
+    body
+  end
 
-    doc = %{"version" => version, "expires" => expires, "keys" => keys, "roles" => roles}
+  @doc "A signing key list's envelope bytes, as `publish_signing_keys/3` builds them, not served."
+  @spec signing_keys(map(), [{map(), String.t()}], keyword()) :: binary()
+  def signing_keys(fixture, keys, opts \\ []) do
+    now = DateTime.utc_now()
 
-    # Every root after version 1 carries `issued`; the client caps
-    # `expires - issued` at 400 days. A year before `expires` keeps any
-    # expiry within that, and in the past for one at most a year ahead.
-    doc = if version >= 2, do: Map.put(doc, "issued", issued_for(expires)), else: doc
+    TestKeys.list_envelope(
+      %{
+        version: Keyword.get(opts, :version, 1),
+        issued: Keyword.get(opts, :issued, DateTime.add(now, -60)),
+        expires: Keyword.get(opts, :expires, DateTime.add(now, 30 * 86_400)),
+        keys: keys,
+        extra: Keyword.get(opts, :extra, %{})
+      },
+      Keyword.get(opts, :signers, [fixture.intermediate])
+    )
+  end
 
-    :json.encode(doc) |> IO.iodata_to_binary()
+  @doc "keys/signing.json answers 404 from now on."
+  @spec withdraw_signing_keys(map()) :: :ok
+  def withdraw_signing_keys(_fixture), do: put(:signing_keys, nil)
+
+  @doc """
+  The payload bytes of a root of the tiered shape: `keyid`/`public` (an
+  Ed25519 key) is the one root key, the intermediate role names the
+  fixture's intermediate key (`opts[:intermediate]`, a TestKeys key,
+  overrides it), and `offline_key`, when given, is the one key of an
+  `offline` role. From version 2 it carries an `issued` a year before
+  `expires`.
+  """
+  @spec root_payload(String.t(), binary(), String.t(), pos_integer(), map() | nil, keyword()) ::
+          binary()
+  def root_payload(keyid, public, expires, version, offline_key \\ nil, opts \\ []) do
+    root_key = %{keyid: keyid, entry: %{"type" => "ed25519", "public" => b64(public)}}
+    intermediate = Keyword.get(opts, :intermediate) || get(:intermediate) || TestKeys.new(:p256)
+    offline = if offline_key, do: [key(offline_key)], else: []
+    split_root_payload([root_key], [intermediate], offline, expires, version, opts)
   end
 
   defp issued_for(expires) do
@@ -79,23 +116,26 @@ defmodule Precompiled.Fixture do
       |> DateTime.to_iso8601()
 
   @doc """
-  A root of the shape the portal's key ceremony makes: `root`, `batch` and
-  `offline` key lists (`%{keyid, public}` each; `offline` may be `[]`),
-  threshold 1 each, and from version 2 an `issued` a year before `expires`
-  (`opts[:issued]` overrides it).
+  A root of the tiered shape: `root`, `intermediate` and `offline` key lists
+  (TestKeys keys, or `%{keyid, public}` Ed25519 maps; `offline` may be
+  `[]`), threshold 1 each, and from version 2 an `issued` a year before
+  `expires` (`opts[:issued]` overrides it; `opts[:min]` sets
+  `min_signing_keys_version`).
   """
   @spec split_root_payload([map()], [map()], [map()], String.t(), pos_integer(), keyword()) ::
           binary()
-  def split_root_payload(root, batch, offline, expires, version, opts \\ []) do
-    entry = &{&1.keyid, %{"type" => "ed25519", "public" => b64(&1.public)}}
+  def split_root_payload(root, intermediate, offline, expires, version, opts \\ []) do
+    [root, intermediate, offline] =
+      Enum.map([root, intermediate, offline], &Enum.map(&1, fn k -> key(k) end))
+
     role = &%{"keyids" => Enum.map(&1, fn k -> k.keyid end), "threshold" => 1}
-    roles = %{"root" => role.(root), "batch" => role.(batch)}
+    roles = %{"root" => role.(root), "intermediate" => role.(intermediate)}
     roles = if offline == [], do: roles, else: Map.put(roles, "offline", role.(offline))
 
     doc = %{
       "version" => version,
       "expires" => expires,
-      "keys" => Map.new(root ++ batch ++ offline, entry),
+      "keys" => Map.new(root ++ intermediate ++ offline, &{&1.keyid, &1.entry}),
       "roles" => roles
     }
 
@@ -104,8 +144,19 @@ defmodule Precompiled.Fixture do
         do: Map.put(doc, "issued", Keyword.get(opts, :issued, issued_for(expires))),
         else: doc
 
+    doc = if m = opts[:min], do: Map.put(doc, "min_signing_keys_version", m), else: doc
     :json.encode(doc) |> IO.iodata_to_binary()
   end
+
+  # A TestKeys key, or an Ed25519 `%{keyid, public, private}` map made into one.
+  defp key(%{entry: _} = k), do: k
+
+  defp key(%{keyid: id, public: pub} = k),
+    do:
+      k
+      |> Map.put_new(:type, "ed25519")
+      |> Map.put(:entry, %{"type" => "ed25519", "public" => b64(pub)})
+      |> Map.put(:keyid, id)
 
   # A bundle's offline.json: `packages` (name => manifest sha) signed by
   # `opts[:signers]`, the fixture's offline key by default. `opts[:extra]`
@@ -122,14 +173,9 @@ defmodule Precompiled.Fixture do
     |> Map.merge(Keyword.get(opts, :extra, %{}))
     |> :json.encode()
     |> IO.iodata_to_binary()
-    |> sign(Keyword.get(opts, :signers) || [fixture.offline_key])
+    |> sign(Keyword.get(opts, :signers) || [fixture.offline_key], :offline)
     |> :json.encode()
     |> IO.iodata_to_binary()
-  end
-
-  defp generate_key() do
-    {public, private} = :crypto.generate_key(:eddsa, :ed25519)
-    %{keyid: sha(public), public: public, private: private}
   end
 
   @spec serve_root(map(), map()) :: map()
@@ -139,19 +185,18 @@ defmodule Precompiled.Fixture do
   @spec serve_roots(map(), %{pos_integer() => map()}) :: map()
   def serve_roots(fixture, roots), do: put(:roots, roots) && fixture
 
-  # Rotates the served root to a freshly generated key, co-signed by the
-  # fixture's original key so it chains from whatever root the caller
-  # already trusts — the setup "a newer root signed by the current root is
-  # adopted and cached" builds inline. Returns the new key, in case a test
-  # needs it to sign a later batch or a further rotation.
+  # Rotates the served root to a freshly generated root key, co-signed by
+  # the fixture's original root key so it chains from whatever root the
+  # caller already trusts. The intermediate role stays the fixture's
+  # (`opts[:intermediate]` overrides it). Returns the new root key, in case
+  # a test needs it for a further rotation.
   @spec rotate_root(map(), keyword()) :: map()
   def rotate_root(fixture, opts) do
     version = Keyword.fetch!(opts, :version)
     expires = Keyword.get(opts, :expires, in_a_year())
-    {pub, priv} = :crypto.generate_key(:eddsa, :ed25519)
-    k2 = %{keyid: sha(pub), public: pub, private: priv}
-    root = root_payload(k2.keyid, pub, expires, version)
-    serve_root(fixture, sign(root, [fixture.key, k2]))
+    k2 = TestKeys.new(:ed25519)
+    root = root_payload(k2.keyid, k2.public, expires, version, nil, opts)
+    serve_root(fixture, sign(root, [fixture.root_key, k2], :root))
     k2
   end
 
@@ -193,7 +238,7 @@ defmodule Precompiled.Fixture do
       |> :json.encode()
       |> IO.iodata_to_binary()
 
-    put(:batch, sign(payload, Keyword.get(opts, :signers, [fixture.key])))
+    put(:batch, sign(payload, Keyword.get(opts, :signers, [fixture.key]), :batch))
     fixture
   end
 
@@ -303,18 +348,14 @@ defmodule Precompiled.Fixture do
     end)
   end
 
-  @spec sign(iodata(), list(map())) :: map()
-  def sign(payload, keys) do
-    %{
-      "payload" => b64(payload),
-      "signatures" =>
-        for k <- keys do
-          %{
-            "keyid" => k.keyid,
-            "sig" => b64(:crypto.sign(:eddsa, :none, payload, [k.private, :ed25519]))
-          }
-        end
-    }
+  @doc """
+  An envelope map over `payload`, each of `keys` signing over the prefix of
+  `kind` (`:root`, `:signing_keys`, `:batch`, `:offline`).
+  """
+  @spec sign(iodata(), [map()], atom()) :: map()
+  def sign(payload, keys, kind) do
+    keys = Enum.map(keys, &key/1)
+    TestKeys.envelope(IO.iodata_to_binary(payload), Envelope.prefix(kind), keys)
   end
 
   @spec record(map()) :: :ok

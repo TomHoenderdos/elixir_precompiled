@@ -23,6 +23,8 @@ defmodule Precompiled.Check do
     Trust
   }
 
+  alias Precompiled.Trust.SigningKeys
+
   @type line :: %{
           name: String.t(),
           version: String.t(),
@@ -823,10 +825,15 @@ defmodule Precompiled.Check do
     )
   end
 
-  # One conditional batch request on a warm run. The root is fetched only
-  # when its check is due (hourly) or when the batch stops verifying under
-  # the root in use (a rotation since the last check); never offline. Root
-  # and batch together get :metadata_timeout_ms of the run's deadline.
+  @max_list_bytes 65_536
+  @max_root_bytes 65_536
+
+  # One conditional batch request on a warm run. The root and the signing
+  # key list are fetched only when their check is due (hourly), when no
+  # usable list is stored, or when the batch stops verifying under the list
+  # in use (a key added or a rotation since the last check); never offline.
+  # Root, list and batch together get :metadata_timeout_ms of the run's
+  # deadline.
   @doc false
   @spec fetch_batch(map()) :: {:ok, Trust.batch()} | {:error, String.t()}
   def fetch_batch(config) do
@@ -842,21 +849,39 @@ defmodule Precompiled.Check do
 
     offline? = Map.get(meta, :offline, false)
     fetch = &Fetch.get_conditional(meta, &1, &2)
+    list_fetch = &Fetch.get_conditional(meta, &1, &2, max_bytes: @max_list_bytes)
 
     with {:ok, root, refreshed?} <- root_in_use(meta, offline?) do
-      checked? = refreshed? or (not offline? and Trust.root_check_due?(meta))
+      checked? = not offline? and (refreshed? or check_due?(meta, root))
       root = if checked? and not refreshed?, do: refresh_root(meta, root), else: root
+      updated = if checked?, do: SigningKeys.update(meta, root, list_fetch), else: :ok
 
       meta
-      |> Trust.fetch_batch_cached(root, fetch)
+      |> batch_under_list(root, updated, fetch)
       |> case do
         {:error, "batch signature invalid"} when not checked? and not offline? ->
-          Trust.fetch_batch_cached(meta, refresh_root(meta, root), fetch)
+          root = refresh_root(meta, root)
+          updated = SigningKeys.update(meta, root, list_fetch)
+          batch_under_list(meta, root, updated, fetch)
 
         other ->
           other
       end
       |> source_down(config)
+    end
+  end
+
+  # Hourly, or now when no stored list is usable: the root is refreshed with it.
+  defp check_due?(meta, root),
+    do: Trust.root_check_due?(meta) or match?({:error, _}, SigningKeys.usable_stored(meta, root))
+
+  # When the update failed and nothing usable is stored, the update's own
+  # error names the cause, not "none stored".
+  defp batch_under_list(meta, root, updated, fetch) do
+    case {SigningKeys.usable_stored(meta, root), updated} do
+      {{:ok, list}, _} -> Trust.fetch_batch_cached(meta, root, list, fetch)
+      {{:error, _}, {:error, _} = update_error} -> update_error
+      {{:error, _} = stored_error, :ok} -> stored_error
     end
   end
 
@@ -894,7 +919,11 @@ defmodule Precompiled.Check do
 
   defp refresh_root(config, root) do
     {:ok, root} =
-      Trust.update_root(config, root, &Fetch.get_body(&1, Fetch.metadata_opts(config)))
+      Trust.update_root(
+        config,
+        root,
+        &Fetch.get_body(&1, [max_bytes: @max_root_bytes] ++ Fetch.metadata_opts(config))
+      )
 
     root
   end

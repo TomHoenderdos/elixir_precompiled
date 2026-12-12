@@ -7,6 +7,9 @@ defmodule Precompiled.ShippedRootTest do
   alias Precompiled.Fixture, as: F
   alias Precompiled.Trust
   @moduletag :tmp_dir
+  # Needs the shipped root to verify under this client's rules: excluded
+  # while priv/precompiled/root.json is not yet a tiered root (test_helper.exs).
+  @moduletag :shipped_root
 
   @shipped Path.expand("../../priv/precompiled/root.json", __DIR__)
   @portal_roots Path.expand("../fixtures/portal_roots", __DIR__)
@@ -135,8 +138,8 @@ defmodule Precompiled.ShippedRootTest do
     [k1, k2, k3] = [key.(), key.(), key.()]
     roots = Path.join(dir, "roots")
     File.mkdir_p!(roots)
-    v1 = F.sign(F.root_payload(k1.keyid, k1.public, F.in_a_year(), 1), [k1])
-    v2 = F.sign(F.root_payload(k2.keyid, k2.public, F.in_a_year(), 2), [k1, k2])
+    v1 = F.sign(F.root_payload(k1.keyid, k1.public, F.in_a_year(), 1), [k1], :root)
+    v2 = F.sign(F.root_payload(k2.keyid, k2.public, F.in_a_year(), 2), [k1, k2], :root)
     File.write!(Path.join(roots, "1.json"), :json.encode(v1))
     File.write!(Path.join(roots, "2.json"), :json.encode(v2))
 
@@ -147,7 +150,7 @@ defmodule Precompiled.ShippedRootTest do
 
     File.write!(
       stranger,
-      :json.encode(F.sign(F.root_payload(k3.keyid, k3.public, F.in_a_year(), 1), [k3]))
+      :json.encode(F.sign(F.root_payload(k3.keyid, k3.public, F.in_a_year(), 1), [k3], :root))
     )
 
     assert {:error, "not a committed root"} = check_shipped(stranger, roots, dir)

@@ -66,6 +66,7 @@ defmodule Mix.Tasks.Precompiled.Bundle do
   alias Precompiled.Device.Source
   alias Precompiled.Fetch
   alias Precompiled.Trust
+  alias Precompiled.Trust.SigningKeys
 
   @switches [
     out: :string,
@@ -101,10 +102,10 @@ defmodule Mix.Tasks.Precompiled.Bundle do
 
     try do
       {config, trusted_bytes} = config!(opts, tmp)
-      %{root: root_bytes, batch: batch_bytes, batch_map: batch} = trust!(config, trusted_bytes)
+      %{batch: batch_bytes, batch_map: batch} = trusted = trust!(config, trusted_bytes)
       config = Source.with_batch(config, batch)
       plan = plan!(requests, env, report_present, config, batch)
-      written = write_bundle!(out, root_bytes, batch_bytes, plan, config)
+      written = write_bundle!(out, trusted, plan, config)
       report(out, plan, written, batch_bytes)
     after
       File.rm_rf(tmp)
@@ -378,10 +379,18 @@ defmodule Mix.Tasks.Precompiled.Bundle do
     with {:ok, root} <- Trust.load_root(config),
          served = record(:root, &Fetch.get_body(&1, Fetch.metadata_opts(config))),
          {:ok, root_in_use} <- Trust.update_root(config, root, served),
+         list_fetch = &Fetch.get_conditional(config, &1, &2, max_bytes: 65_536),
+         :ok <- SigningKeys.update(config, root_in_use, list_fetch),
+         {:ok, list} <- SigningKeys.usable_stored(config, root_in_use),
          fetch = record(:batch, &Fetch.get_conditional(config, &1, &2)),
-         {:ok, batch} <- Trust.fetch_batch_cached(config, root_in_use, fetch),
+         {:ok, batch} <- Trust.fetch_batch_cached(config, root_in_use, list, fetch),
          {:ok, batch_bytes} <- recorded(:batch) do
-      %{root: root_bytes(trusted_bytes, root, root_in_use), batch: batch_bytes, batch_map: batch}
+      %{
+        root: root_bytes(trusted_bytes, root, root_in_use),
+        list: list.body,
+        batch: batch_bytes,
+        batch_map: batch
+      }
     else
       {:error, why} -> Mix.raise("precompiled.bundle: batch: #{why}")
     end
@@ -500,14 +509,15 @@ defmodule Mix.Tasks.Precompiled.Bundle do
 
   ## Writing
 
-  defp write_bundle!(out, root_bytes, batch_bytes, plan, config) do
+  defp write_bundle!(out, trusted, plan, config) do
     File.mkdir_p!(Path.dirname(out))
     staging = exclusive_dir!(Path.dirname(out), Path.basename(out) <> ".partial-")
     File.mkdir!(Path.join(staging, "files"))
 
     try do
-      write!(staging, "root.json", root_bytes)
-      write!(staging, "batch.json", batch_bytes)
+      write!(staging, "root.json", trusted.root)
+      write!(staging, "keys/signing.json", trusted.list)
+      write!(staging, "batch.json", trusted.batch)
       manifests = for i <- plan.installs, do: manifest!(staging, i, config)
       files = files!(staging, plan.installs, config)
       move!(staging, out)

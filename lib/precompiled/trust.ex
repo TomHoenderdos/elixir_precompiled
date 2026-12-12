@@ -5,8 +5,11 @@
 defmodule Precompiled.Trust do
   @moduledoc false
   # The trust chain's top: a root document shipped with this library names the
-  # keys allowed to sign batches; a batch names every manifest by hash. Both
-  # travel in an envelope signed over raw bytes. Sequence numbers only go up.
+  # intermediate keys that sign the signing key list (Trust.SigningKeys); the
+  # list names the keys allowed to sign batches; a batch names every manifest
+  # by hash. Each travels in an envelope signed over the prefix of its kind
+  # (Trust.Envelope); an unprefixed signature never counts. Roots are read
+  # only in the tiered shape. Sequence numbers only go up.
   #
   # Every entry point here parses attacker-reachable input (a shipped file, a
   # cached file, or whatever a server hands back), so every helper is written
@@ -21,6 +24,7 @@ defmodule Precompiled.Trust do
   # expiry is not checked either (`offline: true`).
 
   alias Precompiled.Output
+  alias Precompiled.Trust.{Envelope, SigningKeys}
 
   # The refusals a wrong clock explains, each built from its prefix here so
   # clock_refusal?/1 cannot drift from the text.
@@ -68,62 +72,21 @@ defmodule Precompiled.Trust do
 
   @type root :: map()
 
-  @spec verify_envelope(map() | binary(), %{String.t() => binary()}, pos_integer()) ::
-          {:ok, binary()} | {:error, :bad_envelope | :below_threshold}
-  def verify_envelope(envelope, keys, threshold) when is_binary(envelope) do
-    case safe_decode(envelope) do
-      {:ok, map} when is_map(map) -> verify_envelope(map, keys, threshold)
-      _ -> {:error, :bad_envelope}
-    end
-  end
-
-  def verify_envelope(%{"payload" => p, "signatures" => sigs}, keys, threshold)
-      when is_binary(p) and is_list(sigs) and is_integer(threshold) and threshold > 0 do
-    case Base.url_decode64(p, padding: false) do
-      {:ok, payload} ->
-        valid =
-          sigs
-          |> Enum.filter(&valid?(&1, payload, keys))
-          |> Enum.map(& &1["keyid"])
-          |> Enum.uniq()
-
-        if length(valid) >= threshold, do: {:ok, payload}, else: {:error, :below_threshold}
-
-      :error ->
-        {:error, :bad_envelope}
-    end
-  end
-
-  def verify_envelope(_, _, _), do: {:error, :bad_envelope}
-
-  defp valid?(%{"keyid" => kid, "sig" => sig}, payload, keys)
-       when is_binary(kid) and is_binary(sig) do
-    with {:ok, public} <- Map.fetch(keys, kid),
-         true <- byte_size(public) == 32,
-         {:ok, raw} <- Base.url_decode64(sig, padding: false),
-         true <- byte_size(raw) == 64 do
-      :crypto.verify(:eddsa, :none, payload, raw, [public, :ed25519])
-    else
-      _ -> false
-    end
-  end
-
-  defp valid?(_, _, _), do: false
+  @max_root_bytes 65_536
+  @max_root_keys 32
 
   @doc """
   The keys and threshold for a role, or `{%{}, nil}` when `root` doesn't name
-  that role with a usable shape. Total: never raises, whatever `root` is.
+  that role with a usable shape: a positive integer threshold and a proper
+  list of string keyids. Keys of both types (`Precompiled.Trust.Envelope`);
+  a key that is not listed or not well-formed is left out. Total: never
+  raises, whatever `root` is.
   """
-  @spec root_keys(root(), String.t()) :: {%{String.t() => binary()}, pos_integer() | nil}
+  @spec root_keys(root(), String.t()) :: {%{String.t() => Envelope.key()}, pos_integer() | nil}
   def root_keys(root, role) when is_map(root) do
     case root["roles"] do
-      %{^role => %{"keyids" => ids, "threshold" => t}}
-      when is_list(ids) and is_integer(t) and t > 0 ->
-        if Enum.all?(ids, &is_binary/1) do
-          {resolve_keys(root["keys"], ids), t}
-        else
-          {%{}, nil}
-        end
+      %{^role => %{"keyids" => ids, "threshold" => t}} when is_integer(t) and t > 0 ->
+        if strings?(ids), do: {Envelope.resolve(root["keys"], ids), t}, else: {%{}, nil}
 
       _ ->
         {%{}, nil}
@@ -132,19 +95,62 @@ defmodule Precompiled.Trust do
 
   def root_keys(_root, _role), do: {%{}, nil}
 
-  defp resolve_keys(keys, ids) when is_map(keys) do
-    Enum.reduce(ids, %{}, fn id, acc ->
-      with %{"public" => pub, "type" => "ed25519"} when is_binary(pub) <- keys[id],
-           {:ok, bin} <- Base.url_decode64(pub, padding: false),
-           true <- sha256_hex(bin) == id do
-        Map.put(acc, id, bin)
-      else
-        _ -> acc
-      end
-    end)
+  defp strings?([]), do: true
+  defp strings?([id | rest]) when is_binary(id), do: strings?(rest)
+  defp strings?(_), do: false
+
+  # Prefixed signatures only: an unprefixed entry never verifies here.
+  defp verify_root(env, keys, t) when is_integer(t),
+    do: Envelope.verify(env, Envelope.prefix(:root), keys, t)
+
+  defp verify_root(_env, _keys, _t), do: {:error, :below_threshold}
+
+  # The tiered shape: an intermediate role and no batch role. A root of the
+  # legacy shape (a batch role, no intermediate role) or of neither is never
+  # read, as the shipped anchor or as a step: legacy roots are signed by the
+  # unprefixed rule, which this client never counts.
+  defp tiered?(%{"roles" => roles}) when is_map(roles),
+    do: Map.has_key?(roles, "intermediate") and not Map.has_key?(roles, "batch")
+
+  defp tiered?(_root), do: false
+
+  defp root_limits?(root) do
+    keys = if is_map(root["keys"]), do: map_size(root["keys"]), else: 0
+    keys <= @max_root_keys and min_ok?(root)
   end
 
-  defp resolve_keys(_keys, _ids), do: %{}
+  defp min_ok?(%{"min_signing_keys_version" => n}), do: is_integer(n) and n >= 0
+  defp min_ok?(_root), do: true
+
+  # A map decoded from JSON always encodes; anything else counts as too large.
+  defp encoded_size(env) do
+    IO.iodata_length(:json.encode(env))
+  rescue
+    _ -> @max_root_bytes + 1
+  end
+
+  @doc false
+  # The highest min_signing_keys_version of the shipped root and every root
+  # adopted after it: a later root may raise it, and nothing lowers it here.
+  @spec min_signing_keys_version(map()) :: non_neg_integer()
+  def min_signing_keys_version(config) do
+    shipped = shipped_root(config)
+    {_root, adopted} = fold_chain(shipped, read_chain(state_dir(config, shipped)))
+
+    [shipped | Enum.flat_map(adopted, &payload_root/1)]
+    |> Enum.map(&min_version/1)
+    |> Enum.max()
+  end
+
+  defp payload_root(env) do
+    with {:ok, p} <- Envelope.decode_payload(env),
+         {:ok, %{} = r} <- safe_decode(p),
+         do: [r],
+         else: (_ -> [])
+  end
+
+  defp min_version(%{"min_signing_keys_version" => n}) when is_integer(n) and n >= 0, do: n
+  defp min_version(_root), do: 0
 
   @doc """
   Where the batch sequence and adopted roots live for this source: under
@@ -176,12 +182,14 @@ defmodule Precompiled.Trust do
   defp shipped_root(config) do
     {:ok, body} = File.read(config.root_path)
     {:ok, env} = safe_decode(body)
-    {:ok, payload} = decode_payload(env)
+    {:ok, payload} = Envelope.decode_payload(env)
     {:ok, root} = safe_decode(payload)
     root
   end
 
-  defp state_dir(config), do: state_dir(config, shipped_root(config))
+  @doc false
+  @spec state_dir(map()) :: Path.t()
+  def state_dir(config), do: state_dir(config, shipped_root(config))
 
   defp sha256_hex(bin), do: Base.encode16(:crypto.hash(:sha256, bin), case: :lower)
 
@@ -304,9 +312,10 @@ defmodule Precompiled.Trust do
 
     with {:ok, payload} <- self_verify(env),
          {:ok, %{} = root} <- safe_decode(payload),
+         true <- tiered?(current),
          true <- newer?(root, current),
          :ok <- root_dates(root, now),
-         {:ok, _} <- verify_envelope(env, keys, t) do
+         {:ok, ^payload, _signers} <- verify_root(env, keys, t) do
       {:ok, root}
     else
       _ -> :error
@@ -315,11 +324,16 @@ defmodule Precompiled.Trust do
 
   defp offline?(opts), do: Keyword.get(opts, :offline, false) == true
 
+  # A root of the tiered shape, within the limits (32 keys, 65,536 bytes, a
+  # well-formed min_signing_keys_version), signed over the root prefix to
+  # its own root role's threshold.
   defp self_verify(env) do
-    with {:ok, payload} <- decode_payload(env),
-         {:ok, root} <- safe_decode(payload),
-         {keys, t} <- root_keys(root, "root"),
-         {:ok, ^payload} <- verify_envelope(env, keys, t) do
+    with true <- is_map(env) and encoded_size(env) <= @max_root_bytes,
+         {:ok, payload} <- Envelope.decode_payload(env),
+         {:ok, %{} = root} <- safe_decode(payload),
+         true <- tiered?(root) and root_limits?(root),
+         {keys, t} = root_keys(root, "root"),
+         {:ok, ^payload, _signers} <- verify_root(env, keys, t) do
       {:ok, payload}
     else
       _ -> {:error, "root signature invalid"}
@@ -414,7 +428,7 @@ defmodule Precompiled.Trust do
   # The version a served root claims, read before it is verified: it only
   # plans the walk.
   defp claimed_version(env) do
-    with {:ok, payload} <- decode_payload(env),
+    with {:ok, payload} <- Envelope.decode_payload(env),
          {:ok, %{"version" => v}} when is_integer(v) <- safe_decode(payload) do
       {:ok, v}
     else
@@ -509,7 +523,7 @@ defmodule Precompiled.Trust do
   defp unix_now(config), do: DateTime.to_unix(now(config))
 
   # Keeps the higher of what was already stored and the newly adopted
-  # version, like `write_state/3`. A failure here must not unwind the root
+  # version, like `write_state/4`. A failure here must not unwind the root
   # this call already adopted and is about to return, so it is only logged.
   defp write_root_version(dir, version) do
     stored = read_counter(Path.join(dir, "root_version"), "root version")
@@ -609,7 +623,9 @@ defmodule Precompiled.Trust do
              {:ok, binary(), String.t() | nil} | :not_modified | {:error, term()})
 
   @doc """
-  The current batch, asking the source only whether it changed: the last
+  The current batch, verified under the usable signing keys of `list` (a
+  stored signing key list the root in use verified), asking the source
+  only whether it changed: the last
   verified batch and its ETag are kept in the state dir and the ETag is sent
   as `If-None-Match`. A 304 says only that the source still serves those
   bytes: they go through the same signature, freshness, clock and sequence
@@ -624,10 +640,11 @@ defmodule Precompiled.Trust do
   response the source did give and that is refused (bad signature, an
   older sequence, malformed bytes, a 4xx) never falls back to the cache.
   """
-  @spec fetch_batch_cached(map(), root(), conditional_fetch()) ::
+  @spec fetch_batch_cached(map(), root(), SigningKeys.t(), conditional_fetch()) ::
           {:ok, batch()} | {:error, String.t()}
-  def fetch_batch_cached(config, root, fetch) do
+  def fetch_batch_cached(config, root, list, fetch) do
     dir = state_dir(config)
+    keys = SigningKeys.usable_signing_keys(list, root)
     cached = read_cached_batch(dir)
     offline? = Map.get(config, :offline, false)
 
@@ -636,10 +653,10 @@ defmodule Precompiled.Trust do
         {:error, "batch unavailable: offline, no cached batch"}
 
       offline? ->
-        verify_batch(config, root, cached.body, dir)
+        verify_batch(config, keys, cached.body, dir)
 
       true ->
-        online_batch(config, root, fetch, cached, dir)
+        online_batch(config, keys, fetch, cached, dir)
     end
   rescue
     e -> crashed(Exception.message(e))
@@ -661,19 +678,19 @@ defmodule Precompiled.Trust do
   def crashed?(why) when is_binary(why), do: String.starts_with?(why, @crashed)
   def crashed?(_why), do: false
 
-  defp online_batch(config, root, fetch, cached, dir) do
+  defp online_batch(config, keys, fetch, cached, dir) do
     case fetch.(config.source <> "/batch.json", cached && cached.etag) do
       :not_modified when cached != nil ->
-        verify_batch(config, root, cached.body, dir)
+        verify_batch(config, keys, cached.body, dir)
 
       {:ok, body, etag} when is_binary(body) ->
-        with {:ok, batch} <- verify_batch(config, root, body, dir) do
-          cache_batch(dir, body, etag, batch.sequence, role_tag(root))
+        with {:ok, batch} <- verify_batch(config, keys, body, dir) do
+          cache_batch(dir, body, etag, batch.sequence, keys)
           {:ok, batch}
         end
 
       {:error, {:unreachable, why}} when cached != nil ->
-        from_cache(config, root, cached.body, dir, why)
+        from_cache(config, keys, cached.body, dir, why)
 
       # The reason stays in the line: "redirect to another host refused"
       # says more than "batch unavailable" alone.
@@ -688,8 +705,8 @@ defmodule Precompiled.Trust do
     end
   end
 
-  defp from_cache(config, root, body, dir, why) do
-    case verify_batch(config, root, body, dir) do
+  defp from_cache(config, keys, body, dir, why) do
+    case verify_batch(config, keys, body, dir) do
       {:ok, batch} ->
         Output.warning(
           "precompiled: source unreachable (#{why}); using the cached batch " <>
@@ -752,12 +769,12 @@ defmodule Precompiled.Trust do
   # The body first, then its ETag, each written atomically. An old ETag
   # left next to a new body names the old body's sha and is ignored.
   # A concurrent run that already verified a newer sequence under the same
-  # batch role `tag` (the floor, re-read right before the write, is past
+  # signing keys `keys` (the floor, re-read right before the write, is past
   # this batch's) keeps its batch: this one would only be refused as older
   # by the next run.
-  @spec cache_batch(Path.t(), binary(), String.t() | nil, integer(), String.t()) :: :ok
-  def cache_batch(dir, body, etag, seq, tag) do
-    if floor(dir, tag) > seq,
+  @spec cache_batch(Path.t(), binary(), String.t() | nil, integer(), map()) :: :ok
+  def cache_batch(dir, body, etag, seq, keys) do
+    if floor(dir, keys) > seq,
       do: :ok,
       else: write_cache(dir, body, etag)
   end
@@ -779,11 +796,8 @@ defmodule Precompiled.Trust do
     :ok
   end
 
-  defp verify_batch(config, root, body, dir) do
-    {keys, t} = root_keys(root, "batch")
-    tag = role_tag(root)
-
-    with {:ok, payload} <- verify_envelope(body, keys, t) |> or_error("batch signature invalid"),
+  defp verify_batch(config, keys, body, dir) do
+    with {:ok, payload, signers} <- batch_envelope(body, keys),
          {:ok, decoded} <- safe_decode(payload) |> or_error("batch malformed"),
          {:ok, seq, issued, exp, manifests, extra} <- batch_fields(decoded),
          now = now(config),
@@ -794,9 +808,18 @@ defmodule Precompiled.Trust do
          :ok <- lifetime(issued_at, expires_at),
          :ok <- fresh(issued_at, now, Map.get(config, :bundle, false)),
          :ok <- not_expired(expires_at, now),
-         :ok <- monotonic(dir, seq, tag),
-         :ok <- write_state(dir, seq, tag) do
+         :ok <- monotonic(dir, seq, keys),
+         :ok <- write_state(dir, seq, keys, signers) do
       {:ok, Map.merge(%{sequence: seq, manifests: manifests}, extra)}
+    end
+  end
+
+  # At least one usable signing key of the list signed it over the batch
+  # prefix. More than 16 entries sign nothing.
+  defp batch_envelope(body, keys) do
+    case Envelope.verify(body, Envelope.prefix(:batch), keys, 1) do
+      {:ok, payload, signers} -> {:ok, payload, signers}
+      _ -> {:error, "batch signature invalid"}
     end
   end
 
@@ -839,31 +862,57 @@ defmodule Precompiled.Trust do
       else: :ok
   end
 
-  @doc false
-  # The batch role a floor belongs to: its sorted keyids and threshold.
-  @spec role_tag(root()) :: String.t()
-  def role_tag(root) do
-    {keys, t} = root_keys(root, "batch")
-    keys_tag(keys, t)
-  end
-
-  # 16 hex of the sha256 of the sorted keyids, `|`, the threshold.
+  # 16 hex of the sha256 of the sorted keyids, `|`, the threshold: the
+  # offline role a floor belongs to.
   defp keys_tag(keys, t) do
     ids = keys |> Map.keys() |> Enum.sort() |> Enum.join(",")
     binary_part(sha256_hex(ids <> "|" <> to_string(t)), 0, 16)
   end
 
   @doc false
-  # The sequence floor for batches verified under the batch role `tag`. A
-  # floor another role set does not bind this one (TUF 5.3.11: a floor a
-  # revoked key pushed up must not outlive the key); a floor with no
-  # recorded role (written before 1.0) binds every role.
-  @spec floor(Path.t(), String.t()) :: non_neg_integer()
-  def floor(dir, tag), do: scoped_floor(dir, "state", "sequence", tag)
+  # The batch sequence floor. It binds while one of the keys whose valid
+  # signatures set it (`state_keys`) is a usable signing key: a floor that a
+  # stolen key pushed up dies with that key's revocation, and adding a key
+  # never resets it. `state_role` without `state_keys` is a floor a pre-1.0
+  # client set under a root's batch role, a key no list names: it binds
+  # nothing. Neither file: unknown provenance, it binds.
+  @spec floor(Path.t(), map()) :: non_neg_integer()
+  def floor(dir, keys) do
+    stored = read_counter(Path.join(dir, "state"), "sequence")
+
+    case File.read(Path.join(dir, "state_keys")) do
+      {:ok, text} ->
+        if text |> String.split("\n", trim: true) |> Enum.any?(&Map.has_key?(keys, &1)),
+          do: stored,
+          else: 0
+
+      _ ->
+        if File.exists?(Path.join(dir, "state_role")), do: 0, else: stored
+    end
+  end
+
+  @doc false
+  # The sequence first, then the keys that signed it: a crash between the
+  # two leaves the old keys beside the new sequence, which binds at worst
+  # more strictly while those keys stay usable, and the next write fixes it.
+  # The floor is re-read right before the write and never lowered within
+  # its keys: a run sharing this home that adopted a newer sequence since
+  # monotonic/3 looked keeps its floor.
+  @spec write_state(Path.t(), integer(), map(), [String.t()]) :: :ok | {:error, String.t()}
+  def write_state(dir, seq, keys, signers) do
+    stored = floor(dir, keys)
+
+    with :ok <- write_atomic(dir, "state", Integer.to_string(max(stored, seq))),
+         :ok <- write_atomic(dir, "state_keys", signers |> Enum.sort() |> Enum.join("\n")) do
+      :ok
+    else
+      {:error, reason} -> {:error, "state dir unwritable: #{inspect(reason)}"}
+    end
+  end
 
   # A counter file and the `<name>_role` file next to it that names the role
   # that set it: the counter, when that role is `tag` or none is recorded,
-  # else 0.
+  # else 0. The offline floor only.
   defp scoped_floor(dir, name, label, tag) do
     stored = read_counter(Path.join(dir, name), label)
 
@@ -884,17 +933,6 @@ defmodule Precompiled.Trust do
       {:error, reason} -> {:error, "state dir unwritable: #{inspect(reason)}"}
     end
   end
-
-  @doc false
-  # Written like roots.json, so a crash mid-write never leaves a torn
-  # sequence number behind. The floor is re-read right before the write and
-  # only ever raised within one batch role: a run sharing this home that
-  # adopted a newer sequence since monotonic/3 looked keeps its floor. The
-  # sequence is written first, then its role: a crash between the two
-  # leaves the old role's tag, so the new role reads a floor of 0 and is
-  # never refused, and the next write records both.
-  @spec write_state(Path.t(), integer(), String.t()) :: :ok | {:error, String.t()}
-  def write_state(dir, seq, tag), do: write_scoped(dir, "state", "sequence", seq, tag)
 
   # "manifests" names the manifest documents (`Precompiled.Manifest`).
   # "content", "systems", "release_index" and "otp_compiler_floors" are
@@ -1023,16 +1061,20 @@ defmodule Precompiled.Trust do
 
   # Every keyid a role other than `offline` names, whatever its shape.
   defp other_role_keyids(%{"roles" => roles}) when is_map(roles) do
-    for {name, %{"keyids" => ids}} when name != "offline" and is_list(ids) <- roles,
-        id <- ids,
+    for {name, %{"keyids" => ids}} when name != "offline" <- roles,
+        id <- proper_strings(ids),
         do: id
   end
 
   defp other_role_keyids(_root), do: []
 
+  # The string elements of a list, stopping at an improper tail.
+  defp proper_strings([id | rest]) when is_binary(id), do: [id | proper_strings(rest)]
+  defp proper_strings([_ | rest]), do: proper_strings(rest)
+  defp proper_strings(_), do: []
+
   defp offline_doc(config, keys, t, body) do
-    with {:ok, payload} <-
-           verify_envelope(body, keys, t) |> or_error("offline document signature invalid"),
+    with {:ok, payload} <- offline_envelope(body, keys, t),
          {:ok, seq, manifests} <- offline_fields(safe_decode(payload)),
          {:ok, dir} <- trusted_dir(config),
          :ok <- offline_floor(dir, seq, keys_tag(keys, t)) do
@@ -1044,6 +1086,13 @@ defmodule Precompiled.Trust do
          systems: nil,
          offline: true
        }}
+    end
+  end
+
+  defp offline_envelope(body, keys, t) do
+    case Envelope.verify(body, Envelope.prefix(:offline), keys, t) do
+      {:ok, payload, _signers} -> {:ok, payload}
+      _ -> {:error, "offline document signature invalid"}
     end
   end
 
@@ -1088,7 +1137,7 @@ defmodule Precompiled.Trust do
     end)
   end
 
-  # Checked against the floor, then the floor is raised; like write_state/3
+  # Checked against the floor, then the floor is raised; like write_state/4
   # it is re-read right before the write, never lowered, and belongs to the
   # offline role that set it (`tag`, of the keys that count for it): a root
   # that replaces the offline role, after a leak, starts a new count, so a
@@ -1120,8 +1169,8 @@ defmodule Precompiled.Trust do
 
   defp safe_parse_iso8601(_), do: :error
 
-  defp monotonic(dir, seq, tag) do
-    stored = floor(dir, tag)
+  defp monotonic(dir, seq, keys) do
+    stored = floor(dir, keys)
     if seq >= stored, do: :ok, else: {:error, "batch sequence #{seq} is older than #{stored}"}
   end
 
@@ -1144,11 +1193,6 @@ defmodule Precompiled.Trust do
         0
     end
   end
-
-  defp decode_payload(%{"payload" => p}) when is_binary(p),
-    do: Base.url_decode64(p, padding: false)
-
-  defp decode_payload(_), do: :error
 
   defp safe_decode(bin) when is_binary(bin) do
     {:ok, :json.decode(bin)}

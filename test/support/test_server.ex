@@ -21,6 +21,22 @@ defmodule Precompiled.TestServer do
     end
   end
 
+  @doc """
+  A trust config for `Precompiled.Check.fetch_batch/1` against this server
+  and `fixture`'s shipped root: `home:` is required; any other option is
+  merged in.
+  """
+  @spec config(map(), keyword()) :: map()
+  def config(fixture, opts) do
+    %{
+      source: Precompiled.Fixture.base_url(),
+      root_path: fixture.root_path,
+      deadline_at: System.monotonic_time(:millisecond) + 60_000,
+      fetch_retry_waits_ms: [0, 0]
+    }
+    |> Map.merge(Map.new(opts))
+  end
+
   @spec child_spec(keyword()) :: Supervisor.child_spec()
   # `port:` starts another listener, e.g. a content origin (CDN) beside
   # the source; each listener is a separate child.
@@ -147,6 +163,13 @@ defmodule Precompiled.TestServer do
     serve_json(conn, Precompiled.Fixture.get(:batch))
   end
 
+  get "/precompiled/keys/signing.json" do
+    case Precompiled.Fixture.get(:signing_keys) do
+      nil -> send_resp(conn, 404, "not found")
+      body -> serve_bytes(conn, body)
+    end
+  end
+
   # Content-addressed manifests: `:file` is one segment after `by-sha`, so
   # this never clashes with the by-name route below.
   get "/precompiled/manifests/by-sha/:file" do
@@ -268,8 +291,10 @@ defmodule Precompiled.TestServer do
 
   defp serve_json(conn, nil), do: send_resp(conn, 503, "none")
 
-  defp serve_json(conn, map) do
-    body = map |> :json.encode() |> IO.iodata_to_binary()
+  defp serve_json(conn, map),
+    do: serve_bytes(conn, map |> :json.encode() |> IO.iodata_to_binary())
+
+  defp serve_bytes(conn, body) do
     etag = ~s("#{Precompiled.Fixture.sha(body)}")
     conn = put_resp_content_type(conn, "application/json")
 

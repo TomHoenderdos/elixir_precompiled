@@ -15,6 +15,18 @@ ExUnit.start()
 # Tests tagged :linux need a Linux device file (/dev/full). Tests tagged
 # :non_root need permission bits to stop a write, which root ignores.
 # Tests tagged :cc build a NIF with the host C compiler.
+# Tests tagged :shipped_root need priv/precompiled/root.json to be a tiered
+# root (version 3 or later): until it is signed they cannot pass.
+shipped_version =
+  with {:ok, body} <- File.read(Path.expand("../priv/precompiled/root.json", __DIR__)),
+       %{"payload" => p} <- :json.decode(body),
+       {:ok, payload} <- Base.url_decode64(p, padding: false),
+       %{"version" => v} when is_integer(v) <- :json.decode(payload) do
+    v
+  else
+    _ -> 0
+  end
+
 ExUnit.configure(
   exclude: [
     integration: true,
@@ -22,6 +34,7 @@ ExUnit.configure(
     release: true,
     linux: not match?({:unix, :linux}, :os.type()),
     non_root: not match?({:unix, _}, :os.type()) or System.cmd("id", ["-u"]) == {"0\n", 0},
-    cc: System.find_executable("cc") == nil
+    cc: System.find_executable("cc") == nil,
+    shipped_root: shipped_version < 3
   ]
 )

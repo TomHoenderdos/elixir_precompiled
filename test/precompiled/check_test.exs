@@ -2203,17 +2203,18 @@ defmodule Precompiled.CheckTest do
       File.rename!(Path.join(jason_lib, "ebin/ash.app"), Path.join(jason_lib, "ebin/jason.app"))
       env = %{env | installed: [:ash, :jason]}
 
-      # Nothing listens on port 1: the batch is unavailable, as offline.
+      # Nothing listens on port 1: with no signing key list stored for that
+      # source, the list is the first thing unavailable, as offline.
       out = run_capturing(%{config | source: "http://127.0.0.1:1/precompiled"}, env)
       assert_received {:report, {:ok, report}}
 
       assert out ==
-               "precompiled: no fresh batch (batch unavailable: cannot connect (econnrefused)); " <>
+               "precompiled: no fresh batch (signing key list unavailable: cannot connect (econnrefused)); " <>
                  "2 installed builds kept, not rechecked\n"
 
       assert [
-               %{name: "ash", status: :fail, detail: "batch unavailable: " <> _},
-               %{name: "jason", status: :fail, detail: "batch unavailable: " <> _}
+               %{name: "ash", status: :fail, detail: "signing key list unavailable: " <> _},
+               %{name: "jason", status: :fail, detail: "signing key list unavailable: " <> _}
              ] = report.lines
 
       assert [_, _] =
@@ -2293,14 +2294,12 @@ defmodule Precompiled.CheckTest do
       assert [%{path: "/precompiled/batch.json", if_none_match: nil}] = F.requests()
     end
 
-    test "a root rotated since the last check is fetched when the batch stops verifying", %{
-      f: f,
-      config: config,
-      env: env
-    } do
+    test "a signing key added since the last check is fetched when the batch stops verifying",
+         %{f: f, config: config, env: env} do
       env = install_ash(f, config, env)
-      k2 = F.rotate_root(f, version: 2)
-      F.publish(f, ash_packages(f, "1.31.0"), sequence: 2, signers: [k2])
+      s2 = Precompiled.TestKeys.new(:p256)
+      F.publish_signing_keys(f, [{f.key, "active"}, {s2, "active"}], version: 2)
+      F.publish(f, ash_packages(f, "1.31.0"), sequence: 2, signers: [s2])
       F.clear_requests()
 
       assert run_capturing(config, env) == ""
@@ -2308,9 +2307,25 @@ defmodule Precompiled.CheckTest do
       assert Enum.map(F.requests(), & &1.path) == [
                "/precompiled/batch.json",
                "/precompiled/root.json",
+               "/precompiled/keys/signing.json",
                "/precompiled/batch.json"
              ]
 
+      assert_received {:report, {:ok, %{fails: 0}}}
+    end
+
+    test "a root rotated since the last check keeps the batch verifying under the list", %{
+      f: f,
+      config: config,
+      env: env
+    } do
+      env = install_ash(f, config, env)
+      F.rotate_root(f, version: 2)
+      F.publish(f, ash_packages(f, "1.31.0"), sequence: 2)
+      F.clear_requests()
+
+      assert run_capturing(config, env) == ""
+      assert Enum.map(F.requests(), & &1.path) == ["/precompiled/batch.json"]
       assert_received {:report, {:ok, %{fails: 0}}}
     end
 
@@ -2437,7 +2452,8 @@ defmodule Precompiled.CheckTest do
     F.clear_requests()
     out = run_capturing(Map.put(config, :deadline_ms, 0), env)
     assert_received {:report, {:ok, %{fails: 2}}}
-    assert out =~ ~r/FAIL\s+batch unavailable/
+    # No list is stored yet: the list is the first document the deadline stops.
+    assert out =~ ~r/FAIL\s+signing key list unavailable: run deadline passed/
     assert F.requests() == []
   end
 
@@ -2491,9 +2507,13 @@ defmodule Precompiled.CheckTest do
       dir
       |> Path.join("**/*")
       |> Path.wildcard(match_dot: true)
-      # When the root was last fetched says nothing about the batch: a
-      # refused batch must leave no sequence, cached batch or ETag behind.
-      |> Enum.reject(&(File.dir?(&1) or Path.basename(&1) == "root_checked"))
+      # When the root was last fetched, and the signing key list stored
+      # beside it, say nothing about the batch: a refused batch must leave
+      # no sequence, cached batch or ETag behind.
+      |> Enum.reject(
+        &(File.dir?(&1) or
+            Path.basename(&1) in ["root_checked", "signing_keys.json", "signing_keys.etag"])
+      )
       |> Enum.map(&{Path.relative_to(&1, dir), File.read!(&1)})
       |> Enum.sort()
     else
