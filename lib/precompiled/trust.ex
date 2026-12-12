@@ -291,35 +291,36 @@ defmodule Precompiled.Trust do
   # expiry does not end the chain: v2 expiring after v3 was adopted must not
   # strand a client on v1. Only the root the fold ends on must be unexpired,
   # which load_root/1 checks.
-  # An entry no newer than the root reached so far is passed over, not an
-  # end: a client whose shipped root lies inside a chain another client
-  # adopted in the same home folds on from it. A newer entry that does not
-  # chain ends the fold.
+  # Entries are taken in version order; one that does not chain from the
+  # root reached so far is passed over, never an end. A client whose shipped
+  # root lies inside a chain another client adopted folds on from it, and an
+  # entry planted or forked beside the chain blocks nothing.
   defp fold_chain(shipped, envs) do
     {root, adopted} =
-      Enum.reduce_while(envs, {shipped, []}, fn env, {current, adopted} ->
+      envs
+      |> in_version_order()
+      |> Enum.reduce({shipped, []}, fn env, {current, adopted} ->
         case chain_step(env, current, nil) do
-          {:ok, next} ->
-            {:cont, {next, [env | adopted]}}
-
-          _refused ->
-            if newer_claim?(env, current),
-              do: {:halt, {current, adopted}},
-              else: {:cont, {current, adopted}}
+          {:ok, next} -> {next, [env | adopted]}
+          _refused -> {current, adopted}
         end
       end)
 
     {root, Enum.reverse(adopted)}
   end
 
-  defp newer_claim?(env, %{"version" => cv}) when is_integer(cv) do
-    case claimed_version(env) do
-      {:ok, v} -> v > cv
-      :error -> true
-    end
+  # Readable versions only, ascending; equal versions keep their order.
+  defp in_version_order(envs) do
+    envs
+    |> Enum.flat_map(fn env ->
+      case is_map(env) && claimed_version(env) do
+        {:ok, v} -> [{v, env}]
+        _ -> []
+      end
+    end)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(&elem(&1, 1))
   end
-
-  defp newer_claim?(_env, _current), do: true
 
   # A root may follow `current` when it verifies under its own root role and
   # under current's, is newer, and its dates hold (root_dates/2). `now` is
@@ -505,20 +506,67 @@ defmodule Precompiled.Trust do
     end
   end
 
-  # Every root on file stays (a client that ships an older root may need
-  # it; one that cannot fold it passes over it), once each, in version
-  # order. Only roots that verify under their own root role are kept.
-  defp merge_chain(on_file, steps) do
-    (on_file ++ steps)
-    |> Enum.filter(&match?({:ok, _}, self_verify(&1)))
-    |> Enum.uniq_by(&Envelope.decode_payload/1)
-    |> Enum.sort_by(&chain_order/1)
+  # The new steps, and every root on file that chained for some client of
+  # this home: a newer one that chains from the shipped root, a step or a
+  # root already kept; an older one (a client that ships an older root
+  # needs it) that verifies under its own root role and that a kept root
+  # chains from; and the shipped root's own envelope. Anything else on file
+  # is dropped. Once each by the whole envelope, in version order.
+  defp merge_chain(shipped, on_file, steps) do
+    steps = Enum.uniq(steps)
+    on_file = on_file |> Enum.uniq() |> Kernel.--(steps) |> in_version_order()
+    {older, newer} = Enum.split_with(on_file, &(not newer_claim?(&1, shipped)))
+    forward = keep_forward(newer, [shipped | Enum.flat_map(steps, &root_of/1)])
+    backward = keep_backward(Enum.reverse(older), shipped, forward ++ steps)
+    in_version_order(backward ++ forward ++ steps)
   end
 
-  defp chain_order(env) do
-    case claimed_version(env) do
-      {:ok, v} -> v
-      :error -> -1
+  # Ascending: one pass suffices, as a root chains only from a lower version.
+  defp keep_forward(envs, anchors) do
+    {kept, _anchors} =
+      Enum.reduce(envs, {[], anchors}, fn env, {kept, anchors} ->
+        case Enum.find_value(anchors, &chained(env, &1)) do
+          nil -> {kept, anchors}
+          root -> {[env | kept], [root | anchors]}
+        end
+      end)
+
+    Enum.reverse(kept)
+  end
+
+  # Descending from the shipped root's version.
+  defp keep_backward(envs, shipped, later) do
+    Enum.reduce(envs, {[], later}, fn env, {kept, later} ->
+      with [root] <- root_of(env),
+           {:ok, _} <- self_verify(env),
+           true <- root == shipped or Enum.any?(later, &chained(&1, root)) do
+        {[env | kept], [env | later]}
+      else
+        _ -> {kept, later}
+      end
+    end)
+    |> elem(0)
+  end
+
+  defp newer_claim?(env, %{"version" => cv}) when is_integer(cv) do
+    match?({:ok, v} when v > cv, claimed_version(env))
+  end
+
+  defp newer_claim?(_env, _shipped), do: false
+
+  defp chained(env, from) do
+    case chain_step(env, from, nil) do
+      {:ok, root} -> root
+      _ -> nil
+    end
+  end
+
+  defp root_of(env) do
+    with {:ok, payload} <- Envelope.decode_payload(env),
+         {:ok, %{} = root} <- safe_decode(payload) do
+      [root]
+    else
+      _ -> []
     end
   end
 
@@ -551,7 +599,8 @@ defmodule Precompiled.Trust do
   defp persist(config, root, last, steps, offline?) do
     with :ok <- if(offline?, do: :ok, else: check_expiry(expires_of(last), now(config))),
          dir = state_dir(config),
-         :ok <- write_atomic(dir, "roots.json", :json.encode(merge_chain(read_chain(dir), steps))) do
+         chain = merge_chain(shipped_root(config), read_chain(dir), steps),
+         :ok <- write_atomic(dir, "roots.json", :json.encode(chain)) do
       write_root_version(dir, last["version"])
       {:ok, last}
     else

@@ -848,33 +848,42 @@ defmodule Precompiled.Check do
         )
       )
 
-    offline? = Map.get(meta, :offline, false)
-    fetch = &Fetch.get_conditional(meta, &1, &2)
-    list_fetch = &Fetch.get_conditional(meta, &1, &2, max_bytes: @max_list_bytes)
     _ = Process.delete(@root_ahead)
 
-    with {:ok, root, refreshed?} <- root_in_use(meta, offline?) do
-      checked? = not offline? and (refreshed? or check_due?(meta, root))
-      root = if checked? and not refreshed?, do: refresh_root(meta, root), else: root
-      updated = if checked?, do: SigningKeys.update(meta, root, list_fetch), else: :ok
-
-      meta
-      |> batch_under_list(root, updated, fetch)
-      |> case do
-        {:error, "batch signature invalid"} when not checked? and not offline? ->
-          root = refresh_root(meta, root)
-          updated = SigningKeys.update(meta, root, list_fetch)
-          batch_under_list(meta, root, updated, fetch)
-
-        other ->
-          other
+    try do
+      case root_in_use(meta, Map.get(meta, :offline, false)) do
+        {:ok, root, refreshed?} -> meta |> batch_from(root, refreshed?) |> source_down(config)
+        error -> clock_named(error)
       end
-      |> clock_named()
-      |> source_down(config)
+    after
+      _ = Process.delete(@root_ahead)
     end
   end
 
+  defp batch_from(meta, root, refreshed?) do
+    offline? = Map.get(meta, :offline, false)
+    fetch = &Fetch.get_conditional(meta, &1, &2)
+    list_fetch = &Fetch.get_conditional(meta, &1, &2, max_bytes: @max_list_bytes)
+    checked? = not offline? and (refreshed? or check_due?(meta, root))
+    root = if checked? and not refreshed?, do: refresh_root(meta, root), else: root
+    updated = if checked?, do: SigningKeys.update(meta, root, list_fetch), else: :ok
+
+    meta
+    |> batch_under_list(root, updated, fetch)
+    |> case do
+      {:error, "batch signature invalid"} when not checked? and not offline? ->
+        root = refresh_root(meta, root)
+        updated = SigningKeys.update(meta, root, list_fetch)
+        batch_under_list(meta, root, updated, fetch)
+
+      other ->
+        other
+    end
+    |> clock_named()
+  end
+
   @authorized_by_root [
+    "root version ",
     "signing key list signature invalid",
     "signing key list version ",
     "batch signature invalid"
@@ -882,7 +891,8 @@ defmodule Precompiled.Check do
 
   # A newer root this run refused only because the clock is behind its
   # issued time explains a list or batch that then fails under the older
-  # root: the line names the clock, so a device waits for NTP.
+  # root, or a root left below the home's version: the line names the
+  # clock, so a device waits for NTP.
   defp clock_named({:error, why} = error) when is_binary(why) do
     case Process.delete(@root_ahead) do
       issued when is_binary(issued) ->

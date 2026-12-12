@@ -37,6 +37,13 @@ defmodule Precompiled.CheckRootsTest do
 
   defp due(config), do: Map.put(config, :root_check_seconds, 0)
 
+  defp split_root(roots, intermediates, version, signers, opts \\ []) do
+    Fixture.split_root_payload(roots, intermediates, [], Fixture.in_a_year(), version, opts)
+    |> Fixture.sign(signers, :root)
+  end
+
+  defp roots_file(config), do: Path.join(Trust.state_dir(config), "roots.json")
+
   defp chain_versions(config) do
     Path.join(Trust.state_dir(config), "roots.json")
     |> File.read!()
@@ -137,6 +144,92 @@ defmodule Precompiled.CheckRootsTest do
     end
   end
 
+  describe "entries on file that do not chain" do
+    test "a planted entry is never adopted, never blocks an honest rotation and is not kept",
+         %{tmp_dir: dir} do
+      f = Fixture.new(dir, root_version: 3, root_expires: Fixture.in_a_year())
+      Fixture.publish(f, [])
+      config = Precompiled.TestServer.config(f, home: Path.join(dir, "home"))
+      rk = f.root_key
+      evil = TestKeys.new(:ed25519)
+      evil_i = TestKeys.new(:p256)
+
+      for v <- [2, 3, 4, 9] do
+        File.rm_rf!(Trust.state_dir(config))
+        Fixture.serve_root(f, f.root_env)
+        assert {:ok, _} = Check.fetch_batch(config)
+        File.write!(roots_file(config), :json.encode([split_root([evil], [evil_i], v, [evil])]))
+        assert {:ok, %{"version" => 3} = root} = Trust.load_root(config)
+        assert root["roles"]["root"]["keyids"] == [rk.keyid]
+
+        Fixture.serve_root(f, split_root([rk], [f.intermediate], 4, [rk]))
+        assert {:ok, _} = Check.fetch_batch(due(config))
+        assert {:ok, _} = Check.fetch_batch(due(config))
+        assert {:ok, %{"version" => 4} = root} = Trust.load_root(config)
+        assert root["roles"]["root"]["keyids"] == [rk.keyid]
+        assert chain_versions(config) == [4]
+      end
+    end
+
+    test "a root below the shipped one stays when the chain links back to it",
+         %{tmp_dir: dir} do
+      f = Fixture.new(dir, root_version: 3, root_expires: Fixture.in_a_year())
+      Fixture.publish(f, [])
+      old = Precompiled.TestServer.config(f, home: Path.join(dir, "home"))
+      rk = f.root_key
+      v4 = split_root([rk], [f.intermediate], 4, [rk])
+      v5 = split_root([rk], [f.intermediate], 5, [rk])
+      Fixture.serve_roots(f, %{4 => v4})
+      Fixture.serve_root(f, v5)
+      assert {:ok, _} = Check.fetch_batch(old)
+      assert chain_versions(old) == [4, 5]
+
+      evil = TestKeys.new(:ed25519)
+      planted = split_root([evil], [TestKeys.new(:p256)], 2, [evil])
+      File.write!(roots_file(old), :json.encode([planted, v4, v5]))
+
+      v5_path = Path.join(dir, "root-v5.json")
+      File.write!(v5_path, :json.encode(v5))
+      new = %{old | root_path: v5_path}
+      Fixture.serve_root(f, split_root([rk], [f.intermediate], 6, [rk]))
+      assert {:ok, _} = Check.fetch_batch(due(new))
+      assert chain_versions(new) == [4, 5, 6]
+      assert {:ok, %{"version" => 6}} = Trust.load_root(old, offline: true)
+    end
+
+    # The newer client (ships v4) wrote [v5]; a v4 envelope missing the
+    # signature the older client needs sits first on file.
+    test "a stripped duplicate ahead of the honest root does not block the fold",
+         %{tmp_dir: dir} do
+      f = Fixture.new(dir, root_version: 3, root_expires: Fixture.in_a_year())
+      Fixture.publish(f, [])
+      old = Precompiled.TestServer.config(f, home: Path.join(dir, "home"))
+      rk = f.root_key
+
+      k2 =
+        Stream.repeatedly(fn -> TestKeys.new(:ed25519) end) |> Enum.find(&(&1.keyid > rk.keyid))
+
+      v4 = split_root([rk, k2], [f.intermediate], 4, [rk, k2])
+      v5 = split_root([k2], [f.intermediate], 5, [k2])
+      Fixture.serve_roots(f, %{4 => v4})
+      Fixture.serve_root(f, v5)
+      v4_path = Path.join(dir, "root-v4.json")
+      File.write!(v4_path, :json.encode(v4))
+      new = %{old | root_path: v4_path}
+      assert {:ok, _} = Check.fetch_batch(new)
+
+      stripped = %{v4 | "signatures" => Enum.filter(v4["signatures"], &(&1["keyid"] == k2.keyid))}
+      File.write!(roots_file(old), :json.encode([stripped, v5]))
+
+      assert {:ok, _} = Check.fetch_batch(old)
+      assert {:ok, _} = Check.fetch_batch(old)
+      assert {:ok, %{"version" => 5}} = Trust.load_root(old)
+      assert {:ok, _} = Check.fetch_batch(new)
+      assert chain_versions(old) == [4, 5]
+      assert v4 in :json.decode(File.read!(roots_file(old)))
+    end
+  end
+
   describe "a root refused only for a clock behind its issued time" do
     # The intermediate key was replaced ten minutes ago; the device's clock
     # is an hour behind, so it cannot adopt the new root, and the list the
@@ -188,6 +281,35 @@ defmodule Precompiled.CheckRootsTest do
       stranger = TestKeys.new(:p256)
       Fixture.publish(f, [], signers: [stranger])
       assert {:error, "batch signature invalid"} = Check.fetch_batch(config)
+    end
+
+    test "names the clock when the walk it blocked leaves the root below the home's version",
+         %{tmp_dir: dir} do
+      f = Fixture.new(dir, root_version: 3, root_expires: Fixture.in_a_year())
+      Fixture.publish(f, [])
+      now = DateTime.utc_now()
+      rk = f.root_key
+
+      v4 =
+        split_root([rk], [f.intermediate], 4, [rk],
+          issued: DateTime.to_iso8601(DateTime.add(now, -600))
+        )
+
+      Fixture.serve_root(f, v4)
+
+      slow =
+        Precompiled.TestServer.config(f,
+          home: Path.join(dir, "slow"),
+          clock_offset_seconds: -3600
+        )
+
+      File.mkdir_p!(Trust.state_dir(slow))
+      File.write!(Path.join(Trust.state_dir(slow), "root_version"), "4")
+
+      {result, _out} = quiet(fn -> Check.fetch_batch(slow) end)
+      assert {:error, "clock: root issued at " <> _ = why} = result
+      assert Trust.clock_refusal?(why)
+      assert Process.get({Check, :root_ahead}) == nil
     end
   end
 end
