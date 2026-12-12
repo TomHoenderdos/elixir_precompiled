@@ -110,6 +110,13 @@ jobs:
           if curl -fsS -o /dev/null "$base/$((n + 1)).json"; then
             echo "::warning::the portal has committed root $((n + 1)); copy it into test/fixtures/portal_roots (a test change; no release needed)"
           fi
+      # test/fixtures/envelope_vectors.json is the portal's cross-implementation
+      # vector file, byte for byte: both sides verify the same signatures.
+      - name: the copied envelope vectors are the portal's
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 3 https://raw.githubusercontent.com/TomHoenderdos/nerves_compatibility/main/apps/portal/test/fixtures/precompiled/envelope_vectors.json -o "$RUNNER_TEMP/vectors.json"
+          cmp test/fixtures/envelope_vectors.json "$RUNNER_TEMP/vectors.json"
   # A version tag's release check. It needs portal-roots: the test suite
   # proves the shipped root is one of test/fixtures/portal_roots and that
   # this client walks from it to the newest, but only portal-roots proves

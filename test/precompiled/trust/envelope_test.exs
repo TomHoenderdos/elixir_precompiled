@@ -411,4 +411,19 @@ defmodule Precompiled.Trust.EnvelopeTest do
       assert Envelope.verify(env, prefix, keys_of([k]), 1) == {:error, :bad_envelope}
     end
   end
+
+  describe "vectors shared with the portal" do
+    @vectors Path.expand("../../fixtures/envelope_vectors.json", __DIR__)
+
+    test "every vector gives the outcome it names" do
+      %{"vectors" => vectors} = @vectors |> File.read!() |> :json.decode()
+      assert length(vectors) >= 20
+
+      for %{"kind" => kind, "key" => key, "envelope" => env, "valid" => valid} = v <- vectors do
+        keys = Envelope.resolve(%{key["keyid"] => key}, [key["keyid"]])
+        result = Envelope.verify(env, Envelope.prefix(String.to_existing_atom(kind)), keys, 1)
+        assert match?({:ok, _, _}, result) == valid, "vector #{v["name"]}: #{inspect(result)}"
+      end
+    end
+  end
 end
