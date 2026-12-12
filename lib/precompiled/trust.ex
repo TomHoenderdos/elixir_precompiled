@@ -180,11 +180,15 @@ defmodule Precompiled.Trust do
   # The shipped file was verified by `load_root/1`; here it only names the
   # dir and seeds the chain fold.
   defp shipped_root(config) do
-    {:ok, body} = File.read(config.root_path)
-    {:ok, env} = safe_decode(body)
-    {:ok, payload} = Envelope.decode_payload(env)
+    {:ok, payload} = Envelope.decode_payload(shipped_envelope(config))
     {:ok, root} = safe_decode(payload)
     root
+  end
+
+  defp shipped_envelope(config) do
+    {:ok, body} = File.read(config.root_path)
+    {:ok, env} = safe_decode(body)
+    env
   end
 
   @doc false
@@ -509,16 +513,30 @@ defmodule Precompiled.Trust do
   # The new steps, and every root on file that chained for some client of
   # this home: a newer one that chains from the shipped root, a step or a
   # root already kept; an older one (a client that ships an older root
-  # needs it) that verifies under its own root role and that a kept root
-  # chains from; and the shipped root's own envelope. Anything else on file
-  # is dropped. Once each by the whole envelope, in version order.
-  defp merge_chain(shipped, on_file, steps) do
+  # needs it) that verifies under its own root role and that a kept root,
+  # or the shipped root, chains from. The shipped envelope is written too
+  # when it links such an older root to the newer ones. Anything else on
+  # file is dropped. Once each by the whole envelope, in version order.
+  defp merge_chain(shipped_env, on_file, steps) do
+    [shipped] = root_of(shipped_env)
     steps = Enum.uniq(steps)
     on_file = on_file |> Enum.uniq() |> Kernel.--(steps) |> in_version_order()
     {older, newer} = Enum.split_with(on_file, &(not newer_claim?(&1, shipped)))
     forward = keep_forward(newer, [shipped | Enum.flat_map(steps, &root_of/1)])
-    backward = keep_backward(Enum.reverse(older), shipped, forward ++ steps)
-    in_version_order(backward ++ forward ++ steps)
+    later = forward ++ steps ++ [shipped_env]
+    backward = keep_backward(Enum.reverse(older), shipped, later)
+    in_version_order(backward ++ link(shipped_env, shipped, backward) ++ forward ++ steps)
+  end
+
+  # The shipped envelope, when an older root kept on file leads to it and
+  # it is not on file already: without it a client on that older chain
+  # cannot fold past a root-key change at the shipped root.
+  defp link(shipped_env, shipped, backward) do
+    roots = Enum.flat_map(backward, &root_of/1)
+
+    if shipped not in roots and Enum.any?(roots, &chained(shipped_env, &1)),
+      do: [shipped_env],
+      else: []
   end
 
   # Ascending: one pass suffices, as a root chains only from a lower version.
@@ -599,7 +617,7 @@ defmodule Precompiled.Trust do
   defp persist(config, root, last, steps, offline?) do
     with :ok <- if(offline?, do: :ok, else: check_expiry(expires_of(last), now(config))),
          dir = state_dir(config),
-         chain = merge_chain(shipped_root(config), read_chain(dir), steps),
+         chain = merge_chain(shipped_envelope(config), read_chain(dir), steps),
          :ok <- write_atomic(dir, "roots.json", :json.encode(chain)) do
       write_root_version(dir, last["version"])
       {:ok, last}

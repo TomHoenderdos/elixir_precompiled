@@ -197,6 +197,62 @@ defmodule Precompiled.CheckRootsTest do
       assert {:ok, %{"version" => 6}} = Trust.load_root(old, offline: true)
     end
 
+    # v6 adds a second root key and v7 on are signed by it alone: the client
+    # that ships v6 must not drop the roots the older clients need.
+    test "a root-key change at the newest client's shipped root keeps the older chain",
+         %{tmp_dir: dir} do
+      f = Fixture.new(dir, root_version: 3, root_expires: Fixture.in_a_year())
+      Fixture.publish(f, [])
+      a = Precompiled.TestServer.config(f, home: Path.join(dir, "home"))
+      rk = f.root_key
+
+      k2 =
+        Stream.repeatedly(fn -> TestKeys.new(:ed25519) end) |> Enum.find(&(&1.keyid > rk.keyid))
+
+      i = [f.intermediate]
+      v4 = split_root([rk], i, 4, [rk])
+      v5 = split_root([rk], i, 5, [rk])
+      v6 = split_root([rk, k2], i, 6, [rk, k2])
+      v7 = split_root([rk, k2], i, 7, [k2])
+      v8 = split_root([rk, k2], i, 8, [k2])
+
+      ship = fn env, name ->
+        path = Path.join(dir, "root-#{name}.json")
+        File.write!(path, :json.encode(env))
+        %{a | root_path: path}
+      end
+
+      b = ship.(v4, "v4")
+      c = ship.(v6, "v6")
+      assert Trust.state_dir(a) == Trust.state_dir(c)
+
+      Fixture.serve_roots(f, %{4 => v4})
+      Fixture.serve_root(f, v5)
+      assert {:ok, _} = Check.fetch_batch(a)
+      assert {:ok, _} = Check.fetch_batch(b)
+      assert chain_versions(a) == [4, 5]
+
+      Fixture.serve_roots(f, %{4 => v4, 5 => v5, 6 => v6})
+      Fixture.serve_root(f, v7)
+      assert {:ok, _} = Check.fetch_batch(due(c))
+      assert chain_versions(c) == [4, 5, 6, 7]
+
+      for client <- [a, b] do
+        assert {:ok, %{"version" => 7}} = Trust.load_root(client, offline: true)
+        assert {:ok, _} = Check.fetch_batch(Map.put(client, :offline, true))
+      end
+
+      Fixture.serve_roots(f, %{4 => v4, 5 => v5, 6 => v6, 7 => v7})
+      Fixture.serve_root(f, v8)
+      for client <- [c, a, b, c, b, a], do: assert({:ok, _} = Check.fetch_batch(due(client)))
+      assert chain_versions(a) == [4, 5, 6, 7, 8]
+
+      for client <- [a, b, c] do
+        assert {:ok, %{"version" => 8}} = Trust.load_root(client)
+        assert {:ok, _} = Check.fetch_batch(Map.put(client, :offline, true))
+      end
+    end
+
     # The newer client (ships v4) wrote [v5]; a v4 envelope missing the
     # signature the older client needs sits first on file.
     test "a stripped duplicate ahead of the honest root does not block the fold",
