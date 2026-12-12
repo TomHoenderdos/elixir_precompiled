@@ -267,4 +267,148 @@ defmodule Precompiled.Trust.EnvelopeTest do
     assert Envelope.decode_payload(%{"payload" => "***"}) == :error
     assert Envelope.decode_payload(env) == {:ok, @payload}
   end
+
+  describe "weak and malformed keys never count" do
+    @ed_p 2 ** 255 - 19
+    # libsodium's small-order blocklist: the eight torsion points and the non-canonical forms of 0, 1.
+    @small_order [
+      0,
+      1,
+      0x05FC536D880238B13933C6D305ACDFD5F098EFF289F4C345B027B2C28F95E826,
+      0x7A03AC9277FDC74EC6CC392CFA53202A0F67100D760B3CBA4FD84D3D706A17C7,
+      @ed_p - 1,
+      @ed_p,
+      @ed_p + 1
+    ]
+
+    defp le32(i), do: <<i::little-size(256)>>
+
+    defp ed_entry(raw),
+      do: {TestKeys.sha256_hex(raw), %{"type" => "ed25519", "public" => TestKeys.b64(raw)}}
+
+    test "small-order Ed25519 points never resolve, with either sign bit" do
+      assert Enum.at(@small_order, 2) + Enum.at(@small_order, 3) == @ed_p
+
+      for y <- @small_order, sign <- [0, 1] do
+        <<low::binary-size(31), top>> = le32(y)
+        {id, entry} = ed_entry(low <> <<Bitwise.bor(top, sign * 0x80)>>)
+        assert Envelope.key(entry, id) == :error, "y=#{y} sign=#{sign}"
+      end
+    end
+
+    test "a non-canonical Ed25519 encoding (y >= p) never resolves" do
+      for y <- (@ed_p + 2)..(@ed_p + 18), sign <- [0, 1] do
+        <<low::binary-size(31), top>> = le32(y)
+        {id, entry} = ed_entry(low <> <<Bitwise.bor(top, sign * 0x80)>>)
+        assert Envelope.key(entry, id) == :error, "y=p+#{y - @ed_p} sign=#{sign}"
+      end
+    end
+
+    test "the identity key with a forged signature verifies nothing, even in a hand-built key map" do
+      identity = le32(1)
+      id = TestKeys.sha256_hex(identity)
+      forged = identity <> <<0::256>>
+      env = one(%{keyid: id}, forged)
+
+      assert Envelope.resolve(%{id => elem(ed_entry(identity), 1)}, [id]) == %{}
+
+      assert Envelope.verify(env, Envelope.prefix(:batch), %{id => {:ed25519, identity}}, 1) ==
+               {:error, :below_threshold}
+
+      alias_raw = le32(@ed_p + 1)
+      {alias_id, _} = ed_entry(alias_raw)
+
+      both = %{
+        env
+        | "signatures" =>
+            env["signatures"] ++ [%{"keyid" => alias_id, "sig" => TestKeys.b64(forged)}]
+      }
+
+      keys = %{id => {:ed25519, identity}, alias_id => {:ed25519, alias_raw}}
+      assert Envelope.verify(both, Envelope.prefix(:batch), keys, 1) == {:error, :below_threshold}
+    end
+
+    test "an off-curve P-256 point never resolves" do
+      header = Base.decode16!("3059301306072A8648CE3D020106082A8648CE3D030107034200")
+      p = TestKeys.new(:p256)
+      <<4, x::binary-size(32), yi::256>> = p.raw
+
+      for point <- [
+            <<4>> <> :binary.copy(<<1>>, 64),
+            <<4, 0::512>>,
+            <<4>> <> x <> <<rem(yi + 1, 2 ** 256)::256>>,
+            <<4>> <> :binary.copy(<<0xFF>>, 64)
+          ] do
+        der = header <> point
+        id = TestKeys.sha256_hex(der)
+        entry = %{"type" => "ecdsa-p256-sha256", "public" => TestKeys.b64(der)}
+        assert Envelope.key(entry, id) == :error
+      end
+
+      assert {:ok, {:p256, _}} = Envelope.key(p.entry, p.keyid)
+    end
+
+    test "a key map whose keyid does not name its key counts nothing" do
+      k = TestKeys.new(:ed25519)
+      %{"signatures" => [entry]} = env = TestKeys.envelope(@payload, Envelope.prefix(:root), [k])
+      {:ok, key} = Envelope.key(k.entry, k.keyid)
+
+      assert Envelope.verify(env, Envelope.prefix(:root), %{k.keyid => key}, 1) ==
+               {:ok, @payload, [k.keyid]}
+
+      relabelled = %{env | "signatures" => [%{entry | "keyid" => "a"}, %{entry | "keyid" => "b"}]}
+
+      assert Envelope.verify(relabelled, Envelope.prefix(:root), %{"a" => key, "b" => key}, 1) ==
+               {:error, :below_threshold}
+    end
+  end
+
+  describe "one key counts once" do
+    @n 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+
+    defp der_int(i) do
+      bytes = :binary.encode_unsigned(i)
+      bytes = if :binary.first(bytes) >= 0x80, do: <<0>> <> bytes, else: bytes
+      <<2, byte_size(bytes)>> <> bytes
+    end
+
+    defp rs_to_der(r, s) do
+      body = der_int(r) <> der_int(s)
+      <<0x30, byte_size(body)>> <> body
+    end
+
+    test "two different P-256 signatures by one key and a high-S copy never meet threshold 2" do
+      k = TestKeys.new(:p256)
+      msg = Envelope.prefix(:batch) <> @payload
+      s1 = TestKeys.sign(k, msg)
+      s2 = TestKeys.sign(k, msg)
+      assert s1 != s2
+      {<<r::256>>, <<s::256>>} = TestKeys.der_to_rs(s1)
+      high = rs_to_der(r, @n - s)
+      assert high != s1
+
+      assert {:ok, @payload, [_]} =
+               Envelope.verify(one(k, high), Envelope.prefix(:batch), keys_of([k]), 1)
+
+      entries = for sig <- [s1, s2, high], do: %{"keyid" => k.keyid, "sig" => TestKeys.b64(sig)}
+      env = %{"payload" => TestKeys.b64(@payload), "signatures" => entries}
+
+      assert {:ok, @payload, [id]} =
+               Envelope.verify(env, Envelope.prefix(:batch), keys_of([k]), 1)
+
+      assert id == k.keyid
+
+      assert Envelope.verify(env, Envelope.prefix(:batch), keys_of([k]), 2) ==
+               {:error, :below_threshold}
+    end
+  end
+
+  test "only the four prefixes are accepted: an empty or truncated prefix is malformed" do
+    k = TestKeys.new(:ed25519)
+
+    for prefix <- ["", "precompiled-batch", "precompiled-", "precompiled-batch\n\n", "x"] do
+      env = TestKeys.envelope(@payload, prefix, [k])
+      assert Envelope.verify(env, prefix, keys_of([k]), 1) == {:error, :bad_envelope}
+    end
+  end
 end

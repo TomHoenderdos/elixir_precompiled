@@ -10,7 +10,9 @@ defmodule Precompiled.Trust.Envelope do
   # another. Two key types: Ed25519 (32 raw bytes, a 64-byte signature) and
   # ECDSA P-256 with SHA-256 (a 91-byte DER SubjectPublicKeyInfo, a DER
   # signature of at most 72 bytes, as Cloud KMS returns it). Every function
-  # is total: malformed input is refused, never raised on.
+  # but prefix/1 (whose kinds come from code) is total: malformed input is
+  # refused, never raised on. A key counts only when its keyid names its bytes
+  # and it is a sound point: canonical, on the curve, not of small order.
 
   @prefixes %{
     root: "precompiled-root\n",
@@ -18,8 +20,17 @@ defmodule Precompiled.Trust.Envelope do
     batch: "precompiled-batch\n",
     offline: "precompiled-offline\n"
   }
+  @prefix_values Map.values(@prefixes)
   @spki_header Base.decode16!("3059301306072A8648CE3D020106082A8648CE3D030107034200")
   @max_signatures 16
+
+  # Ed25519 field prime; y of the eight small-order points (two of order 8, negated).
+  @ed_p 2 ** 255 - 19
+  @ed_y8 0x05FC536D880238B13933C6D305ACDFD5F098EFF289F4C345B027B2C28F95E826
+  @ed_small_order_y [0, 1, @ed_p - 1, @ed_y8, @ed_p - @ed_y8]
+  # NIST P-256 field prime and coefficient b; a = -3.
+  @p256_p 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+  @p256_b 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
 
   @type key :: {:ed25519, <<_::256>>} | {:p256, <<_::520>>}
 
@@ -48,8 +59,7 @@ defmodule Precompiled.Trust.Envelope do
   @spec key(term(), term()) :: {:ok, key()} | :error
   def key(%{"type" => "ed25519", "public" => pub}, id) when is_binary(pub) and is_binary(id) do
     with {:ok, raw} <- Base.url_decode64(pub, padding: false),
-         32 <- byte_size(raw),
-         ^id <- sha256_hex(raw) do
+         true <- sound?({:ed25519, raw}, id) do
       {:ok, {:ed25519, raw}}
     else
       _ -> :error
@@ -59,15 +69,28 @@ defmodule Precompiled.Trust.Envelope do
   def key(%{"type" => "ecdsa-p256-sha256", "public" => pub}, id)
       when is_binary(pub) and is_binary(id) do
     with {:ok, der} <- Base.url_decode64(pub, padding: false),
-         <<@spki_header::binary, 4, _xy::binary-size(64)>> <- der,
-         ^id <- sha256_hex(der) do
-      {:ok, {:p256, binary_part(der, 26, 65)}}
+         <<@spki_header::binary, point::binary-size(65)>> <- der,
+         true <- sound?({:p256, point}, id) do
+      {:ok, {:p256, point}}
     else
       _ -> :error
     end
   end
 
   def key(_entry, _id), do: :error
+
+  # Re-checked on every signature too, so a hand-built key map cannot relabel or weaken a key.
+  defp sound?({:ed25519, <<n::little-size(256)>> = raw}, id) when is_binary(id) do
+    y = Bitwise.band(n, 2 ** 255 - 1)
+    id == sha256_hex(raw) and y < @ed_p and y not in @ed_small_order_y
+  end
+
+  defp sound?({:p256, <<4, x::256, y::256>> = point}, id) when is_binary(id) do
+    id == sha256_hex(@spki_header <> point) and x < @p256_p and y < @p256_p and
+      rem(y * y, @p256_p) == Integer.mod(x * x * x - 3 * x + @p256_b, @p256_p)
+  end
+
+  defp sound?(_key, _id), do: false
 
   @spec verify(term(), binary(), %{String.t() => key()}, pos_integer()) ::
           {:ok, binary(), [String.t()]}
@@ -80,7 +103,7 @@ defmodule Precompiled.Trust.Envelope do
   end
 
   def verify(%{"payload" => p, "signatures" => sigs}, prefix, keys, threshold)
-      when is_binary(p) and is_list(sigs) and is_binary(prefix) and is_map(keys) and
+      when is_binary(p) and is_list(sigs) and prefix in @prefix_values and is_map(keys) and
              is_integer(threshold) and threshold > 0 do
     with {:ok, n} when n <= @max_signatures <- entries(sigs, 0),
          {:ok, payload} <- Base.url_decode64(p, padding: false) do
@@ -121,6 +144,7 @@ defmodule Precompiled.Trust.Envelope do
   defp valid?(%{"keyid" => id, "sig" => sig}, message, keys)
        when is_binary(id) and is_binary(sig) do
     with {:ok, key} <- Map.fetch(keys, id),
+         true <- sound?(key, id),
          {:ok, raw} <- Base.url_decode64(sig, padding: false) do
       check(key, message, raw)
     else
