@@ -34,18 +34,30 @@ defmodule ChainTest.TestKeyTest do
 
   # Whether `envelope` carries a valid signature by every key id in `ids`,
   # each key taken from `root`'s keys.
-  defp signed_by?(envelope, root, ids) do
+  @prefixes %{root: "precompiled-root\n", signing_keys: "precompiled-signing-keys\n"}
+
+  # Whether `envelope` carries a valid signature over `kind`'s prefix by
+  # every key id in `ids`, each key taken from `root`'s keys.
+  defp signed_by?(envelope, root, ids, kind \\ :root) do
     {_, payload, sigs} = decode(envelope)
+    message = @prefixes[kind] <> payload
 
     Enum.all?(ids, fn id ->
-      pub = Base.url_decode64!(root["keys"][id]["public"], padding: false)
+      %{"type" => type, "public" => pub} = root["keys"][id]
+      pub = Base.url_decode64!(pub, padding: false)
 
       Enum.any?(sigs, fn %{"keyid" => k, "sig" => s} ->
+        sig = Base.url_decode64!(s, padding: false)
+
         k == id and
-          :crypto.verify(:eddsa, :none, payload, Base.url_decode64!(s, padding: false), [
-            pub,
-            :ed25519
-          ])
+          case type do
+            "ed25519" ->
+              :crypto.verify(:eddsa, :none, message, sig, [pub, :ed25519])
+
+            "ecdsa-p256-sha256" ->
+              <<_::binary-size(26), point::binary>> = pub
+              :crypto.verify(:ecdsa, :sha256, message, sig, [point, :secp256r1])
+          end
       end)
     end)
   end
@@ -65,7 +77,7 @@ defmodule ChainTest.TestKeyTest do
   end
 
   test "no private key is kept anywhere but in the signing closure", %{l2: l2} do
-    assert is_function(l2.snapshot.test.sign, 2)
+    assert is_function(l2.snapshot.test.sign, 3)
     shown = inspect(l2, limit: :infinity, printable_limit: :infinity)
     # Every key's public id is public; the closure shows no bytes.
     assert shown =~ "#Function<"
@@ -91,7 +103,8 @@ defmodule ChainTest.TestKeyTest do
     assert payload == real_payload
 
     {root, _, _} = decode(File.read!(l2.roots.v1))
-    assert role(root, "batch") == %{"keyids" => [kid], "threshold" => 1}
+    assert kid == TestKey.keyid(l2.snapshot.test, :s1)
+    assert role(root, "batch") == nil
     assert root["version"] == 1
 
     {:ok, mirror} = Mirror.start(l2.snapshot.dir)
@@ -131,35 +144,38 @@ defmodule ChainTest.TestKeyTest do
     assert {:missing, _} = l2.snapshot.old
   end
 
-  test "the threshold-2 root names two batch keys and needs both", %{l2: l2} do
+  test "the threshold-2 root names two intermediate keys and needs both", %{l2: l2} do
     {root, _, _} = decode(File.read!(l2.roots.threshold_2))
-    assert %{"keyids" => [a, b], "threshold" => 2} = role(root, "batch")
+    assert %{"keyids" => [a, b], "threshold" => 2} = role(root, "intermediate")
     assert a != b
+    refute Map.has_key?(root["roles"], "batch")
 
     test = l2.snapshot.test
-    both = TestKey.envelope(test, "x", [:pair_a, :pair_b])
-    assert signed_by?(both, root, [a, b])
-    twice = TestKey.envelope(test, "x", [:pair_a, :pair_a])
-    assert [%{"keyid" => ^a}, %{"keyid" => ^a}] = elem(decode(twice), 2) |> Enum.sort()
+    assert signed_by?(TestKey.list!(test, :l1_pair), root, [a, b], :signing_keys)
+    twice = TestKey.list!(test, :l1_twice)
+    assert [%{"keyid" => k}, %{"keyid" => k}] = elem(decode(twice), 2)
+    assert k == TestKey.keyid(test, :i1)
+
+    assert [%{"keyid" => s}, %{"keyid" => s}] =
+             elem(decode(TestKey.envelope(test, "x", [:s1, :s1])), 2)
   end
 
-  test "rotated v2 chains from v1; unchained v2 does not", %{l2: l2} do
-    {v1, _, _} = decode(File.read!(l2.roots.v1))
+  test "rotated v2 chains from v1 and names i2; unchained v2 does not chain", %{l2: l2} do
     test = l2.snapshot.test
     {rotated, _, _} = decode(test.rotated_v2)
     {unchained, _, _} = decode(test.unchained_v2)
 
     assert rotated["version"] == 2 and unchained["version"] == 2
+    assert {:ok, _} = Trust.follows(test.rotated_v2, l2.root_v1)
+    assert role(rotated, "intermediate")["keyids"] == [TestKey.keyid(test, :i2)]
+    refute role(rotated, "intermediate") == role(l2.root_v1, "intermediate")
 
-    assert signed_by?(test.rotated_v2, v1, role(v1, "root")["keyids"])
-    assert signed_by?(test.rotated_v2, rotated, role(rotated, "root")["keyids"])
-    refute role(rotated, "batch") == role(v1, "batch")
-
-    assert signed_by?(test.unchained_v2, unchained, role(unchained, "root")["keyids"])
-    refute signed_by?(test.unchained_v2, v1, role(v1, "root")["keyids"])
+    assert {:ok, _, _} = Trust.self_verify(test.unchained_v2)
+    assert {:error, _} = Trust.follows(test.unchained_v2, l2.root_v1)
+    refute signed_by?(test.unchained_v2, l2.root_v1, role(l2.root_v1, "root")["keyids"])
   end
 
-  test "the outside key is named by no test root", %{l2: l2} do
+  test "the outside key is named by no test root or list", %{l2: l2} do
     test = l2.snapshot.test
     {_, _, [%{"keyid" => kid}]} = decode(TestKey.envelope(test, "x", [:outside]))
     assert kid in test.keyids
@@ -169,7 +185,114 @@ defmodule ChainTest.TestKeyTest do
       refute Map.has_key?(root["keys"], kid)
     end
 
+    for name <- TestKey.list_names() do
+      refute TestKey.list!(test, name) |> TestKey.payload!() |> String.contains?(kid)
+    end
+
     assert_raise ArgumentError, fn -> TestKey.envelope(test, "x", [:root]) end
+    assert_raise ArgumentError, fn -> TestKey.envelope(test, "x", [:i1]) end
+    assert_raise ArgumentError, fn -> TestKey.list!(test, :l_unknown) end
+  end
+
+  test "the test lists verify under the test root's intermediate key with the list prefix",
+       %{l2: l2} do
+    test = TestKey.test!(l2.snapshot)
+
+    for name <- [:l1, :l2, :l3] do
+      bytes = TestKey.list!(test, name)
+
+      assert {:ok, _list} = Trust.verify_list(bytes, l2.root_v1, DateTime.utc_now()),
+             inspect(name)
+    end
+
+    assert {:error, _} =
+             Trust.verify_list(TestKey.list!(test, :l_i2), l2.root_v1, DateTime.utc_now())
+  end
+
+  test "the test batch verifies under :l1 with the batch prefix and not with the list prefix",
+       %{l2: l2} do
+    test = TestKey.test!(l2.snapshot)
+    batch = File.read!(Path.join(l2.dir, "snapshot/batch.json"))
+    list = TestKey.list!(test, :l1)
+    now = DateTime.utc_now()
+    assert {:ok, _} = Trust.verify_batch(batch, list, l2.root_v1, now)
+
+    payload = TestKey.payload!(batch)
+
+    for kind <- [:signing_keys, :none, :root] do
+      other = TestKey.envelope(test, payload, [:s1], kind)
+      assert {:error, _} = Trust.verify_batch(other, list, l2.root_v1, now), inspect(kind)
+    end
+  end
+
+  test "the test root v1 is tiered: a root key, an intermediate key, no batch role", %{l2: l2} do
+    {root, _, _} = decode(File.read!(l2.roots.v1))
+    assert root == l2.root_v1
+    assert Map.keys(root["roles"]) |> Enum.sort() == ["intermediate", "root"]
+    [i1] = role(root, "intermediate")["keyids"]
+    assert root["keys"][i1]["type"] == "ecdsa-p256-sha256"
+    assert {:ok, _, _} = Trust.self_verify(File.read!(l2.roots.v1))
+
+    assert File.read!(Path.join(l2.snapshot.dir, "keys/signing.json")) ==
+             TestKey.list!(l2.snapshot.test, :l1)
+  end
+
+  test "every named list is what its name says", %{l2: l2} do
+    test = TestKey.test!(l2.snapshot)
+    now = DateTime.utc_now()
+
+    payload = fn name ->
+      name |> then(&TestKey.list!(test, &1)) |> TestKey.payload!() |> JSON.decode!()
+    end
+
+    keyid = &TestKey.keyid(test, &1)
+    status = fn name -> Map.new(payload.(name)["keys"], fn {k, v} -> {k, v["status"]} end) end
+
+    assert Enum.sort(TestKey.list_names()) ==
+             Enum.sort(
+               [:l1, :l2, :l3, :l2_conflict, :l_expired, :l_far, :l_root_key, :l_big] ++
+                 [:l_i2, :l_i1_high, :l_seventeen, :l1_pair, :l1_twice]
+             )
+
+    assert status.(:l1) == %{keyid.(:s1) => "active"}
+    assert status.(:l2) == %{keyid.(:s1) => "active", keyid.(:s2) => "active"}
+    assert status.(:l3) == %{keyid.(:s1) => "revoked", keyid.(:s2) => "active"}
+    assert payload.(:l2_conflict)["version"] == 2 and payload.(:l2_conflict) != payload.(:l2)
+
+    assert {:error, "signing key list expired at " <> _} =
+             Trust.verify_list(TestKey.list!(test, :l_expired), l2.root_v1, now)
+
+    assert {:error, "signing key list expires too far ahead" <> _} =
+             Trust.verify_list(TestKey.list!(test, :l_far), l2.root_v1, now)
+
+    assert {:ok, %{keys: usable}} =
+             Trust.verify_list(TestKey.list!(test, :l_root_key), l2.root_v1, now)
+
+    assert Map.keys(usable) == [keyid.(:s1)]
+
+    assert status.(:l_root_key)[keyid.(:root)] == "active" and
+             status.(:l_root_key)[keyid.(:i1)] == "active"
+
+    assert byte_size(TestKey.list!(test, :l_big)) > 65_536
+    assert {:error, _} = Trust.verify_list(TestKey.list!(test, :l_big), l2.root_v1, now)
+
+    assert {:ok, %{version: 1_000_000}} =
+             Trust.verify_list(TestKey.list!(test, :l_i1_high), l2.root_v1, now)
+
+    assert status.(:l_i1_high) == %{keyid.(:s3) => "active"}
+
+    seventeen = JSON.decode!(TestKey.list!(test, :l_seventeen))
+    assert length(seventeen["signatures"]) == 17
+
+    assert TestKey.payload!(TestKey.list!(test, :l_seventeen)) ==
+             TestKey.payload!(TestKey.list!(test, :l1))
+
+    assert {:error, _} = Trust.verify_list(TestKey.list!(test, :l_seventeen), l2.root_v1, now)
+
+    {t2, _, _} = decode(File.read!(l2.roots.threshold_2))
+    assert {:ok, _} = Trust.verify_list(TestKey.list!(test, :l1_pair), t2, now)
+    assert {:error, _} = Trust.verify_list(TestKey.list!(test, :l1_twice), t2, now)
+    assert {:error, _} = Trust.verify_list(TestKey.list!(test, :l1), t2, now)
   end
 
   test "test!/1 refuses a snapshot signed with the real root", %{snap: snap, l2: l2} do

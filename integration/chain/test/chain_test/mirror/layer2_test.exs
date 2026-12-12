@@ -6,9 +6,9 @@ defmodule ChainTest.Mirror.Layer2Test do
   use ExUnit.Case, async: true
 
   alias ChainTest.Conformance.Setup
-  alias ChainTest.Conformance.Setup.{AdoptedRoot, ScopedFloor}
-  alias ChainTest.{Layer2Fixture, Synthetic, TestKey}
-  alias ChainTest.Mirror.{Forge, TestBatch, TestRoots, Transform}
+  alias ChainTest.Conformance.Setup.{AdoptedRoot, ScopedFloor, StoredList}
+  alias ChainTest.{Layer2Fixture, Synthetic, TestKey, Trust}
+  alias ChainTest.Mirror.{Forge, TestBatch, TestKeyList, TestRoots, Transform}
 
   @moduletag :tmp_dir
 
@@ -27,11 +27,6 @@ defmodule ChainTest.Mirror.Layer2Test do
     {JSON.decode!(Base.url_decode64!(p, padding: false)), Enum.map(sigs, & &1["keyid"])}
   end
 
-  defp root_keyids(path, role) do
-    %{"payload" => p} = JSON.decode!(File.read!(path))
-    JSON.decode!(Base.url_decode64!(p, padding: false))["roles"][role]["keyids"]
-  end
-
   defp instant(s), do: s |> DateTime.from_iso8601() |> elem(1)
 
   describe "TestBatch" do
@@ -43,10 +38,36 @@ defmodule ChainTest.Mirror.Layer2Test do
       assert payload == real
       refute kid == batch_key
 
-      {200, out} =
-        TestBatch.transform("batch.json", batch, args(s, %{signers: [:pair_a, :pair_a]}))
-
+      {200, out} = TestBatch.transform("batch.json", batch, args(s, %{signers: [:s2, :s2]}))
       assert {_, [a, a]} = decode(out)
+      assert a == TestKey.keyid(s.test, :s2)
+    end
+
+    test "prefix: the batch signed over another kind's prefix, or none", %{
+      s: s,
+      l2: l2,
+      batch: batch
+    } do
+      list = TestKey.list!(s.test, :l1)
+      now = DateTime.utc_now()
+
+      {200, out} = TestBatch.transform("batch.json", batch, args(s, %{prefix: :batch}))
+      assert {:ok, _} = Trust.verify_batch(out, list, l2.root_v1, now)
+
+      for prefix <- [:signing_keys, :none] do
+        {200, out} = TestBatch.transform("batch.json", batch, args(s, %{prefix: prefix}))
+
+        assert {:error, "batch signature invalid"} =
+                 Trust.verify_batch(out, list, l2.root_v1, now)
+      end
+    end
+
+    test "list: keys/signing.json is the named list; without it unchanged", %{s: s} do
+      assert {200, TestKey.list!(s.test, :l_i2)} ==
+               TestBatch.transform("keys/signing.json", "l1", args(s, %{list: :l_i2}))
+
+      assert {200, "l1"} ==
+               TestBatch.transform("keys/signing.json", "l1", args(s, %{root: :rotated}))
     end
 
     test "issued_ahead moves the issue to now plus that, the lifetime kept", %{s: s, batch: batch} do
@@ -84,7 +105,7 @@ defmodule ChainTest.Mirror.Layer2Test do
                TestBatch.transform("root.json", "v1", args(s, %{root: :unchained}))
 
       assert {404, ""} == TestBatch.transform("root.json", "v1", args(s, %{root: :withheld}))
-      assert {200, "v1"} == TestBatch.transform("root.json", "v1", args(s, %{signers: [:batch]}))
+      assert {200, "v1"} == TestBatch.transform("root.json", "v1", args(s, %{signers: [:s1]}))
 
       assert {200, "m"} ==
                TestBatch.transform("manifests/jason.json", "m", args(s, %{root: :withheld}))
@@ -99,11 +120,12 @@ defmodule ChainTest.Mirror.Layer2Test do
     test "args" do
       for good <- [
             %{signers: [:outside]},
-            %{signers: [:pair_a, :pair_a]},
+            %{signers: [:s1, :s1]},
             %{issued_ahead: 300},
             %{lifetime: 3600},
             %{root: :withheld},
-            %{root: :unchained, signers: [:unchained]}
+            %{root: :unchained, list: :l_i2},
+            %{prefix: :none, signers: [:s2]}
           ],
           do: assert(Transform.valid?({TestBatch, good}), inspect(good))
 
@@ -111,6 +133,9 @@ defmodule ChainTest.Mirror.Layer2Test do
             %{},
             %{signers: []},
             %{signers: [:root]},
+            %{signers: [:i1]},
+            %{prefix: :root},
+            %{list: :l9},
             %{issued_ahead: "1h"},
             %{lifetime: 0},
             %{root: :served_twice},
@@ -132,9 +157,9 @@ defmodule ChainTest.Mirror.Layer2Test do
 
     defp entries(build), do: build["ebin"] ++ build["priv"]
 
-    test "every kind is prepared; the batch names the forged manifest, signed by the test batch key",
-         %{s: s, batch: batch, l2: l2} do
-      [batch_key] = root_keyids(l2.roots.v1, "batch")
+    test "every kind is prepared; the batch names the forged manifest, signed by the test signing key",
+         %{s: s, batch: batch} do
+      batch_key = TestKey.keyid(s.test, :s1)
       {real, _} = decode(batch)
 
       for kind <- Forge.kinds() do
@@ -323,25 +348,45 @@ defmodule ChainTest.Mirror.Layer2Test do
       s: s,
       batch: batch
     } do
-      a = args(s, %{root: :chain_v3, roots: %{2 => :chain_v2, 3 => :withheld}, signers: [:c3]})
+      a =
+        args(s, %{
+          root: :chain_v3,
+          roots: %{2 => :chain_v2, 3 => :withheld},
+          list: :l_i2,
+          signers: [:s2]
+        })
+
       assert {200, s.test.roots.chain_v3} == TestRoots.transform("root.json", "v1", a)
       assert {200, s.test.roots.chain_v2} == TestRoots.transform("roots/2.json", "x", a)
       assert {404, ""} == TestRoots.transform("roots/3.json", "x", a)
       assert {404, ""} == TestRoots.transform("roots/1.json", "x", a)
       assert {200, "m"} == TestRoots.transform("manifests/jason.json", "m", a)
 
+      assert {200, TestKey.list!(s.test, :l_i2)} ==
+               TestRoots.transform("keys/signing.json", "l1", a)
+
       {200, out} = TestRoots.transform("batch.json", batch, a)
       {payload, [kid]} = decode(out)
       assert payload == elem(decode(batch), 0)
+      assert kid == TestKey.keyid(s.test, :s2)
+
       {v3, _} = decode(s.test.roots.chain_v3)
-      assert v3["roles"]["batch"]["keyids"] == [kid]
+      assert v3["roles"]["intermediate"]["keyids"] == [TestKey.keyid(s.test, :i2)]
+
+      {200, out} = TestRoots.transform("batch.json", batch, args(s, %{root: :chain_v3}))
+      assert {_, [kid]} = decode(out)
+      assert kid == TestKey.keyid(s.test, :s1)
+
+      assert {200, "l1"} ==
+               TestRoots.transform("keys/signing.json", "l1", args(s, %{root: :chain_v3}))
     end
 
     test "args", %{snap: snap} do
       for good <- [
             %{root: :long_v2},
             %{root: :chain_v3, roots: %{2 => :chain_v2, 3 => :withheld}},
-            %{root: :t12_two, signers: [:rotated]}
+            %{root: :t12_two, signers: [:s2]},
+            %{root: :rotated_v2, list: :l_i2}
           ],
           do: assert(Transform.valid?({TestRoots, good}), inspect(good))
 
@@ -352,6 +397,7 @@ defmodule ChainTest.Mirror.Layer2Test do
             %{root: :long_v2, roots: %{2 => :nope}},
             %{root: :long_v2, signers: []},
             %{root: :long_v2, signers: [:root]},
+            %{root: :long_v2, list: :l9},
             %{root: :long_v2, typo: 1}
           ],
           do: refute(Transform.valid?({TestRoots, bad}), inspect(bad))
@@ -365,7 +411,7 @@ defmodule ChainTest.Mirror.Layer2Test do
   end
 
   describe "ScopedFloor" do
-    test "a floor far above the snapshot, under the case root's batch role", %{
+    test "a floor far above the snapshot, set by the signing key s1", %{
       s: s,
       l2: l2,
       tmp_dir: tmp
@@ -377,9 +423,8 @@ defmodule ChainTest.Mirror.Layer2Test do
 
       {:ok, dir} = Setup.state_dir(home, ctx.source, ctx.root)
       assert File.read!(Path.join(dir, "state")) == "1000000000000"
-      ids = root_keyids(l2.roots.v1, "batch") |> Enum.sort() |> Enum.join(",")
-      hash = :crypto.hash(:sha256, ids <> "|1") |> Base.encode16(case: :lower)
-      assert File.read!(Path.join(dir, "state_role")) == binary_part(hash, 0, 16)
+      assert File.read!(Path.join(dir, "state_keys")) == TestKey.keyid(s.test, :s1)
+      refute File.exists?(Path.join(dir, "state_role"))
     end
 
     test "args and a missing root", %{snap: snap, tmp_dir: tmp} do
@@ -388,6 +433,94 @@ defmodule ChainTest.Mirror.Layer2Test do
       assert ScopedFloor.test_root_only?()
       ctx = %{source: "http://127.0.0.1:1", root: "/nonexistent", mirrors: []}
       assert {:error, _} = Setup.run({ScopedFloor, %{}}, tmp, Map.put(snap, :case, ctx))
+    end
+  end
+
+  describe "TestKeyList" do
+    test "serves the named list at keys/signing.json, or at batch.json", %{s: s, batch: batch} do
+      l3 = TestKey.list!(s.test, :l3)
+      a = args(s, %{list: :l3})
+      assert {200, l3} == TestKeyList.transform("keys/signing.json", "l1", a)
+      assert {200, batch} == TestKeyList.transform("batch.json", batch, a)
+      assert {200, "r"} == TestKeyList.transform("root.json", "r", a)
+
+      a = args(s, %{list: :l1, at: "batch.json"})
+      assert {200, TestKey.list!(s.test, :l1)} == TestKeyList.transform("batch.json", batch, a)
+      assert {200, "l1"} == TestKeyList.transform("keys/signing.json", "l1", a)
+    end
+
+    test "signers: batch.json re-signed by them, the payload kept", %{s: s, batch: batch} do
+      {200, out} =
+        TestKeyList.transform("batch.json", batch, args(s, %{list: :l3, signers: [:s2]}))
+
+      {payload, [kid]} = decode(out)
+      assert payload == elem(decode(batch), 0)
+      assert kid == TestKey.keyid(s.test, :s2)
+    end
+
+    test "args and the real root", %{snap: snap} do
+      for good <- [
+            %{list: :l1},
+            %{list: :l1, at: "batch.json"},
+            %{list: :l3, signers: [:s2]},
+            %{list: :l2, at: "keys/signing.json", signers: [:s1, :s2]}
+          ],
+          do: assert(Transform.valid?({TestKeyList, good}), inspect(good))
+
+      for bad <- [
+            %{},
+            %{list: :l9},
+            %{list: :l1, at: "root.json"},
+            %{list: :l1, at: "batch.json", signers: [:s1]},
+            %{list: :l1, signers: []},
+            %{list: :l1, signers: [:i1]},
+            %{list: :l1, typo: 1}
+          ],
+          do: refute(Transform.valid?({TestKeyList, bad}), inspect(bad))
+
+      assert TestKeyList.test_root_only?()
+
+      assert_raise ArgumentError, fn ->
+        TestKeyList.transform("keys/signing.json", "l1", args(snap, %{list: :l1}))
+      end
+    end
+  end
+
+  describe "StoredList" do
+    setup %{l2: l2, tmp_dir: tmp} do
+      home = Path.join(tmp, "home")
+      File.mkdir_p!(home)
+      ctx = %{source: "http://127.0.0.1:1", root: l2.roots.v1, mirrors: []}
+      {:ok, dir} = Setup.state_dir(home, ctx.source, ctx.root)
+      %{home: home, ctx: ctx, dir: dir}
+    end
+
+    test "a warm home: the list stored as a run would leave it, no floor", %{s: s} = c do
+      assert :ok = Setup.run({StoredList, %{list: :l2}}, c.home, Map.put(s, :case, c.ctx))
+      assert File.read!(Path.join(c.dir, "signing_keys.json")) == TestKey.list!(s.test, :l2)
+      refute File.exists?(Path.join(c.dir, "state"))
+      refute File.exists?(Path.join(c.dir, "state_keys"))
+    end
+
+    test "signers: the snapshot's sequence and their keyids as the floor", %{s: s} = c do
+      args = %{list: :l2, signers: [:s2, :s1, :s2]}
+      assert :ok = Setup.run({StoredList, args}, c.home, Map.put(s, :case, c.ctx))
+      assert File.read!(Path.join(c.dir, "state")) == Integer.to_string(s.sequence)
+      ids = Enum.sort([TestKey.keyid(s.test, :s1), TestKey.keyid(s.test, :s2)])
+      assert File.read!(Path.join(c.dir, "state_keys")) == Enum.join(ids, "\n")
+    end
+
+    test "args and the real root", %{snap: snap, tmp_dir: tmp} do
+      assert Setup.valid?({StoredList, %{list: :l1}})
+      assert Setup.valid?({StoredList, %{list: :l2, signers: [:s1, :s2]}})
+      refute Setup.valid?({StoredList, %{}})
+      refute Setup.valid?({StoredList, %{list: :l9}})
+      refute Setup.valid?({StoredList, %{list: :l1, signers: []}})
+      refute Setup.valid?({StoredList, %{list: :l1, signers: [:root]}})
+      refute Setup.valid?({StoredList, %{list: :l1, typo: 1}})
+      assert StoredList.test_root_only?()
+      ctx = %{source: "http://127.0.0.1:1", root: "/nonexistent", mirrors: []}
+      assert {:error, _} = Setup.run({StoredList, %{list: :l1}}, tmp, Map.put(snap, :case, ctx))
     end
   end
 end

@@ -106,6 +106,36 @@ defmodule ChainTest.SnapshotTest do
     assert meta["deps"]["jason"]["sha256"] == Synthetic.sha(manifest)
   end
 
+  test "a source that serves no signing key list: none stored, a legacy root needs none",
+       %{input: input} do
+    assert {:ok, snap} = Snapshot.take(input)
+    refute File.exists?(Path.join(snap.dir, "keys/signing.json"))
+  end
+
+  test "a tiered root: the served signing key list is stored and the batch verifies under it",
+       %{input: input, served: served, manifest: manifest} do
+    alias ChainTest.Tiered
+    r = Tiered.new(:ed25519)
+    i = Tiered.new(:p256)
+    s = Tiered.new(:p256)
+    root = Tiered.root_envelope(%{root: [r], intermediate: [i]}, [r])
+    list = Tiered.list(%{keys: [{s, "active"}]}, [i])
+    File.write!(input.trust_opts.root_path, root)
+    File.write!(Path.join(served, "root.json"), root)
+    File.mkdir_p!(Path.join(served, "keys"))
+    File.write!(Path.join(served, "keys/signing.json"), list)
+    batch = Tiered.batch([s], manifests: %{"jason" => Synthetic.sha(manifest)})
+    File.write!(Path.join(served, "batch.json"), batch)
+
+    assert {:ok, snap} = Snapshot.take(input)
+    assert File.read!(Path.join(snap.dir, "keys/signing.json")) == list
+    assert {:ok, _} = Snapshot.load(snap.dir, %{trust_opts: input.trust_opts})
+
+    File.rm!(Path.join(snap.dir, "keys/signing.json"))
+    assert {:error, why} = Snapshot.load(snap.dir, %{trust_opts: input.trust_opts})
+    assert why =~ "signing_keys"
+  end
+
   test "take/1 keeps the snapshot private to its owner", %{input: input} do
     assert {:ok, _} = Snapshot.take(input)
 

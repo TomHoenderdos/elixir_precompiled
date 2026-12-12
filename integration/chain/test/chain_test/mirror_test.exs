@@ -571,6 +571,9 @@ defmodule ChainTest.MirrorTest do
   test "route/1 maps request paths to snapshot paths" do
     assert Mirror.route("/root.json") == {:ok, "root.json"}
     assert Mirror.route("/batches/12.json") == {:ok, "batches/12.json"}
+    assert Mirror.route("/keys/signing.json") == {:ok, "keys/signing.json"}
+    assert Mirror.route("/keys/other.json") == :error
+    assert Mirror.route("/keys/signing.json.bak") == :error
 
     assert Mirror.route("/manifests/nerves_pack.json") ==
              {:ok, "manifests/nerves_pack.json"}

@@ -29,7 +29,7 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
 
   @t2 %{
     id: "T2",
-    description: "Signed outside the batch role.",
+    description: "Signed by a key the signing key list does not name.",
     transform: {ChainTest.Mirror.TestBatch, %{signers: [:outside]}},
     client: %{default: {:fail, "batch signature invalid"}, deps: %{}},
     harness: %{},
@@ -87,7 +87,7 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
 
       # The control itself must be the unchanged copy under the test root v1.
       for bad <- [
-            %{@l2_t0 | transform: {ChainTest.Mirror.TestBatch, %{signers: [:batch]}}},
+            %{@l2_t0 | transform: {ChainTest.Mirror.TestBatch, %{signers: [:s1]}}},
             %{@l2_t0 | client_config: %{root: {:test_root, :threshold_2}}},
             Map.delete(@l2_t0, :client_config)
           ] do
@@ -264,8 +264,14 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
     test "the reasons the client gives, and the post-conditions of a refusal", %{by: by} do
       for {id, reason} <- [
             {"T2", "batch signature invalid"},
-            {"T3-duplicated", "batch signature invalid"},
-            {"T7", "batch signature invalid"},
+            {"T3-duplicated", "signing key list signature invalid"},
+            {"T7", "signing key list signature invalid"},
+            {"T11", "signing key list signature invalid"},
+            {"T12", "signing key list signature invalid"},
+            {"T13-floor", "batch sequence"},
+            {"T14", "signing key list signature invalid"},
+            {"R21-expired-final", "root document at "},
+            {"R22-gap", "signing key list signature invalid"},
             {"T8", "batch lifetime"},
             {"R9", "clock: batch issued at"},
             {"R11", "batch stale"},
@@ -306,6 +312,19 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
         want = for n <- names, do: "manifests/#{n}.json"
         assert Enum.sort(by[id].after.unrequested) == Enum.sort(want), id
       end
+
+      # A root rotation reaches the batch only through the list: the rows that
+      # adopt a v2 or v3 serve the list only its intermediate key signed.
+      for id <- ~w(T7-chained T7 R17 R21 R21-expired-final R22 R22-gap R23 T12-pair T12 T14) do
+        {_module, args} = by[id].transform
+        assert args.list == :l_i2, id
+      end
+
+      assert by["T11"].after.root_version == 2
+      assert {ChainTest.Conformance.Setup.ScopedFloor, %{}} = by["T13"].setup
+      assert by["T13"].transform == {ChainTest.Mirror.TestKeyList, %{list: :l3, signers: [:s2]}}
+      assert by["T3-pair"].transform == {ChainTest.Mirror.TestKeyList, %{list: :l1_pair}}
+      assert by["T3-duplicated"].transform == {ChainTest.Mirror.TestKeyList, %{list: :l1_twice}}
 
       assert by["R17"].after.root_version == 2
       assert by["R18"].after.root_version == :absent

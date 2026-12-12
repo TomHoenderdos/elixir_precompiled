@@ -70,7 +70,11 @@ defmodule ChainTest.Build do
     "batch expired at",
     "batch sequence",
     "batch signature invalid",
-    "revoked:"
+    "revoked:",
+    "signing key list signature invalid",
+    "signing key list version",
+    "signing key list expired at",
+    "signing key list expires too far ahead"
   ]
 
   # Variables that would point the fixture build somewhere else, or turn

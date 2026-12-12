@@ -7,10 +7,23 @@ defmodule ChainTest.Trust do
   Step 1: the harness's own verification of the root and the current batch.
 
   This is the second opinion: nothing here calls the client library. The
-  envelope is `{"payload": base64url(bytes), "signatures": [{"keyid", "sig"}]}`,
-  each `sig` an Ed25519 signature over the raw payload bytes, each `keyid` the
-  lowercase hex sha256 of the raw public key. A root names its keys and, per
-  role (`root`, `batch`), the key ids and a threshold.
+  envelope is `{"payload": base64url(bytes), "signatures": [{"keyid", "sig"}]}`.
+  A root names its keys and, per role, the key ids and a threshold. Its
+  shape decides the rule, never "try both":
+
+    * legacy (a `batch` role, no `intermediate` role): each `sig` an Ed25519
+      signature over the raw payload bytes; the batch role signs batches.
+    * tiered (an `intermediate` role, no `batch` role): every signature is
+      over a prefix naming the document's kind and the payload
+      (`precompiled-root\\n`, `precompiled-signing-keys\\n`,
+      `precompiled-batch\\n`); keys are Ed25519 (keyid the sha256 of the 32
+      raw bytes) or ECDSA P-256 (keyid the sha256 of the 91-byte DER
+      SubjectPublicKeyInfo; a DER signature of at most 72 bytes); an
+      envelope with more than 16 signature entries is signed by nothing.
+      The intermediate role signs the signing key list
+      (`<source>/keys/signing.json`), whose active keys sign batches
+      (`verify_list/3`).
+    * a root with both roles, or neither, verifies under no rule.
 
   The root used is the harness's own pinned copy (`priv/root.json`), never
   the one the source serves.
@@ -24,12 +37,14 @@ defmodule ChainTest.Trust do
     * `served_root` - `<source>/root.json` matches the pinned root; a
       different or unavailable served root is a `:miss`, and the pinned root
       is used either way.
+    * `signing_keys` - tiered roots only: `<source>/keys/signing.json`
+      verifies under the root's intermediate role and its dates hold.
     * `batch_signature` - `<source>/batch.json` (or `batch_path`, e.g.
       `batches/<sequence>.json`, under the source) carries at least one valid
-      signature from a key the batch role names, and none from such a key
-      that fails to verify.
-    * `batch_threshold` - the distinct valid batch-role signatures meet the
-      role's threshold.
+      signature from a key the batch role (tiered: the list) names, and none
+      from such a key that fails to verify.
+    * `batch_threshold` - the distinct valid signatures meet the batch
+      role's threshold (tiered: 1).
     * `batch_format` - the payload is a version-1 batch with a sequence,
       issue and expiry instants, and sha256-named manifests.
     * `batch_expiry` - `expires` is in the future.
@@ -54,6 +69,20 @@ defmodule ChainTest.Trust do
 
   @batch_checks ~w(batch_signature batch_threshold batch_format batch_expiry batch_freshness
                    batch_lifetime)
+
+  @prefixes %{
+    root: "precompiled-root\n",
+    signing_keys: "precompiled-signing-keys\n",
+    batch: "precompiled-batch\n",
+    offline: "precompiled-offline\n"
+  }
+  @spki_header Base.decode16!("3059301306072A8648CE3D020106082A8648CE3D030107034200")
+  @max_signatures 16
+  @max_list_bytes 65_536
+  @max_list_keys 32
+  @list_skew_us 300 * 1_000_000
+  @list_ahead_us 35 * 86_400 * 1_000_000
+  @list_invalid "signing key list signature invalid"
 
   @type info :: %{
           required(:sequence) => integer(),
@@ -111,13 +140,176 @@ defmodule ChainTest.Trust do
     served = served_root(source, pinned, cfg.timeout_ms)
 
     {batch_results, info} =
-      case root do
-        nil -> {not_exercised(@batch_checks, "the pinned root did not verify"), nil}
-        root -> verify_batch(source <> "/" <> cfg.batch_path, root, now, cfg.timeout_ms)
+      case {root, shape(root)} do
+        {nil, _} ->
+          {not_exercised(@batch_checks, "the pinned root did not verify"), nil}
+
+        {root, :tiered} ->
+          tiered_batch(source, cfg, root, now)
+
+        {root, :legacy} ->
+          batch_check(source <> "/" <> cfg.batch_path, {:legacy, root}, now, cfg.timeout_ms)
       end
 
     {[pin | root_results] ++ [served | batch_results], info}
   end
+
+  # The list first: without a usable one no batch can verify.
+  defp tiered_batch(source, cfg, root, now) do
+    url = source <> "/keys/signing.json"
+
+    {fetched, ms} =
+      Result.timed(fn -> HTTP.get(url, cfg.timeout_ms, max_bytes: @max_list_bytes) end)
+
+    listed =
+      case fetched do
+        {:ok, body} -> verify_list(body, root, now)
+        {:error, why} -> {:error, "signing key list unavailable: #{why}"}
+      end
+
+    case listed do
+      {:ok, list} ->
+        detail =
+          "version #{list.version}, #{map_size(list.keys)} usable signing keys, " <>
+            "expires #{iso(list.expires)}"
+
+        {batch, info} =
+          batch_check(source <> "/" <> cfg.batch_path, {:tiered, root, list}, now, cfg.timeout_ms)
+
+        {[result("signing_keys", :pass, detail, ms) | batch], info}
+
+      {:error, why} ->
+        {[
+           result("signing_keys", :fail, "#{url}: #{why}", ms)
+           | not_exercised(@batch_checks, "no usable signing key list")
+         ], nil}
+    end
+  end
+
+  @doc """
+  The signing key list `body` under `root` (a decoded tiered root) at
+  `now`, by the rules a client applies to a list it has no stored list
+  for: at most 65,536 bytes and 16 signature entries, signed over
+  `precompiled-signing-keys\\n` by the root's intermediate role to its
+  threshold (a key another role names is no intermediate key), at most 32
+  keys, each of a known type well formed (an unknown type is listed, never
+  usable), `issued` at most 300 s ahead, unexpired, and `expires` at most
+  35 days after both `now` and `issued`. `keys` is the usable signing keys:
+  status `active`, a known type, and named by no role of the root.
+  """
+  @spec verify_list(binary(), map(), DateTime.t()) :: {:ok, map()} | {:error, String.t()}
+  def verify_list(body, root, now) when is_binary(body) and is_map(root) do
+    with {:ok, payload} <- signed_list(body, root),
+         {:ok, list} <- list_fields(payload),
+         :ok <- list_dates(list, now) do
+      {:ok, %{list | keys: usable_signing_keys(list.entries, root)}}
+    end
+  end
+
+  def verify_list(_body, _root, _now), do: {:error, @list_invalid}
+
+  @doc """
+  `batch` under the signing key list `list` (both envelope bytes) and
+  `root`: the list by `verify_list/3`, then at least one valid signature
+  over `precompiled-batch\\n` by a usable signing key (at most 16 entries),
+  then the batch format. `{:ok, info}` with the batch's `signers`. Batch
+  dates are `check/1`'s results, not judged here.
+  """
+  @spec verify_batch(binary(), binary(), map(), DateTime.t()) ::
+          {:ok, map()} | {:error, String.t()}
+  def verify_batch(batch, list, root, now) when is_binary(batch) do
+    with {:ok, list} <- verify_list(list, root, now),
+         {:ok, payload, sigs} <- parse_envelope(batch),
+         :ok <- capped(sigs, "batch signature invalid"),
+         [_ | _] = signers <- valid_keyids(sigs, @prefixes.batch <> payload, list.keys),
+         {:ok, b} <- batch_fields(payload) do
+      {:ok, Map.merge(b, %{root_version: root["version"], signers: signers})}
+    else
+      [] -> {:error, "batch signature invalid"}
+      {:error, why} -> {:error, why}
+    end
+  end
+
+  defp signed_list(body, root) do
+    with true <- byte_size(body) <= @max_list_bytes,
+         {:ok, keys, t} <- intermediate_role(root),
+         {:ok, payload, sigs} <- parse_envelope(body),
+         :ok <- capped(sigs, @list_invalid),
+         :ok <- meets(valid_keyids(sigs, @prefixes.signing_keys <> payload, keys), t, "") do
+      {:ok, payload}
+    else
+      _ -> {:error, @list_invalid}
+    end
+  end
+
+  defp list_fields(payload) do
+    with {:ok, %{"version" => v, "keys" => keys} = m} when is_integer(v) and v >= 0 <-
+           decode_object(payload),
+         true <- is_map(keys) and map_size(keys) <= @max_list_keys,
+         {:ok, issued} <- instant(m["issued"]),
+         {:ok, expires} <- instant(m["expires"]),
+         {:ok, entries} <- list_entries(keys) do
+      {:ok,
+       %{
+         version: v,
+         issued: issued,
+         expires: expires,
+         entries: entries,
+         keys: %{},
+         payload: payload
+       }}
+    else
+      _ -> {:error, @list_invalid}
+    end
+  end
+
+  # A known type must name its own key, else the whole list is refused.
+  defp list_entries(keys) do
+    Enum.reduce_while(keys, {:ok, %{}}, fn {id, entry}, {:ok, acc} ->
+      case {entry, key_of(entry, id, [:ed25519, :p256])} do
+        {%{"type" => type}, :error} when type in ["ed25519", "ecdsa-p256-sha256"] ->
+          {:halt, :error}
+
+        {%{} = e, key} ->
+          {:cont, {:ok, Map.put(acc, id, %{key: ok_or_nil(key), status: e["status"]})}}
+
+        _ ->
+          {:halt, :error}
+      end
+    end)
+  end
+
+  defp ok_or_nil({:ok, key}), do: key
+  defp ok_or_nil(:error), do: nil
+
+  defp list_dates(list, now) do
+    cond do
+      DateTime.diff(list.issued, now, :microsecond) > @list_skew_us ->
+        {:error, "clock: signing key list issued at #{iso(list.issued)} is in the future"}
+
+      DateTime.compare(list.expires, now) != :gt ->
+        {:error, "signing key list expired at #{iso(list.expires)}"}
+
+      DateTime.diff(list.expires, now, :microsecond) > @list_ahead_us or
+          DateTime.diff(list.expires, list.issued, :microsecond) > @list_ahead_us ->
+        {:error, "signing key list expires too far ahead (#{iso(list.expires)})"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp usable_signing_keys(entries, root) do
+    named = MapSet.new(role_keyids_except(root, nil))
+
+    for {id, %{key: key, status: "active"}} <- entries,
+        key != nil,
+        not MapSet.member?(named, id),
+        into: %{},
+        do: {id, key}
+  end
+
+  defp iso(dt), do: DateTime.to_iso8601(dt)
 
   @doc """
   Whether a `check/1` outcome is a batch the harness accepts: an info map
@@ -158,26 +350,79 @@ defmodule ChainTest.Trust do
   def self_verify(body) when is_binary(body) do
     with {:ok, payload, sigs} <- parse_envelope(body),
          {:ok, root} <- decode_object(payload),
-         {:ok, keys, threshold} <- role(root, "root"),
-         :ok <- meets(valid_keyids(sigs, payload, keys), threshold, "its own root role") do
+         {:ok, era} <- era(root),
+         :ok <- root_signed(era, sigs, payload, root, "its own root role") do
       {:ok, root, payload}
     end
   end
 
   @doc """
   Whether the root envelope `body` may follow `previous` (a decoded root),
-  as the client chains roots: it verifies under its own root role and
-  under `previous`'s, and its version is higher. `{:ok, root}`, else
-  `{:error, why}`. Dates are not judged.
+  by era: a legacy root after a legacy one and a tiered root after a
+  tiered one verify under their own root role and `previous`'s in their own
+  flavour (unprefixed, or over `precompiled-root\\n`); the first tiered root
+  after a legacy one in both flavours, each to its own threshold (prefixed
+  entries under its own role; unprefixed entries under its own role and
+  `previous`'s); a legacy root after a tiered one never. Its version is
+  higher. `{:ok, root}`, else `{:error, why}`. Dates are not judged.
   """
   @spec follows(binary(), map()) :: {:ok, map()} | {:error, String.t()}
   def follows(body, previous) when is_binary(body) and is_map(previous) do
     with {:ok, root, payload} <- self_verify(body),
          {:ok, _, sigs} <- parse_envelope(body),
-         {:ok, keys, threshold} <- role(previous, "root"),
-         :ok <- meets(valid_keyids(sigs, payload, keys), threshold, "the previous root role"),
+         {:ok, before} <- era(previous),
+         :ok <- step(before, shape(root), sigs, payload, root, previous),
          :ok <- newer(root, previous) do
       {:ok, root}
+    end
+  end
+
+  defp step(:legacy, :legacy, sigs, payload, _root, previous),
+    do: root_signed(:legacy, sigs, payload, previous, "the previous root role")
+
+  defp step(:tiered, :tiered, sigs, payload, _root, previous),
+    do: root_signed(:tiered, sigs, payload, previous, "the previous root role")
+
+  defp step(:legacy, :tiered, sigs, payload, root, previous) do
+    with :ok <- root_signed(:legacy, sigs, payload, root, "its own root role, unprefixed") do
+      root_signed(:legacy, sigs, payload, previous, "the previous root role")
+    end
+  end
+
+  defp step(:tiered, :legacy, _sigs, _payload, _root, _previous),
+    do: {:error, "a legacy root never follows a tiered one"}
+
+  # Over the root prefix for a tiered root, the raw payload for a legacy one.
+  defp root_signed(era, sigs, payload, signer, what) do
+    with {:ok, keys, threshold} <- root_role(era, signer),
+         :ok <- if(era == :tiered, do: capped(sigs, "more than 16 signatures"), else: :ok) do
+      meets(valid_keyids(sigs, root_prefix(era) <> payload, keys), threshold, what)
+    end
+  end
+
+  defp root_prefix(:tiered), do: @prefixes.root
+  defp root_prefix(:legacy), do: ""
+
+  defp root_role(:tiered, root), do: role(root, "root", [:ed25519, :p256])
+  defp root_role(:legacy, root), do: role(root, "root", [:ed25519])
+
+  @doc false
+  # The root's shape: `:tiered`, `:legacy` or `:shapeless`.
+  @spec shape(term()) :: :tiered | :legacy | :shapeless
+  def shape(%{"roles" => roles}) when is_map(roles) do
+    case {Map.has_key?(roles, "intermediate"), Map.has_key?(roles, "batch")} do
+      {true, false} -> :tiered
+      {false, true} -> :legacy
+      _ -> :shapeless
+    end
+  end
+
+  def shape(_root), do: :shapeless
+
+  defp era(root) do
+    case shape(root) do
+      :shapeless -> {:error, "a root with both an intermediate and a batch role, or neither"}
+      era -> {:ok, era}
     end
   end
 
@@ -224,8 +469,12 @@ defmodule ChainTest.Trust do
   defp verify_root(path, {:ok, body}, now) do
     with {:ok, payload, sigs} <- parse_envelope(body),
          {:ok, root} <- decode_object(payload),
-         {:ok, keys, threshold} <- role(root, "root") do
-      valid = valid_keyids(sigs, payload, keys)
+         {:ok, era} <- era(root),
+         {:ok, keys, threshold} <- root_role(era, root) do
+      valid =
+        if era == :tiered and length(sigs) > @max_signatures,
+          do: [],
+          else: valid_keyids(sigs, root_prefix(era) <> payload, keys)
 
       if length(valid) >= threshold do
         sig =
@@ -302,35 +551,28 @@ defmodule ChainTest.Trust do
 
   # batch
 
-  defp verify_batch(url, root, now, timeout_ms) do
+  # `signer`: `{:legacy, root}` (the root's batch role, unprefixed) or
+  # `{:tiered, root, list}` (the list's usable keys over the batch prefix,
+  # threshold 1, at most 16 entries).
+  defp batch_check(url, signer, now, timeout_ms) do
     {fetched, ms} = Result.timed(fn -> HTTP.get(url, timeout_ms) end)
 
     with {:fetch, {:ok, body}} <- {:fetch, fetched},
          {:envelope, {:ok, payload, sigs}} <- {:envelope, parse_envelope(body)},
-         {:role, {:ok, keys, threshold}} <- {:role, role(root, "batch")} do
-      verdicts = Enum.map(sigs, &verdict(&1, payload, keys))
-      sig = signature_result(verdicts, ms)
+         {:role, {:ok, keys, threshold, what}} <- {:role, batch_signers(signer)},
+         {:cap, :ok} <- {:cap, batch_cap(signer, sigs)} do
+      verdicts = Enum.map(sigs, &verdict(&1, batch_prefix(signer) <> payload, keys))
+      sig = signature_result(verdicts, ms, what)
       valid = verdicts |> Enum.flat_map(fn {v, k} -> if v == :valid, do: [k], else: [] end)
       valid = Enum.uniq(valid)
+      counted = "#{length(valid)} valid #{what} signatures, threshold #{threshold}"
 
       if length(valid) >= threshold do
-        thr =
-          result(
-            "batch_threshold",
-            :pass,
-            "#{length(valid)} valid batch-role signatures, threshold #{threshold}"
-          )
-
-        {rest, info} = batch_payload(payload, root, now)
+        thr = result("batch_threshold", :pass, counted)
+        {rest, info} = batch_payload(payload, root_of(signer), now)
         {[sig, thr | rest], info}
       else
-        thr =
-          result(
-            "batch_threshold",
-            :fail,
-            "#{length(valid)} valid batch-role signatures, threshold #{threshold}"
-          )
-
+        thr = result("batch_threshold", :fail, counted)
         {[sig, thr | not_exercised(Enum.drop(@batch_checks, 2), "batch threshold not met")], nil}
       end
     else
@@ -343,21 +585,41 @@ defmodule ChainTest.Trust do
 
       {:role, {:error, why}} ->
         untrusted("pinned root has no usable batch role: #{why}", ms)
+
+      {:cap, {:error, why}} ->
+        untrusted("batch signed by nothing: #{why}", ms)
     end
   end
+
+  defp batch_signers({:legacy, root}) do
+    with {:ok, keys, t} <- role(root, "batch", [:ed25519]), do: {:ok, keys, t, "batch-role"}
+  end
+
+  defp batch_signers({:tiered, _root, list}), do: {:ok, list.keys, 1, "signing-key"}
+
+  defp batch_cap({:legacy, _root}, _sigs), do: :ok
+  defp batch_cap({:tiered, _, _}, sigs), do: capped(sigs, "more than 16 signature entries")
+
+  defp batch_prefix({:legacy, _root}), do: ""
+  defp batch_prefix({:tiered, _, _}), do: @prefixes.batch
+
+  defp root_of({:legacy, root}), do: root
+  defp root_of({:tiered, root, _list}), do: root
+
+  defp capped(sigs, why), do: if(length(sigs) > @max_signatures, do: {:error, why}, else: :ok)
 
   defp untrusted(why, ms) do
     {[result("batch_signature", :fail, why, ms) | not_exercised(tl(@batch_checks), why)], nil}
   end
 
-  defp signature_result([], ms),
+  defp signature_result([], ms, _what),
     do: result("batch_signature", :fail, "batch carries no signatures", ms)
 
-  defp signature_result(verdicts, ms) do
+  defp signature_result(verdicts, ms, what) do
     valid = for {:valid, k} <- verdicts, do: short(k)
     bad = for {:invalid, k} <- verdicts, do: short(k)
     malformed = Enum.count(verdicts, &match?({:malformed, _}, &1))
-    notes = signature_notes(verdicts, bad, malformed)
+    notes = signature_notes(verdicts, bad, malformed, what)
 
     cond do
       valid != [] and bad == [] and malformed == 0 ->
@@ -365,7 +627,7 @@ defmodule ChainTest.Trust do
         result("batch_signature", :pass, detail, ms)
 
       valid == [] ->
-        detail = Enum.join(["no valid signature from a batch-role key" | notes], "; ")
+        detail = Enum.join(["no valid signature from a #{what} key" | notes], "; ")
         result("batch_signature", :fail, detail, ms)
 
       true ->
@@ -373,13 +635,18 @@ defmodule ChainTest.Trust do
     end
   end
 
-  defp signature_notes(verdicts, bad, malformed) do
+  defp signature_notes(verdicts, bad, malformed, what) do
     unnamed = for {:unnamed, k} <- verdicts, do: short(k)
+
+    named_by =
+      if what == "batch-role",
+        do: "the batch role",
+        else: "the signing key list as an active key"
 
     Enum.reject(
       [
         bad != [] && "signature by #{Enum.join(bad, ", ")} does not verify",
-        unnamed != [] && "signed by #{Enum.join(unnamed, ", ")}: not named by the batch role",
+        unnamed != [] && "signed by #{Enum.join(unnamed, ", ")}: not named by #{named_by}",
         malformed > 0 && "#{malformed} malformed signature entries"
       ],
       &(&1 == false)
@@ -522,9 +789,9 @@ defmodule ChainTest.Trust do
     end
   end
 
-  # {:ok, %{keyid => raw public key}, threshold}: only ed25519 keys whose id
-  # is the sha256 of their public bytes.
-  defp role(root, name) do
+  # {:ok, %{keyid => key}, threshold}: only keys of `types` whose id names
+  # their public bytes.
+  defp role(root, name, types) do
     case get_in_map(root, ["roles", name]) do
       %{"keyids" => ids, "threshold" => t} when is_list(ids) and is_integer(t) and t > 0 ->
         keys = root["keys"]
@@ -533,12 +800,9 @@ defmodule ChainTest.Trust do
           for id <- ids,
               is_binary(id),
               is_map(keys),
-              %{"type" => "ed25519", "public" => pub} when is_binary(pub) <- [keys[id]],
-              {:ok, raw} <- [b64(pub)],
-              byte_size(raw) == 32,
-              sha256_hex(raw) == id,
+              {:ok, key} <- [key_of(keys[id], id, types)],
               into: %{},
-              do: {id, raw}
+              do: {id, key}
 
         {:ok, resolved, t}
 
@@ -547,21 +811,70 @@ defmodule ChainTest.Trust do
     end
   end
 
+  # A key another role names is no intermediate key.
+  defp intermediate_role(root) do
+    with {:ok, keys, t} <- role(root, "intermediate", [:ed25519, :p256]) do
+      {:ok, Map.drop(keys, role_keyids_except(root, "intermediate")), t}
+    end
+  end
+
+  defp role_keyids_except(root, except) do
+    case get_in_map(root, ["roles"]) do
+      roles when is_map(roles) ->
+        for {name, %{"keyids" => ids}} <- roles,
+            name != except,
+            is_list(ids),
+            id <- ids,
+            is_binary(id),
+            do: id
+
+      _ ->
+        []
+    end
+  end
+
+  # Ed25519: 32 raw bytes, keyid their sha256. P-256: the 91-byte DER
+  # SubjectPublicKeyInfo with the fixed header and an uncompressed point,
+  # keyid its sha256.
+  defp key_of(%{"type" => "ed25519", "public" => pub}, id, types) when is_binary(pub) do
+    with true <- :ed25519 in types,
+         {:ok, raw} <- b64(pub),
+         32 <- byte_size(raw),
+         ^id <- sha256_hex(raw) do
+      {:ok, {:ed25519, raw}}
+    else
+      _ -> :error
+    end
+  end
+
+  defp key_of(%{"type" => "ecdsa-p256-sha256", "public" => pub}, id, types) when is_binary(pub) do
+    with true <- :p256 in types,
+         {:ok, <<@spki_header::binary, 4, _::binary-size(64)>> = der} <- b64(pub),
+         ^id <- sha256_hex(der) do
+      {:ok, {:p256, binary_part(der, 26, 65)}}
+    else
+      _ -> :error
+    end
+  end
+
+  defp key_of(_entry, _id, _types), do: :error
+
   defp get_in_map(m, [k | rest]) when is_map(m), do: get_in_map(m[k], rest)
   defp get_in_map(v, []), do: v
   defp get_in_map(_, _), do: nil
 
-  defp valid_keyids(sigs, payload, keys) do
-    for({:valid, k} <- Enum.map(sigs, &verdict(&1, payload, keys)), do: k) |> Enum.uniq()
+  # `message` is what was signed: the kind's prefix (none for a legacy
+  # root) and the payload.
+  defp valid_keyids(sigs, message, keys) do
+    for({:valid, k} <- Enum.map(sigs, &verdict(&1, message, keys)), do: k) |> Enum.uniq()
   end
 
-  defp verdict(%{"keyid" => kid, "sig" => sig}, payload, keys)
+  defp verdict(%{"keyid" => kid, "sig" => sig}, message, keys)
        when is_binary(kid) and is_binary(sig) do
     case keys do
-      %{^kid => pub} ->
+      %{^kid => key} ->
         with {:ok, raw} <- b64(sig),
-             64 <- byte_size(raw),
-             true <- :crypto.verify(:eddsa, :none, payload, raw, [pub, :ed25519]) do
+             true <- signature_ok?(key, message, raw) do
           {:valid, kid}
         else
           _ -> {:invalid, kid}
@@ -573,6 +886,18 @@ defmodule ChainTest.Trust do
   end
 
   defp verdict(_, _, _), do: {:malformed, nil}
+
+  defp signature_ok?({:ed25519, pub}, message, sig) when byte_size(sig) == 64,
+    do: :crypto.verify(:eddsa, :none, message, sig, [pub, :ed25519])
+
+  # Any DER length up to 72 bytes: a short r or s gives 70 or 71.
+  defp signature_ok?({:p256, point}, message, sig) when byte_size(sig) in 8..72 do
+    :crypto.verify(:ecdsa, :sha256, message, sig, [point, :secp256r1])
+  rescue
+    _ -> false
+  end
+
+  defp signature_ok?(_key, _message, _sig), do: false
 
   defp b64(s), do: Base.url_decode64(s, padding: false)
 

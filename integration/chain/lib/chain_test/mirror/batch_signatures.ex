@@ -10,8 +10,9 @@ defmodule ChainTest.Mirror.BatchSignatures do
     * `:flip_bit` - one bit of the first signature flipped;
     * `:remove` - no signature at all.
 
-  A duplicated signature needs a root whose batch role needs two: that is
-  layer 2's (`ChainTest.Mirror.TestBatch`, T3-duplicated).
+  A duplicated signature needs a role whose threshold is two: that is
+  layer 2's (`ChainTest.Mirror.TestKeyList`, T3-duplicated: the signing key
+  list under a two-key intermediate role).
 
   Bytes that are not a signed envelope raise: the mirror logs a transform
   error and the case fails, rather than passing on the mirror's 500.

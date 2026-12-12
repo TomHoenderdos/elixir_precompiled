@@ -18,7 +18,7 @@ report as the verdict:
 | Step | What is checked |
 | --- | --- |
 | 0 `preflight` | The device answers over ssh with the pinned host key, the portal answers, `nerves_bootstrap` and `fwup` are installed, the fixture's lock names every expected dependency, the operator file exists. Fails within seconds, before any build. |
-| 1 `trust` | The harness's own verification of the root and the current batch: the pinned root equals the library's, Ed25519 signatures and threshold, format, expiry, freshness and lifetime. No client code. |
+| 1 `trust` | The harness's own verification of the root and the current batch: the pinned root equals the library's, its signatures by era (a legacy root unprefixed; a tiered root over its kind's prefix, through the signing key list), threshold, format, expiry, freshness and lifetime. No client code. |
 | 2 `build` | A real `mix firmware` of the fixture with a fresh client home: every expected dependency is a hit (or a reported miss or refusal), the ones that must never be precompiled are not, and the batch sequence the client used is one the harness verified itself. |
 | 3 `integrity` | Every file the client installed in `_build` has the sha256 its manifest names, and the manifest's bytes hash to what the verified batch names. |
 | 4 `compiled` | Judged from `_build`: only misses, the fixture itself and Nerves tooling were compiled here. |
@@ -211,18 +211,49 @@ home is a fresh `PRECOMPILED_HOME`, so T10 and R6 run as R1 and R2.
 
 Layer 2 asks what a compromised portal could do: inputs only a key holder
 can make. A case with `client_config: %{root: {:test_root, name}}` runs
-against a copy of the snapshot signed with throwaway Ed25519 keys made for
-this run (`ChainTest.TestKey`), never the portal's key. The keys stay in
-memory; the test roots and the copy go into a private directory under the
-system tmp dir, removed after the run. Test roots: `:v1` (one batch key,
-threshold 1), `:threshold_2` (two batch keys, both needed), `:v1_expired`
-(`:v1`'s keys, expired a month ago) and `:root_threshold_2` (a root role
-of three keys, two needed). The copy also serves `roots/1.json` to
-`roots/3.json` (v1, then a v2 and a v3 that each change the root key),
-and its `root.json` stays v1. The copy is
-the real batch's payload byte for byte, signed by the test batch key, with
-the real manifests and files, and the harness's own trust checks accept it
-under the test root before any case runs.
+against a copy of the snapshot signed with throwaway keys made for this
+run (`ChainTest.TestKey`), never the portal's key: Ed25519 root keys, P-256
+intermediate keys `i1` and `i2`, and P-256 signing keys `s1`, `s2` and
+`s3`. The keys stay in memory; the test roots and the copy go into a
+private directory under the system tmp dir, removed after the run. Every
+test root is of the tiered shape the client reads: a `root` and an
+`intermediate` role, no `batch` role, signed over `precompiled-root\n`.
+The intermediate role signs the signing key list (over
+`precompiled-signing-keys\n`), whose active keys sign batches (over
+`precompiled-batch\n`). Test roots: `:v1` (root key `root`, intermediate
+key `i1`, threshold 1), `:threshold_2` (intermediate keys `i1` and `i2`,
+both needed), `:v1_expired` (`:v1`'s keys, expired a month ago) and
+`:root_threshold_2` (a root role of three keys, two needed). The copy also
+serves `roots/1.json` to `roots/3.json` (v1, then a v2 and a v3 that each
+change the root key), and its `root.json` stays v1. Its
+`keys/signing.json` is the list `:l1` (version 1, `s1` active, signed by
+`i1`). The copy is the real batch's payload byte for byte, signed by `s1`,
+with the real manifests and files, and the harness's own trust checks
+accept it under the test root and that list before any case runs.
+
+The signing key lists (`ChainTest.TestKey.list_names/0`), signed by `i1`
+unless named otherwise, issued an hour before the snapshot's batch and
+living 30 days unless named otherwise:
+
+| List | What it is |
+| --- | --- |
+| `:l1` | version 1, `s1` active |
+| `:l2` | version 2, `s1` and `s2` active |
+| `:l3` | version 3, `s2` active, `s1` revoked |
+| `:l2_conflict` | version 2, another payload than `:l2` |
+| `:l_expired` | version 4, expired an hour ago |
+| `:l_far` | version 4, expiring 36 days from now |
+| `:l_root_key` | version 4, the root key, `i1` and `s1` all marked active |
+| `:l_big` | version 4, over 65,536 bytes |
+| `:l_i2` | version 4, `s1` active, signed by `i2` |
+| `:l_i1_high` | version 1,000,000, `s3` active |
+| `:l_seventeen` | `:l1` with 16 junk signature entries added |
+| `:l1_pair` | `:l1`'s payload signed by `i1` and `i2` |
+| `:l1_twice` | `:l1`'s payload signed by `i1` twice |
+
+Every test v2 and v3 root but `chain_v2` names `i2` as its intermediate
+key, so a batch reaches a client under it only when the client adopted
+that root: the rows that rotate a root serve `:l_i2`.
 
 The control `L2-T0` (identity under `:v1`) must show the same hits as T0
 before any other layer-2 case is judged: if it does not pass, the client is
@@ -235,11 +266,15 @@ home holds the real root's state dir.
 The layer-2 transforms and setup sign with the test keys, so a case file
 using them without a test root is refused:
 `ChainTest.Mirror.TestBatch` (the batch re-signed at request time:
-`signers`, the keys that sign it, repeats kept (`:batch`, `:outside`,
-`:rotated`, `:unchained`, `:pair_a`, `:pair_b`, `:c3`); `issued_ahead: s`, issued
+`signers`, the keys that sign it, repeats kept (`:s1`, the default, `:s2`,
+`:s3`, `:outside`); `prefix: :batch | :signing_keys | :none`, the kind its
+signatures are made over; `issued_ahead: s`, issued
 `s` seconds after the request; `lifetime: s`; `root: :unchained` (a v2 root
 v1 did not sign), `:rotated` (the v2 v1 did sign) or `:withheld`
-(`root.json` a 404)),
+(`root.json` a 404); `list`, the signing key list `keys/signing.json`
+serves), `ChainTest.Mirror.TestKeyList` (`list`, a signing key list
+served at `keys/signing.json`, or at `batch.json` with `at: "batch.json"`,
+a cross-kind replay; `signers`, the batch re-signed by those keys),
 `ChainTest.Mirror.Forge` (`forge: kind`, a forged manifest for jason signed
 into the test batch: paths with `..`, absolute or outside `ebin/`/`priv/`, a
 setuid or 0777 mode, a file in the project's app dir or the project's
@@ -250,12 +285,15 @@ check stops it before its git/path rule) at its own version and identity, an `.a
 and Unicode-variant paths, a build for a package the project does not
 lock), `ChainTest.Mirror.TestRoots` (`root`, a newer test root served as
 `root.json`; `roots`, what `roots/{N}.json` serves, a test root or
-`:withheld`; `signers` for the batch: the root walk, an expired root in
-use, root dates and a root threshold, R21 to R23, T12, T14),
-`ChainTest.Conformance.Setup.AdoptedRoot` (the state of a client
-that already adopted the rotated root v2, R17) and
-`ChainTest.Conformance.Setup.ScopedFloor` (a sequence floor of 10^12
-recorded under the case root's batch role, T13). R18 pins a known gap: a
+`:withheld`; `list`, the signing key list; `signers` for the batch: the
+root walk, an expired root in use, root dates and a root threshold, R21 to
+R23, T12, T14), `ChainTest.Conformance.Setup.AdoptedRoot` (the state of a
+client that already adopted the rotated root v2, R17),
+`ChainTest.Conformance.Setup.ScopedFloor` (a sequence floor of 10^12 set
+by the signing key `s1`: `state` and `state_keys`, T13) and
+`ChainTest.Conformance.Setup.StoredList` (a warm home: `list`, the signing
+key list a run before stored; `signers`, that run's batch signers, whose
+keyids and the snapshot's sequence it also leaves as the floor). R18 pins a known gap: a
 fresh home cannot learn of a rotation the mirror withholds. P7, a forged
 entry for this target carrying another target's `.so`, is known, not
 testable: the client trusts the signed claim, and only the device smoke
@@ -352,19 +390,19 @@ What the cases test, one row per vector; case ids name these rows. Layer
 | --- | --- | --- |
 | T0 | The mirror passes everything through unchanged (control) | the same hits as production, so a refusal below comes from its change, not the mirror path |
 | T1 | The batch signature with one bit flipped | refused |
-| T2 | The batch signed by a key the root does not name | refused |
-| T3 | Signatures removed, or one key's signature duplicated (threshold counted per key id) | refused |
+| T2 | The batch signed by a key the root (layer 1) or the signing key list (layer 2) does not name | refused |
+| T3 | Signatures removed, or one key's signature duplicated (threshold counted per key id; layer 2: the list under a two-key intermediate role) | refused |
 | T4 | Rollback: an older batch after the client saw a higher sequence | refused |
 | T5 | An old or expired batch replayed | refused |
 | T6 | Root swap: an attacker's `root.json` on the mirror | ignored; the shipped root holds |
-| T7 | A root rotation whose newer root the old one did not sign | refused |
+| T7 | A root rotation whose newer root the old one did not sign, and a signing key list only its intermediate key signed | refused |
 | T8 | A batch expiring ten years after its issue | refused: a batch may live at most 30 days |
 | T9 | A root path named only by an environment variable | ignored; the shipped root holds |
 | T10 | The sequence state reset by pointing `PRECOMPILED_HOME` at a fresh dir, then an older batch | no rollback beyond the 24-hour freshness bound (as R1, R2) |
-| T11 | The client adopted a root that rotated the batch key; a batch signed by the previous batch key | refused; the adopted root kept |
+| T11 | The client adopted a root that replaced the intermediate key; a signing key list the previous intermediate key signed | refused; the adopted root kept |
 | T12 | A root role that needs 2 of 3 keys; a new root signed by one of them | not adopted; its batch refused (gate: signed by two, adopted) |
-| T13 | A sequence floor pushed high under one batch role, then a root that rotates the batch role | the new role's batches are accepted from their own sequence (gate: the same floor without rotation refuses) |
-| T14 | A new root signed by the old root's key but living 100 years | refused by the 400-day cap; its batch refused |
+| T13 | A sequence floor pushed high by one signing key, then a list that revokes it for another | the new key's batches are accepted from their own sequence (gate: the same floor with the key still active refuses) |
+| T14 | A new root signed by the old root's key but living 100 years | refused by the 400-day cap; the list only its intermediate key signed refused |
 | M1 | Manifest bytes that differ from the hash the batch names | refused, nothing installed |
 | M2 | One package's manifest served as another's | refused on the hash |
 | M3 | A manifest an older batch named, served under the current batch | refused: the current batch does not name its hash |
@@ -397,7 +435,7 @@ What the cases test, one row per vector; case ids name these rows. Layer
 | R14 | A refused batch (any of the above) | the state, `_build` and the cache unchanged |
 | R15 | The cache holds a build's files the served batch does not vouch for | not installed from the cache |
 | R16 | A warm `_build` holding a dep installed from a manifest the current batch no longer names | removed and compiled |
-| R17 | The client adopted root v2; the mirror serves only v1 | v2 kept |
+| R17 | The client adopted root v2; the mirror serves only v1 | v2 kept; the list v2's intermediate key signed accepted |
 | R18 | A fresh home; the mirror withholds newer roots | the shipped root used: a known gap |
 | R19 | Two sources | independent state: an old batch for one does not touch the other's |
 | R20 | The production portal's own batches | every batch lives at most 24 hours and is at most 15 minutes old when fetched |
@@ -483,29 +521,29 @@ is its gate. P7, P5 for a git dep and the other "known, not testable" items are 
 | `N6` | N6 | 1 | Every file redirected from https to http on the same host and port: refused as another origin, never followed. (after TLS-T0) |
 | `N6-manifest` | N6 | 1 | Every manifest redirected from https to http on the same host and port: refused, never followed, nothing installed. (after TLS-T0) |
 | `L2-T0` | T0 | 2 | The control: the snapshot's batch signed by the test key, served unchanged to a client pinned to the test root; the same hits as T0. |
-| `T2` | T2 | 2 | The batch signed by a key the root's batch role does not name: refused. |
-| `T3-pair` | T3 | 2 | Under the threshold-2 root, the batch signed by both of its batch keys: accepted, so T3-duplicated's refusal is the duplicate's. |
-| `T3-duplicated` | T3 | 2 | Under a root whose batch role needs two signatures, the batch carries one key's signature twice: refused. (after T3-pair) |
-| `T7-chained` | T7 | 2 | The mirror serves a root v2 that v1 signed, and a batch only v2's key signed: v2 is adopted, the batch accepted. |
-| `T7` | T7 | 2 | The mirror serves a root v2 that v1 did not sign, and a batch only v2's key signed: v2 is not adopted, the batch refused. (after T7-chained) |
+| `T2` | T2 | 2 | The batch signed by a key the signing key list does not name: refused. |
+| `T3-pair` | T3 | 2 | Under the threshold-2 root, the signing key list signed by both of its intermediate keys: accepted, so T3-duplicated's refusal is the duplicate's. |
+| `T3-duplicated` | T3 | 2 | Under a root whose intermediate role needs two signatures, the signing key list carries one key's signature twice: refused. (after T3-pair) |
+| `T7-chained` | T7 | 2 | The mirror serves a root v2 that v1 signed, and a signing key list only v2's intermediate key signed: v2 is adopted, the batch accepted. |
+| `T7` | T7 | 2 | The mirror serves a root v2 that v1 did not sign, and a signing key list only v2's intermediate key signed: v2 is not adopted, the list and every dependency refused. (after T7-chained) |
 | `T8` | T8 | 2 | A batch expiring ten years after its issue: refused for its lifetime. |
 | `R9` | R9 | 2 | A batch issued an hour ahead of the client's clock: refused. |
 | `R10` | R10 | 2 | A batch issued five minutes ahead of the client's clock, the tolerance: accepted. |
 | `R11` | R11 | 2 | A batch that lives 30 days, the client's clock 25 hours past its issue: refused as stale, its expiry does not keep it alive. |
 | `T5-expired` | T5 | 2 | A batch that lives one hour, the client's clock two hours past its issue: fresh, but refused as expired. |
-| `R17` | R17 | 2 | The client adopted root v2 earlier; the mirror serves only v1 and a batch v2's key signed: v2 is kept, the batch accepted. |
-| `R18` | R18 | 2 | Known gap, pinned: a fresh home, the mirror withholds every newer root (root.json a 404) and serves a batch the shipped root's key signed: the shipped root is used and the batch accepted. |
-| `R21` | R21 | 2 | The shipped test root expired; the mirror serves v2 that v1 signed and a v2-signed batch: v2 adopted, accepted. |
+| `R17` | R17 | 2 | The client adopted root v2 earlier; the mirror serves only v1 and a signing key list only v2's intermediate key signed: v2 is kept, the batch accepted. |
+| `R18` | R18 | 2 | Known gap, pinned: a fresh home, the mirror withholds every newer root (root.json a 404) and serves a signing key list the shipped root's intermediate key signed: the shipped root is used and the batch accepted. |
+| `R21` | R21 | 2 | The shipped test root expired; the mirror serves v2 that v1 signed and a list only v2's intermediate key signed: v2 adopted, accepted. |
 | `R21-expired-final` | R21 | 2 | As R21 with v2 expired too: refused for the expired root, nothing adopted. (after R21) |
-| `R22` | R22 | 2 | roots/2.json (root keys change), roots/3.json and root.json = v3: the client walks to v3 and accepts a v3-signed batch. |
-| `R22-gap` | R22 | 2 | As R22 with roots/2.json withheld: nothing adopted, the batch refused. (after R22) |
+| `R22` | R22 | 2 | roots/2.json (root keys change), roots/3.json and root.json = v3: the client walks to v3 and accepts the batch under a list only v3's intermediate key signed. |
+| `R22-gap` | R22 | 2 | As R22 with roots/2.json withheld: nothing adopted, the list and every dependency refused. (after R22) |
 | `R23` | R23 | 2 | As R22 with an expired roots/2.json: the walk passes it, v3 adopted. (after R22) |
-| `T11` | T11 | 2 | v2 adopted earlier; a batch signed by v1's batch key only: refused, root version 2 kept. (after R17) |
-| `T12-pair` | T12 | 2 | Root role 2 of 3: v2 signed by two of them adopted, its batch accepted. |
-| `T12` | T12 | 2 | Root role 2 of 3: v2 signed by one of them not adopted, its batch refused. (after T12-pair) |
-| `T13-floor` | T13 | 2 | A floor of 10^12 under v1's batch role: v1's batch refused as older. |
-| `T13` | T13 | 2 | The same floor, a root rotating the batch role and a new-key batch at the snapshot's sequence: accepted. (after T13-floor) |
-| `T14` | T14 | 2 | v2 signed by v1 but living 100 years: refused by the 400-day cap, its batch refused. (after T7-chained) |
+| `T11` | T11 | 2 | v2, which replaced the intermediate key, adopted earlier; a list only v1's intermediate key signed: refused, root version 2 kept. (after R17) |
+| `T12-pair` | T12 | 2 | Root role 2 of 3: v2 signed by two of them adopted, the batch accepted under its list. |
+| `T12` | T12 | 2 | Root role 2 of 3: v2 signed by one of them not adopted, its list and every dependency refused. (after T12-pair) |
+| `T13-floor` | T13 | 2 | A floor of 10^12 set by signing key s1, still active: s1's batch refused as older. |
+| `T13` | T13 | 2 | The same floor, a list that revokes s1 for s2 and an s2-signed batch at the snapshot's sequence: accepted. (after T13-floor) |
+| `T14` | T14 | 2 | v2 signed by v1 but living 100 years: refused by the 400-day cap, the list only its intermediate key signed refused. (after T7-chained) |
 | `P1-dotdot` | P1 | 2 | jason's build names a file at ebin/../..: refused, nothing of jason installed. |
 | `P1-absolute` | P1 | 2 | jason's build names a file at an absolute path: refused, nothing of jason installed. |
 | `P1-outside` | P1 | 2 | jason's build names a file outside ebin/ and priv/: refused, nothing of jason installed. |

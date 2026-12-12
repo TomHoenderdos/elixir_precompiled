@@ -31,8 +31,8 @@ defmodule ChainTest.ConformanceLayer2Test do
   # it is served.
   @l2_pair %{
     id: "T3-pair",
-    description: "Both keys of the threshold-2 root.",
-    transform: {ChainTest.Mirror.TestBatch, %{signers: [:pair_a, :pair_b]}},
+    description: "The batch signed by two signing keys, under the threshold-2 root.",
+    transform: {ChainTest.Mirror.TestBatch, %{signers: [:s1, :s2]}},
     client: %{default: :snapshot, deps: %{}},
     harness: %{},
     client_config: %{root: {:test_root, :threshold_2}}
@@ -81,7 +81,7 @@ defmodule ChainTest.ConformanceLayer2Test do
     }
 
     test_material = %{
-      sign: fn _signer, _payload -> %{"keyid" => "k", "sig" => "s"} end,
+      sign: fn _signer, _kind, _payload -> %{"keyid" => "k", "sig" => "s"} end,
       payload: "{}",
       rotated_v2: "{}",
       unchained_v2: "{}",

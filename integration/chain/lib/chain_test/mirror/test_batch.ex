@@ -9,15 +9,20 @@ defmodule ChainTest.Mirror.TestBatch do
   with a test root (`ChainTest.TestKey`); args, at least one:
 
     * `signers` - the keys that sign it, in order, repeats kept
-      (`ChainTest.TestKey.signer_names/0`; default `[:batch]`, the test
-      root's own batch key);
+      (`ChainTest.TestKey.signer_names/0`; default `[:s1]`, the signing
+      key the snapshot's list `:l1` names);
+    * `prefix` - the kind the signatures are made over: `:batch` (the
+      default), `:signing_keys` (another kind's prefix) or `:none` (the raw
+      payload, as before signatures named their kind);
     * `issued_ahead` - `issued` set to the moment of the request plus this
       many seconds, `expires` moved with it (the lifetime kept);
     * `lifetime` - `expires` set this many seconds after `issued`;
     * `root` - `:unchained`: `root.json` is the test root v2 that v1 did not
       sign (T7); `:rotated`: the v2 that v1 did sign, a valid rotation
       (T7-chained, T7's control); `:withheld`: `root.json` is a 404, as a
-      mirror hiding a newer root (R18).
+      mirror hiding a newer root (R18);
+    * `list` - `keys/signing.json` is that test signing key list
+      (`ChainTest.TestKey.list_names/0`) instead of the snapshot's `:l1`.
 
   Without `issued_ahead` or `lifetime`, the payload is the real batch's,
   byte for byte. Everything else is served unchanged.
@@ -26,7 +31,7 @@ defmodule ChainTest.Mirror.TestBatch do
 
   alias ChainTest.TestKey
 
-  @keys [:signers, :issued_ahead, :lifetime, :root]
+  @keys [:signers, :prefix, :issued_ahead, :lifetime, :root, :list]
 
   @doc "Only for a case pinned to a test root."
   @spec test_root_only?() :: true
@@ -36,9 +41,11 @@ defmodule ChainTest.Mirror.TestBatch do
   def valid_args?(args) when is_map(args) and map_size(args) > 0 do
     Enum.all?(args, fn
       {:signers, [_ | _] = s} -> Enum.all?(s, &(&1 in TestKey.signer_names()))
+      {:prefix, p} -> p in [:batch, :signing_keys, :none]
       {:issued_ahead, s} -> is_integer(s)
       {:lifetime, s} -> is_integer(s) and s > 0
       {:root, r} -> r in [:unchained, :rotated, :withheld]
+      {:list, l} -> l in TestKey.list_names()
       {_key, _value} -> false
     end) and Enum.all?(Map.keys(args), &(&1 in @keys))
   end
@@ -49,8 +56,12 @@ defmodule ChainTest.Mirror.TestBatch do
   def transform("batch.json", bytes, %{case: %{snapshot: snap}} = args) do
     test = TestKey.test!(snap)
     payload = bytes |> TestKey.payload!() |> retime(args)
-    {200, TestKey.envelope(test, payload, Map.get(args, :signers, [:batch]))}
+    signers = Map.get(args, :signers, [:s1])
+    {200, TestKey.envelope(test, payload, signers, Map.get(args, :prefix, :batch))}
   end
+
+  def transform("keys/signing.json", _bytes, %{list: name, case: %{snapshot: snap}}),
+    do: {200, TestKey.list!(TestKey.test!(snap), name)}
 
   def transform("root.json", _bytes, %{root: :unchained, case: %{snapshot: snap}}),
     do: {200, TestKey.test!(snap).unchained_v2}

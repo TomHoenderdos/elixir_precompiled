@@ -338,6 +338,260 @@ defmodule ChainTest.TrustTest do
     assert info == nil
   end
 
+  describe "tiered roots" do
+    alias ChainTest.Tiered
+
+    @tiered_checks ~w(root_pin root_signature root_expiry served_root signing_keys batch_signature
+                      batch_threshold batch_format batch_expiry batch_freshness batch_lifetime)
+
+    setup do
+      r = Tiered.new(:ed25519)
+      i = Tiered.new(:p256)
+      s = Tiered.new(:p256)
+      root = Tiered.root_envelope(%{root: [r], intermediate: [i]}, [r])
+      list = Tiered.list(%{keys: [{s, "active"}]}, [i])
+      %{r: r, i: i, s: s, root: root, root_map: JSON.decode!(Tiered.payload(root)), list: list}
+    end
+
+    defp tiered(ctx, batch, opts \\ []) do
+      File.mkdir_p!(Path.join(ctx.served, "keys"))
+
+      case Keyword.get(opts, :list, ctx.list) do
+        nil -> File.rm(Path.join(ctx.served, "keys/signing.json"))
+        list -> File.write!(Path.join(ctx.served, "keys/signing.json"), list)
+      end
+
+      run(ctx, Keyword.get(opts, :root, ctx.root), batch)
+    end
+
+    test "a tiered root, its list and a batch a listed key signed pass every check", ctx do
+      {results, info} = tiered(ctx, Tiered.batch([ctx.s]))
+
+      assert Enum.map(results, & &1.check) == @tiered_checks
+      assert Enum.all?(results, &(&1.class == :pass)), inspect(results)
+      assert %{sequence: 7, root_version: 1} = info
+    end
+
+    test "a batch signed unprefixed or over another kind's prefix fails", ctx do
+      for kind <- [:none, :signing_keys, :root, :offline] do
+        {results, info} = tiered(ctx, Tiered.batch([ctx.s], [], kind))
+        assert class(results, "batch_signature") == :fail, inspect(kind)
+        assert info == nil
+      end
+    end
+
+    test "a tiered root signed without the root prefix fails root_signature", ctx do
+      root = Tiered.root_envelope(%{root: [ctx.r], intermediate: [ctx.i]}, [ctx.r], :none)
+      {results, info} = tiered(ctx, Tiered.batch([ctx.s]), root: root)
+      assert class(results, "root_signature") == :fail
+      assert info == nil
+    end
+
+    test "a root with both an intermediate and a batch role, or neither, fails", ctx do
+      both =
+        Tiered.root_envelope(
+          %{
+            root: [ctx.r],
+            intermediate: [ctx.i],
+            extra_roles: %{"batch" => %{"keyids" => [ctx.r.keyid], "threshold" => 1}}
+          },
+          [ctx.r]
+        )
+
+      neither = Tiered.root_envelope(%{root: [ctx.r]}, [ctx.r])
+
+      for root <- [both, neither] do
+        {results, _} = tiered(ctx, Tiered.batch([ctx.s]), root: root)
+        assert class(results, "root_signature") == :fail
+        assert {:error, _} = Trust.self_verify(root)
+      end
+    end
+
+    test "no list: signing_keys fails and the batch is not exercised", ctx do
+      {results, info} = tiered(ctx, Tiered.batch([ctx.s]), list: nil)
+      assert class(results, "signing_keys") == :fail
+      assert class(results, "batch_signature") == :not_exercised
+      assert info == nil
+    end
+
+    test "a list another key signed, or the intermediate signed unprefixed, fails", ctx do
+      other = Tiered.new(:p256)
+
+      for list <- [
+            Tiered.list(%{keys: [{ctx.s, "active"}]}, [other]),
+            Tiered.envelope(Tiered.list_payload(%{keys: [{ctx.s, "active"}]}), :none, [ctx.i]),
+            Tiered.envelope(Tiered.list_payload(%{keys: [{ctx.s, "active"}]}), :batch, [ctx.i])
+          ] do
+        {results, _} = tiered(ctx, Tiered.batch([ctx.s]), list: list)
+        assert class(results, "signing_keys") == :fail
+      end
+    end
+
+    test "a revoked, unknown-status or root-named key cannot sign a batch", ctx do
+      revoked = Tiered.new(:p256)
+      retiring = Tiered.new(:ed25519)
+      keys = [{ctx.s, "active"}, {revoked, "revoked"}, {retiring, "retiring"}, {ctx.r, "active"}]
+      list = Tiered.list(%{keys: keys}, [ctx.i])
+      now = DateTime.utc_now()
+
+      assert {:ok, %{keys: usable}} = Trust.verify_list(list, ctx.root_map, now)
+      assert Map.keys(usable) == [ctx.s.keyid]
+
+      for k <- [revoked, retiring, ctx.r] do
+        assert {:error, "batch signature invalid"} =
+                 Trust.verify_batch(Tiered.batch([k]), list, ctx.root_map, now)
+      end
+
+      assert {:ok, _} = Trust.verify_batch(Tiered.batch([ctx.s]), list, ctx.root_map, now)
+    end
+
+    test "DER signatures of 70, 71 and 72 bytes all verify", ctx do
+      payload = ChainTest.Signed.batch_payload()
+
+      for n <- 70..72 do
+        sig = Tiered.sig_of_length(ctx.s, :batch, payload, n)
+
+        batch =
+          JSON.encode!(%{
+            "payload" => Base.url_encode64(payload, padding: false),
+            "signatures" => [Tiered.entry(ctx.s, sig)]
+          })
+
+        assert {:ok, _} = Trust.verify_batch(batch, ctx.list, ctx.root_map, DateTime.utc_now()),
+               "#{n}"
+      end
+    end
+
+    test "17 signature entries sign nothing, one of them valid", ctx do
+      env = JSON.decode!(ctx.list)
+      payload = Tiered.payload(ctx.list)
+      junk = for _ <- 1..16, do: %{"keyid" => String.duplicate("0", 64), "sig" => "AAAA"}
+      seventeen = JSON.encode!(%{env | "signatures" => env["signatures"] ++ junk})
+      sixteen = JSON.encode!(%{env | "signatures" => env["signatures"] ++ tl(junk)})
+      now = DateTime.utc_now()
+
+      assert {:error, "signing key list signature invalid"} =
+               Trust.verify_list(seventeen, ctx.root_map, now)
+
+      assert {:ok, %{payload: ^payload}} = Trust.verify_list(sixteen, ctx.root_map, now)
+
+      batch = JSON.decode!(Tiered.batch([ctx.s]))
+      batch = JSON.encode!(%{batch | "signatures" => batch["signatures"] ++ junk})
+      assert {:error, _} = Trust.verify_batch(batch, ctx.list, ctx.root_map, now)
+    end
+
+    test "the list's size, key count, key entries and dates", ctx do
+      now = DateTime.utc_now()
+      list = &Tiered.list(&1, [ctx.i])
+      verify = &Trust.verify_list(&1, ctx.root_map, now)
+      keys = [{ctx.s, "active"}]
+
+      big = list.(%{keys: keys, extra: %{"pad" => String.duplicate("x", 65_536)}})
+      assert {:error, "signing key list signature invalid"} = verify.(big)
+
+      many = for _ <- 1..33, do: {Tiered.new(:ed25519), "active"}
+      assert {:error, "signing key list signature invalid"} = verify.(list.(%{keys: many}))
+      assert {:ok, _} = verify.(list.(%{keys: Enum.take(many, 32)}))
+
+      bad = %{ctx.s | entry: %{ctx.s.entry | "public" => "AAAA"}}
+
+      assert {:error, "signing key list signature invalid"} =
+               verify.(list.(%{keys: [{bad, "active"}]}))
+
+      odd = %{
+        ctx.s
+        | keyid: String.duplicate("e", 64),
+          entry: %{"type" => "ml-dsa-65", "public" => "AAAA"}
+      }
+
+      assert {:ok, %{keys: usable}} = verify.(list.(%{keys: [{odd, "active"} | keys]}))
+      assert Map.keys(usable) == [ctx.s.keyid]
+
+      ahead = DateTime.add(now, 400, :second)
+
+      assert {:error, "clock: signing key list issued at " <> _} =
+               verify.(list.(%{keys: keys, issued: ahead}))
+
+      assert {:ok, _} = verify.(list.(%{keys: keys, issued: DateTime.add(now, 200, :second)}))
+
+      expired = %{
+        keys: keys,
+        issued: DateTime.add(now, -31, :day),
+        expires: DateTime.add(now, -1, :hour)
+      }
+
+      assert {:error, "signing key list expired at " <> _} = verify.(list.(expired))
+
+      far = %{
+        keys: keys,
+        issued: DateTime.add(now, -1, :day),
+        expires: DateTime.add(now, 36, :day)
+      }
+
+      long = %{
+        keys: keys,
+        issued: DateTime.add(now, -10, :day),
+        expires: DateTime.add(now, 26, :day)
+      }
+
+      assert {:error, "signing key list expires too far ahead" <> _} = verify.(list.(far))
+      assert {:error, "signing key list expires too far ahead" <> _} = verify.(list.(long))
+    end
+
+    test "an intermediate key the root role also names is no intermediate key", ctx do
+      root = Tiered.root(%{root: [ctx.r], intermediate: [ctx.r]})
+      list = Tiered.list(%{keys: [{ctx.s, "active"}]}, [ctx.r])
+      assert {:error, _} = Trust.verify_list(list, root, DateTime.utc_now())
+    end
+
+    test "follows/2: tiered after tiered over the prefix only; legacy after tiered never", ctx do
+      r2 = Tiered.new(:ed25519)
+      v1 = ctx.root_map
+      spec = %{root: [r2], intermediate: [ctx.i], version: 2}
+
+      assert {:ok, %{"version" => 2}} = Trust.follows(Tiered.root_envelope(spec, [ctx.r, r2]), v1)
+      assert {:error, _} = Trust.follows(Tiered.root_envelope(spec, [ctx.r, r2], :none), v1)
+      assert {:error, _} = Trust.follows(Tiered.root_envelope(spec, [r2]), v1)
+
+      legacy = ChainTest.Signed.root({ctx.r.public, ctx.r.private}, version: 2)
+      assert {:error, _} = Trust.follows(legacy, v1)
+    end
+
+    test "follows/2: the first tiered root after a legacy one needs both flavours", ctx do
+      {legacy_pub, _} = ctx.key
+
+      v1 = %{
+        "version" => 1,
+        "keys" => %{
+          ChainTest.Signed.keyid(ctx.key) => %{
+            "type" => "ed25519",
+            "public" => Base.url_encode64(legacy_pub, padding: false)
+          }
+        },
+        "roles" => %{
+          "root" => %{"keyids" => [ChainTest.Signed.keyid(ctx.key)], "threshold" => 1},
+          "batch" => %{"keyids" => [ChainTest.Signed.keyid(ctx.key)], "threshold" => 1}
+        }
+      }
+
+      r2 = Tiered.new(:ed25519)
+      old = %{type: "ed25519", keyid: ChainTest.Signed.keyid(ctx.key), private: elem(ctx.key, 1)}
+      payload = JSON.encode!(Tiered.root(%{root: [r2], intermediate: [ctx.i], version: 2}))
+      entry = fn key, kind -> Tiered.entry(key, Tiered.sig(key, kind, payload)) end
+
+      env =
+        &JSON.encode!(%{
+          "payload" => Base.url_encode64(payload, padding: false),
+          "signatures" => &1
+        })
+
+      both = env.([entry.(r2, :root), entry.(r2, :none), entry.(old, :none)])
+      assert {:ok, %{"version" => 2}} = Trust.follows(both, v1)
+      assert {:error, _} = Trust.follows(env.([entry.(r2, :root), entry.(old, :root)]), v1)
+      assert {:error, _} = Trust.follows(env.([entry.(r2, :none), entry.(old, :none)]), v1)
+    end
+  end
+
   describe "manifest_sha/2" do
     test "names the document the batch's manifests names, under manifests" do
       info = %{manifests: %{"a" => "s1", "b" => "s2"}}

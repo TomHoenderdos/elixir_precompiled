@@ -9,6 +9,8 @@ defmodule ChainTest.Snapshot do
   repository laid out the way `ChainTest.Mirror` serves it:
 
       root.json, batch.json     as served
+      keys/signing.json         the signing key list, as served, when the
+                                source serves one (a tiered root needs it)
       batches/<sequence>.json   the batch's bytes again
       batches/<n>.json          the older batches below, when the portal has them
       <dir>/<name>.json         the manifest the batch names for each Hex dep
@@ -520,6 +522,7 @@ defmodule ChainTest.Snapshot do
   defp fill(staging, source, lock, target, trust_opts, timeout) do
     with {:ok, _} <- download(source, "root.json", staging, timeout, HTTP.max_bytes()),
          {:ok, batch} <- download(source, "batch.json", staging, timeout, HTTP.max_bytes()),
+         :ok <- download_list(source, staging, timeout),
          {:ok, info} <- verify(staging, trust_opts),
          :ok <- write(staging, "batches/#{info.sequence}.json", batch),
          {:ok, deps} <- collect(source, staging, lock, target, info, timeout),
@@ -548,6 +551,15 @@ defmodule ChainTest.Snapshot do
     else
       {:error, why} ->
         {:error, "cannot move the snapshot into #{dir}: #{:file.format_error(why)}"}
+    end
+  end
+
+  # A source that serves no list (a legacy root) is not an error here: the
+  # trust check decides whether the root needs one.
+  defp download_list(source, dir, timeout) do
+    case HTTP.get("#{source}/keys/signing.json", timeout, max_bytes: 65_536) do
+      {:ok, bytes} -> write(dir, "keys/signing.json", bytes)
+      {:error, _} -> :ok
     end
   end
 

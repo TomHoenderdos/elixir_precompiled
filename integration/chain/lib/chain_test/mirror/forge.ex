@@ -6,7 +6,7 @@ defmodule ChainTest.Mirror.Forge do
   @moduledoc """
   Layer 2, a compromised portal (P1-P6, P8, P9): a forged manifest signed
   into a test batch. Only with a test root (`ChainTest.TestKey`): the batch
-  is re-signed by the test batch key and names the forged manifest's sha,
+  is re-signed by the test signing key `s1` and names the forged manifest's sha,
   so every signature and hash the client checks holds, and only its checks
   behind them can refuse.
 
@@ -108,7 +108,7 @@ defmodule ChainTest.Mirror.Forge do
       |> Map.update(key, named, &Map.merge(&1, named))
       |> JSON.encode!()
 
-    {200, TestKey.envelope(test, payload, [:batch])}
+    {200, TestKey.envelope(test, payload, [:s1])}
   end
 
   def transform(path, bytes, %{forge: kind, case: %{snapshot: snap}}) do

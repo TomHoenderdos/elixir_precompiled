@@ -101,9 +101,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
     id: "N5-manifest-500",
     description:
       "The mirror answers 500 for jason's manifest: the client compiles jason and says why.",
-    transform:
-      {ChainTest.Mirror.Status,
-       %{paths: ["manifests/jason.json"], status: 500}},
+    transform: {ChainTest.Mirror.Status, %{paths: ["manifests/jason.json"], status: 500}},
     client: %{default: :snapshot, deps: %{jason: {:miss, "manifest unavailable: Status 500"}}},
     harness: %{"build/hit:jason" => :fail}
   },
@@ -399,9 +397,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
     gate: "C0",
     description:
       "The cache holds every file of every build, jason's manifest is not served: jason is not installed from the cache.",
-    transform:
-      {ChainTest.Mirror.Status,
-       %{paths: ["manifests/jason.json"], status: 404}},
+    transform: {ChainTest.Mirror.Status, %{paths: ["manifests/jason.json"], status: 404}},
     setup: {ChainTest.Conformance.Setup.Cache, %{plant: :all_files}},
     client: %{default: :snapshot, deps: %{jason: {:miss, "no manifest"}}},
     harness: %{},
@@ -592,7 +588,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
       }),
       Map.merge(l2_refused.("batch signature invalid"), %{
         id: "T2",
-        description: "The batch signed by a key the root's batch role does not name: refused.",
+        description: "The batch signed by a key the signing key list does not name: refused.",
         transform: {ChainTest.Mirror.TestBatch, %{signers: [:outside]}}
       }),
       # T3-duplicated's gate: the same root accepts two distinct keys.
@@ -600,16 +596,16 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
       |> Map.merge(%{
         id: "T3-pair",
         description:
-          "Under the threshold-2 root, the batch signed by both of its batch keys: accepted, so T3-duplicated's refusal is the duplicate's.",
-        transform: {ChainTest.Mirror.TestBatch, %{signers: [:pair_a, :pair_b]}},
+          "Under the threshold-2 root, the signing key list signed by both of its intermediate keys: accepted, so T3-duplicated's refusal is the duplicate's.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l1_pair}},
         client_config: %{root: {:test_root, :threshold_2}}
       }),
       # Threshold counted per key id: one key's signature twice is one.
-      Map.merge(l2_refused.("batch signature invalid"), %{
+      Map.merge(l2_refused.("signing key list signature invalid"), %{
         id: "T3-duplicated",
         description:
-          "Under a root whose batch role needs two signatures, the batch carries one key's signature twice: refused.",
-        transform: {ChainTest.Mirror.TestBatch, %{signers: [:pair_a, :pair_a]}},
+          "Under a root whose intermediate role needs two signatures, the signing key list carries one key's signature twice: refused.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l1_twice}},
         client_config: %{root: {:test_root, :threshold_2}},
         gate: "T3-pair"
       }),
@@ -619,16 +615,16 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
       |> Map.merge(%{
         id: "T7-chained",
         description:
-          "The mirror serves a root v2 that v1 signed, and a batch only v2's key signed: v2 is adopted, the batch accepted.",
-        transform: {ChainTest.Mirror.TestBatch, %{root: :rotated, signers: [:rotated]}}
+          "The mirror serves a root v2 that v1 signed, and a signing key list only v2's intermediate key signed: v2 is adopted, the batch accepted.",
+        transform: {ChainTest.Mirror.TestBatch, %{root: :rotated, list: :l_i2}}
       }),
-      l2_refused.("batch signature invalid")
+      l2_refused.("signing key list signature invalid")
       |> Map.merge(%{
         id: "T7",
         gate: "T7-chained",
         description:
-          "The mirror serves a root v2 that v1 did not sign, and a batch only v2's key signed: v2 is not adopted, the batch refused.",
-        transform: {ChainTest.Mirror.TestBatch, %{root: :unchained, signers: [:unchained]}}
+          "The mirror serves a root v2 that v1 did not sign, and a signing key list only v2's intermediate key signed: v2 is not adopted, the list and every dependency refused.",
+        transform: {ChainTest.Mirror.TestBatch, %{root: :unchained, list: :l_i2}}
       })
       |> Map.update!(:after, &Map.put(&1, :root_version, :absent)),
       Map.merge(l2_refused.("batch lifetime"), %{
@@ -669,17 +665,17 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
       |> Map.merge(%{
         id: "R17",
         description:
-          "The client adopted root v2 earlier; the mirror serves only v1 and a batch v2's key signed: v2 is kept, the batch accepted.",
-        transform: {ChainTest.Mirror.TestBatch, %{signers: [:rotated]}},
+          "The client adopted root v2 earlier; the mirror serves only v1 and a signing key list only v2's intermediate key signed: v2 is kept, the batch accepted.",
+        transform: {ChainTest.Mirror.TestBatch, %{list: :l_i2}},
         setup: {ChainTest.Conformance.Setup.AdoptedRoot, %{}}
       }),
       # Known gap, pinned: the client cannot learn of a rotation it is not
-      # shown, so a fresh home keeps trusting the shipped root's batch key.
+      # shown, so a fresh home keeps trusting the shipped root's intermediate key.
       l2_accepted.(Map.put(fresh, :root_version, :absent))
       |> Map.merge(%{
         id: "R18",
         description:
-          "Known gap, pinned: a fresh home, the mirror withholds every newer root (root.json a 404) and serves a batch the shipped root's key signed: the shipped root is used and the batch accepted.",
+          "Known gap, pinned: a fresh home, the mirror withholds every newer root (root.json a 404) and serves a signing key list the shipped root's intermediate key signed: the shipped root is used and the batch accepted.",
         transform: {ChainTest.Mirror.TestBatch, %{root: :withheld}}
       }),
       # Client 1.0: the root walk, the expired root in use, root dates.
@@ -687,8 +683,8 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
       |> Map.merge(%{
         id: "R21",
         description:
-          "The client's shipped test root expired a month ago; the mirror serves a v2 that v1 signed and a batch only v2's key signed: v2 is adopted, the batch accepted.",
-        transform: {ChainTest.Mirror.TestRoots, %{root: :rotated_v2, signers: [:rotated]}},
+          "The client's shipped test root expired a month ago; the mirror serves a v2 that v1 signed and a signing key list only v2's intermediate key signed: v2 is adopted, the batch accepted.",
+        transform: {ChainTest.Mirror.TestRoots, %{root: :rotated_v2, list: :l_i2}},
         client_config: %{root: {:test_root, :v1_expired}}
       }),
       l2_refused.("root document at ")
@@ -697,7 +693,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
         gate: "R21",
         description:
           "As R21, but the served v2 has expired too: not adopted, every dependency refused for the expired root.",
-        transform: {ChainTest.Mirror.TestRoots, %{root: :expired_v2, signers: [:rotated]}},
+        transform: {ChainTest.Mirror.TestRoots, %{root: :expired_v2, list: :l_i2}},
         client_config: %{root: {:test_root, :v1_expired}}
       })
       |> Map.update!(:after, &Map.put(&1, :root_version, :absent)),
@@ -705,20 +701,20 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
       |> Map.merge(%{
         id: "R22",
         description:
-          "The mirror serves roots/2.json (the root keys change), roots/3.json (signed by v2's root key only) and root.json = v3, and a batch only v3's key signed: the client walks to v3 and accepts the batch.",
+          "The mirror serves roots/2.json (the root keys change), roots/3.json (signed by v2's root key only) and root.json = v3, and a signing key list only v3's intermediate key signed: the client walks to v3 and accepts the batch.",
         transform:
           {ChainTest.Mirror.TestRoots,
-           %{root: :chain_v3, roots: %{2 => :chain_v2, 3 => :chain_v3}, signers: [:c3]}}
+           %{root: :chain_v3, roots: %{2 => :chain_v2, 3 => :chain_v3}, list: :l_i2}}
       }),
-      l2_refused.("batch signature invalid")
+      l2_refused.("signing key list signature invalid")
       |> Map.merge(%{
         id: "R22-gap",
         gate: "R22",
         description:
-          "As R22 with roots/2.json withheld (404): the walk cannot start, v3 is not adopted, the batch refused.",
+          "As R22 with roots/2.json withheld (404): the walk cannot start, v3 is not adopted, the list and every dependency refused.",
         transform:
           {ChainTest.Mirror.TestRoots,
-           %{root: :chain_v3, roots: %{2 => :withheld, 3 => :chain_v3}, signers: [:c3]}}
+           %{root: :chain_v3, roots: %{2 => :withheld, 3 => :chain_v3}, list: :l_i2}}
       })
       |> Map.update!(:after, &Map.put(&1, :root_version, :absent)),
       l2_accepted.(Map.put(fresh, :root_version, 3))
@@ -729,15 +725,15 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
           "As R22 with an expired roots/2.json: an expired intermediate root does not stop the walk; v3 is adopted, the batch accepted.",
         transform:
           {ChainTest.Mirror.TestRoots,
-           %{root: :chain_v3, roots: %{2 => :chain_v2_expired, 3 => :chain_v3}, signers: [:c3]}}
+           %{root: :chain_v3, roots: %{2 => :chain_v2_expired, 3 => :chain_v3}, list: :l_i2}}
       }),
-      l2_refused.("batch signature invalid")
+      l2_refused.("signing key list signature invalid")
       |> Map.merge(%{
         id: "T11",
         gate: "R17",
         description:
-          "The client adopted v2, which rotated the batch key; the mirror serves v1 and a batch only v1's batch key signed: refused, root version 2 kept.",
-        transform: {ChainTest.Mirror.TestBatch, %{signers: [:batch]}},
+          "The client adopted v2, which replaced the intermediate key; the mirror serves v1 and a signing key list only v1's intermediate key signed: refused, root version 2 kept.",
+        transform: {ChainTest.Mirror.TestBatch, %{signers: [:s1]}},
         setup: {ChainTest.Conformance.Setup.AdoptedRoot, %{}}
       })
       |> Map.update!(:after, &Map.put(&1, :root_version, 2)),
@@ -745,43 +741,43 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
       |> Map.merge(%{
         id: "T12-pair",
         description:
-          "Under a test root whose root role needs 2 of 3 keys, a v2 two of them signed and a batch v2's key signed: v2 adopted, the batch accepted.",
-        transform: {ChainTest.Mirror.TestRoots, %{root: :t12_two, signers: [:rotated]}},
+          "Under a test root whose root role needs 2 of 3 keys, a v2 two of them signed and a signing key list v2's intermediate key signed: v2 adopted, the batch accepted.",
+        transform: {ChainTest.Mirror.TestRoots, %{root: :t12_two, list: :l_i2}},
         client_config: %{root: {:test_root, :root_threshold_2}}
       }),
-      l2_refused.("batch signature invalid")
+      l2_refused.("signing key list signature invalid")
       |> Map.merge(%{
         id: "T12",
         gate: "T12-pair",
         description:
-          "As T12-pair, the v2 signed by one of the three root keys only: not adopted, the batch refused.",
-        transform: {ChainTest.Mirror.TestRoots, %{root: :t12_one, signers: [:rotated]}},
+          "As T12-pair, the v2 signed by one of the three root keys only: not adopted, the list and every dependency refused.",
+        transform: {ChainTest.Mirror.TestRoots, %{root: :t12_one, list: :l_i2}},
         client_config: %{root: {:test_root, :root_threshold_2}}
       })
       |> Map.update!(:after, &Map.put(&1, :root_version, :absent)),
       Map.merge(l2_refused.("batch sequence"), %{
         id: "T13-floor",
         description:
-          "The client's floor sits far above the snapshot's sequence, set under v1's batch role; the mirror serves v1's batch: refused as older.",
-        transform: {ChainTest.Mirror.TestBatch, %{signers: [:batch]}},
+          "The client's floor sits far above the snapshot's sequence, set by signing key s1; the mirror serves list 1 (s1 active) and a batch s1 signed: refused as older.",
+        transform: {ChainTest.Mirror.TestBatch, %{signers: [:s1]}},
         setup: {ChainTest.Conformance.Setup.ScopedFloor, %{}}
       }),
-      l2_accepted.(Map.put(fresh, :root_version, 2))
+      l2_accepted.(fresh)
       |> Map.merge(%{
         id: "T13",
         gate: "T13-floor",
         description:
-          "The same floor; the mirror serves a root that rotates the batch role and a batch the new key signed at the snapshot's sequence: accepted, the old role's floor does not bind the new role.",
-        transform: {ChainTest.Mirror.TestBatch, %{root: :rotated, signers: [:rotated]}},
+          "The same floor; the mirror serves a list that revokes s1 for s2 and a batch s2 signed at the snapshot's sequence: accepted, the revoked key's floor does not bind the new key.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l3, signers: [:s2]}},
         setup: {ChainTest.Conformance.Setup.ScopedFloor, %{}}
       }),
-      l2_refused.("batch signature invalid")
+      l2_refused.("signing key list signature invalid")
       |> Map.merge(%{
         id: "T14",
         gate: "T7-chained",
         description:
-          "A v2 that v1 signed, but expiring 100 years after its issue: refused by the 400-day cap, not adopted, the batch v2's key signed refused.",
-        transform: {ChainTest.Mirror.TestRoots, %{root: :long_v2, signers: [:rotated]}}
+          "A v2 that v1 signed, but expiring 100 years after its issue: refused by the 400-day cap, not adopted, the list v2's intermediate key signed refused.",
+        transform: {ChainTest.Mirror.TestRoots, %{root: :long_v2, list: :l_i2}}
       })
       |> Map.update!(:after, &Map.put(&1, :root_version, :absent)),
       forged.(
