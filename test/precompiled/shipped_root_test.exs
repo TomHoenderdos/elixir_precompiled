@@ -7,9 +7,9 @@ defmodule Precompiled.ShippedRootTest do
   alias Precompiled.Fixture, as: F
   alias Precompiled.Trust
   @moduletag :tmp_dir
-  # Needs the shipped root to verify under this client's rules: excluded
-  # while priv/precompiled/root.json is not yet a tiered root (test_helper.exs).
-  @moduletag :shipped_root
+  # Tests tagged :shipped_root need the shipped root to verify under this
+  # client's rules: excluded while priv/precompiled/root.json is not yet a
+  # tiered root (test_helper.exs).
 
   @shipped Path.expand("../../priv/precompiled/root.json", __DIR__)
   @portal_roots Path.expand("../fixtures/portal_roots", __DIR__)
@@ -78,12 +78,14 @@ defmodule Precompiled.ShippedRootTest do
   # Any committed root may be shipped: a portal re-sign needs no client
   # release, only a copy of the new root here. The release check below keeps
   # the shipped root fresh.
+  @tag :shipped_root
   test "the shipped root is a committed root, and the client walks from it to the newest", %{
     tmp_dir: dir
   } do
     assert :ok == check_shipped(@shipped, @portal_roots, dir)
   end
 
+  @tag :shipped_root
   test "the shipped root verifies under itself and is unexpired", %{tmp_dir: dir} do
     config = %{
       source: "https://example.invalid/api/precompiled",
@@ -105,6 +107,7 @@ defmodule Precompiled.ShippedRootTest do
   end
 
   # The portal's chain, folded by this client's own walk.
+  @tag :shipped_root
   test "the client walks the portal's chain from root 1 to the newest", %{tmp_dir: dir} do
     vs = portal_roots()
     envs = Map.new(vs, &{&1, :json.decode(File.read!(Path.join(@portal_roots, "#{&1}.json")))})

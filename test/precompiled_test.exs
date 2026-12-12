@@ -2454,7 +2454,8 @@ defmodule PrecompiledTest do
       assert Path.wildcard(Path.join([opts[:dir], ".trust", "**", "root_checked"])) == []
 
       # Online, the source serves a fresh root that chains from the
-      # expired one, and the batch is signed under it.
+      # expired one; the batch verifies under the list its intermediate
+      # role signs.
       k3 = new_key()
       root3 = Fixture.root_payload(k3.keyid, k3.public, Fixture.in_a_year(), 3)
       Fixture.serve_root(f, Fixture.sign(root3, [k2, k3], :root))

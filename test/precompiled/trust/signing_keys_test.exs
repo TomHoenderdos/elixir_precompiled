@@ -287,7 +287,7 @@ defmodule Precompiled.Trust.SigningKeysTest do
     assert SigningKeys.verify(body(ctx), legacy, 0, @now) == @invalid
   end
 
-  test "a batch role in the root is ignored", ctx do
+  test "a batch role in the root names no signing key", ctx do
     root =
       TestKeys.root(%{
         version: 3,
