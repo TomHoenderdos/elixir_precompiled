@@ -34,7 +34,7 @@ defmodule ChainTest.TestKeyTest do
 
   # Whether `envelope` carries a valid signature by every key id in `ids`,
   # each key taken from `root`'s keys.
-  @prefixes %{root: "precompiled-root\n", signing_keys: "precompiled-signing-keys\n"}
+  @prefixes %{root: "precompiled-root\n", signing_keys: "precompiled-signing-keys\n", none: ""}
 
   # Whether `envelope` carries a valid signature over `kind`'s prefix by
   # every key id in `ids`, each key taken from `root`'s keys.
@@ -323,5 +323,96 @@ defmodule ChainTest.TestKeyTest do
     refute match?({:ok, _}, Trust.follows(test.roots.chain_v3, v1))
     assert payload.(test.roots.long_v2)["expires"] > payload.(test.roots.long_v2)["issued"]
     assert File.exists?(Path.join(l2.snapshot.dir, "roots/3.json"))
+  end
+
+  test "the intermediate rotation roots: each follows its predecessor, names what it says",
+       %{l2: l2} do
+    test = l2.snapshot.test
+    now = DateTime.utc_now()
+    root = fn name -> elem(decode(test.roots[name]), 0) end
+    ids = fn names -> Enum.map(names, &TestKey.keyid(test, &1)) |> Enum.sort() end
+    inter = fn name -> Enum.sort(role(root.(name), "intermediate")["keyids"]) end
+    list = &TestKey.list!(test, &1)
+
+    assert {:ok, _} = Trust.follows(test.roots.i_both_v2, l2.root_v1)
+    assert inter.(:i_both_v2) == ids.([:i1, :i2])
+    assert {:ok, _} = Trust.verify_list(list.(:l1), root.(:i_both_v2), now)
+    assert {:ok, _} = Trust.verify_list(list.(:l_i2), root.(:i_both_v2), now)
+
+    assert {:ok, _} = Trust.follows(test.roots.i2_only_v3, root.(:i_both_v2))
+    assert root.(:i2_only_v3)["version"] == 3
+    assert root.(:i2_only_v3)["min_signing_keys_version"] == 2
+    assert inter.(:i2_only_v3) == ids.([:i2])
+    assert {:ok, _} = Trust.verify_list(list.(:l_i2), root.(:i2_only_v3), now)
+    assert {:error, _} = Trust.verify_list(list.(:l1), root.(:i2_only_v3), now)
+
+    assert {:ok, _} = Trust.follows(test.roots.i2_only_v2_wrong, l2.root_v1)
+    assert {:error, _} = Trust.verify_list(list.(:l1), root.(:i2_only_v2_wrong), now)
+
+    assert {:ok, _} = Trust.follows(test.roots.recovery_v2, l2.root_v1)
+    assert root.(:recovery_v2)["min_signing_keys_version"] == 1_000_001
+    assert {:error, _} = Trust.verify_list(list.(:l_i1_high), root.(:recovery_v2), now)
+    assert {:error, why} = Trust.verify_list(list.(:l_i2), root.(:recovery_v2), now)
+    assert why =~ "older than"
+  end
+
+  test "unprefixed_v2 is the root key's signature without the root prefix: never a root",
+       %{l2: l2} do
+    test = l2.snapshot.test
+    [root_key] = role(l2.root_v1, "root")["keyids"]
+    {v2, _, _} = decode(test.roots.unprefixed_v2)
+
+    assert signed_by?(test.roots.unprefixed_v2, l2.root_v1, [root_key], :none)
+    refute signed_by?(test.roots.unprefixed_v2, l2.root_v1, [root_key], :root)
+    assert {:error, _} = Trust.self_verify(test.roots.unprefixed_v2)
+    assert {:error, _} = Trust.follows(test.roots.unprefixed_v2, l2.root_v1)
+    assert role(v2, "intermediate")["keyids"] == [TestKey.keyid(test, :i2)]
+  end
+
+  test "shared_v2 names v1's state dir; shared_v3 follows v2 and never v1", %{l2: l2} do
+    test = l2.snapshot.test
+    {v2, _, _} = decode(test.roots.shared_v2)
+    {v3, _, _} = decode(test.roots.shared_v3)
+    root_key = TestKey.keyid(test, :root)
+    new_key = TestKey.keyid(test, :r_new)
+
+    assert root_key < new_key
+    assert Enum.sort(role(v2, "root")["keyids"]) == [root_key, new_key]
+    assert role(v3, "root")["keyids"] == [new_key]
+    assert role(v3, "intermediate")["keyids"] == [TestKey.keyid(test, :i2)]
+
+    assert {:ok, _} = Trust.follows(test.roots.shared_v2, l2.root_v1)
+    assert {:ok, _} = Trust.follows(test.roots.shared_v3, v2)
+    assert {:error, _} = Trust.follows(test.roots.shared_v3, l2.root_v1)
+
+    assert File.read!(l2.roots.shared_v2) == test.roots.shared_v2
+    source = "http://127.0.0.1:1"
+
+    assert ChainTest.Conformance.Setup.state_dir("/h", source, l2.roots.v1) ==
+             ChainTest.Conformance.Setup.state_dir("/h", source, l2.roots.shared_v2)
+  end
+
+  test ":root_batch_signer signs once each with the root key and i1, over the batch prefix",
+       %{l2: l2} do
+    test = l2.snapshot.test
+    envelope = TestKey.envelope(test, "x", [:root_batch_signer])
+    assert [%{"keyid" => a}, %{"keyid" => b}] = elem(decode(envelope), 2)
+    assert [a, b] == [TestKey.keyid(test, :root), TestKey.keyid(test, :i1)]
+    assert :root_batch_signer in TestKey.signer_names()
+
+    # Under the list that marks both keys active, neither counts.
+    list = TestKey.list!(test, :l_root_key)
+    batch = TestKey.envelope(test, test.payload, [:root_batch_signer])
+
+    assert {:error, "batch signature invalid"} =
+             Trust.verify_batch(batch, list, l2.root_v1, DateTime.utc_now())
+
+    assert {:ok, _} =
+             Trust.verify_batch(
+               TestKey.envelope(test, test.payload, [:s1]),
+               list,
+               l2.root_v1,
+               DateTime.utc_now()
+             )
   end
 end

@@ -118,6 +118,24 @@ defmodule ChainTest.Conformance.CaseTest do
       end
     end
 
+    test "every case whose hits are :refused names a client refusal reason" do
+      {:ok, cases} = Case.load(Path.join(ChainTest.CLI.root(), "conformance/cases.exs"))
+
+      refused =
+        Enum.filter(cases, fn c ->
+          Enum.any?(c.harness, fn {k, v} ->
+            String.starts_with?(k, "build/hit:") and v == :refused
+          end)
+        end)
+
+      assert length(refused) >= 30
+
+      for c <- refused do
+        assert {:fail, reason} = c.client.default, c.id
+        assert ChainTest.Build.refusal?(reason), "#{c.id}: #{reason} is no client refusal"
+      end
+    end
+
     # {name, key, value}: the case with `key` set to `value` (`:delete` removes it).
     for {name, key, value} <- [
           {"an unknown key", :expected, :pass},

@@ -74,7 +74,9 @@ defmodule ChainTest.Build do
     "signing key list signature invalid",
     "signing key list version",
     "signing key list expired at",
-    "signing key list expires too far ahead"
+    "signing key list expires too far ahead",
+    # The shipped (or last adopted) root expired or unreadable.
+    "root document at "
   ]
 
   # Variables that would point the fixture build somewhere else, or turn

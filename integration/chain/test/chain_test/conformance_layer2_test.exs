@@ -277,6 +277,37 @@ defmodule ChainTest.ConformanceLayer2Test do
     end
   end
 
+  describe "roots_kept" do
+    test "judged on the versions the case's own roots.json holds after the build", ctx do
+      kept = Map.merge(@l2_t0, %{id: "R29-x", after: %{roots_kept: [2, 3]}})
+      lacking = Map.merge(@l2_pair, %{id: "R29-y", after: %{roots_kept: [2, 3]}})
+      cases!(ctx.opts, [@l2_t0, kept, lacking])
+
+      # The threshold-2 root's home keeps v3 only.
+      plant = fn input ->
+        if input.client_config do
+          root = input.client_config.root
+          versions = if root == ctx.l2.roots.threshold_2, do: [3], else: [3, 2]
+          {:ok, dir} = Setup.state_dir(input.home, input.source, root)
+          File.mkdir_p!(dir)
+          key = Signed.key()
+          envs = for v <- versions, do: JSON.decode!(Signed.envelope(~s({"version":#{v}}), [key]))
+          File.write!(Path.join(dir, "roots.json"), JSON.encode!(envs))
+        end
+      end
+
+      {verdicts, _} = Conformance.run(ctx.opts, steps(self(), ctx.snapshot, ctx.l2, plant: plant))
+
+      assert [
+               %Result{check: "L2-T0", class: :pass},
+               %Result{check: "R29-x", class: :pass},
+               %Result{check: "R29-y", class: :fail, detail: d}
+             ] = verdicts
+
+      assert d =~ "roots_kept" and d =~ "[2]"
+    end
+  end
+
   describe "isolation" do
     test "a real-root case whose config or environment names a test root fails", ctx do
       named = %{@t0 | id: "T0-root"} |> Map.put(:client_config, %{root: ctx.l2.roots.v1})

@@ -6,9 +6,9 @@ defmodule ChainTest.Mirror.Layer2Test do
   use ExUnit.Case, async: true
 
   alias ChainTest.Conformance.Setup
-  alias ChainTest.Conformance.Setup.{AdoptedRoot, ScopedFloor, StoredList}
+  alias ChainTest.Conformance.Setup.{AdoptedRoot, ScopedFloor, SharedHome, StoredList}
   alias ChainTest.{Layer2Fixture, Synthetic, TestKey, Trust}
-  alias ChainTest.Mirror.{Forge, TestBatch, TestKeyList, TestRoots, Transform}
+  alias ChainTest.Mirror.{Forge, KmsShaped, TestBatch, TestKeyList, TestRoots, Transform}
 
   @moduletag :tmp_dir
 
@@ -521,6 +521,106 @@ defmodule ChainTest.Mirror.Layer2Test do
       assert StoredList.test_root_only?()
       ctx = %{source: "http://127.0.0.1:1", root: "/nonexistent", mirrors: []}
       assert {:error, _} = Setup.run({StoredList, %{list: :l1}}, tmp, Map.put(snap, :case, ctx))
+    end
+  end
+
+  describe "KmsShaped" do
+    test "the batch re-signed by s1 until its DER signature has the length asked for",
+         %{s: s, l2: l2, batch: batch} do
+      {real, _} = decode(batch)
+      list = TestKey.list!(s.test, :l1)
+
+      for n <- 70..72 do
+        {200, out} = KmsShaped.transform("batch.json", batch, args(s, %{der_bytes: n}))
+        assert KmsShaped.der_bytes(out) == n
+        {payload, [kid]} = decode(out)
+        assert payload == real
+        assert kid == TestKey.keyid(s.test, :s1)
+        assert {:ok, _} = Trust.verify_batch(out, list, l2.root_v1, DateTime.utc_now()), "#{n}"
+      end
+
+      assert {200, "m"} ==
+               KmsShaped.transform("manifests/jason.json", "m", args(s, %{der_bytes: 70}))
+    end
+
+    test "args and the real root", %{snap: snap, batch: batch} do
+      for n <- 70..72, do: assert(Transform.valid?({KmsShaped, %{der_bytes: n}}))
+
+      for bad <- [%{}, %{der_bytes: 69}, %{der_bytes: 73}, %{der_bytes: 70, typo: 1}],
+          do: refute(Transform.valid?({KmsShaped, bad}), inspect(bad))
+
+      assert KmsShaped.test_root_only?()
+
+      assert_raise ArgumentError, fn ->
+        KmsShaped.transform("batch.json", batch, args(snap, %{der_bytes: 70}))
+      end
+    end
+  end
+
+  describe "TestBatch list_from_batch" do
+    test "keys/signing.json is the test batch envelope; it is no list", %{s: s, l2: l2} do
+      a = args(s, %{list_from_batch: true})
+      served = File.read!(Path.join(s.dir, "batch.json"))
+      assert {200, ^served} = TestBatch.transform("keys/signing.json", "l1", a)
+      assert {:error, _} = Trust.verify_list(served, l2.root_v1, DateTime.utc_now())
+
+      assert Transform.valid?({TestBatch, %{list_from_batch: true}})
+      refute Transform.valid?({TestBatch, %{list_from_batch: false}})
+      refute Transform.valid?({TestBatch, %{list_from_batch: true, list: :l1}})
+    end
+  end
+
+  describe "TestKeyList and TestRoots with A6 args" do
+    test "root_batch_signer re-signs the batch with the root key and i1", %{s: s, batch: batch} do
+      a = args(s, %{list: :l_root_key, signers: [:root_batch_signer]})
+      assert Transform.valid?({TestKeyList, %{list: :l_root_key, signers: [:root_batch_signer]}})
+      {200, out} = TestKeyList.transform("batch.json", batch, a)
+      {_, kids} = decode(out)
+      assert kids == [TestKey.keyid(s.test, :root), TestKey.keyid(s.test, :i1)]
+    end
+
+    test "every new chain root is a TestRoots root" do
+      for root <-
+            ~w(i_both_v2 i2_only_v3 i2_only_v2_wrong recovery_v2 unprefixed_v2 shared_v2 shared_v3)a,
+          do: assert(Transform.valid?({TestRoots, %{root: root, list: :l1}}), inspect(root))
+    end
+  end
+
+  describe "SharedHome" do
+    setup %{tmp_dir: tmp, l2: l2} do
+      home = Path.join(tmp, "home")
+      File.mkdir_p!(home)
+      ctx = %{source: "http://127.0.0.1:1", root: l2.roots.v1, mirrors: []}
+      {:ok, dir} = Setup.state_dir(home, ctx.source, ctx.root)
+      %{home: home, ctx: ctx, dir: dir}
+    end
+
+    test "the named roots in order, and the highest version adopted", %{s: s} = c do
+      args = %{roots: [:shared_v2, :shared_v3]}
+      assert :ok = Setup.run({SharedHome, args}, c.home, Map.put(s, :case, c.ctx))
+      envs = JSON.decode!(File.read!(Path.join(c.dir, "roots.json")))
+      assert envs == Enum.map([s.test.roots.shared_v2, s.test.roots.shared_v3], &JSON.decode!/1)
+      assert File.read!(Path.join(c.dir, "root_version")) == "3"
+      refute File.exists?(Path.join(c.dir, "state"))
+    end
+
+    test "the case with the other shipped root names the same state dir", %{s: s, l2: l2} = c do
+      ctx = %{c.ctx | root: l2.roots.shared_v2}
+      assert :ok = Setup.run({SharedHome, %{roots: [:shared_v3]}}, c.home, Map.put(s, :case, ctx))
+      assert File.read!(Path.join(c.dir, "root_version")) == "3"
+    end
+
+    test "args and the real root", %{snap: snap, tmp_dir: tmp} do
+      assert Setup.valid?({SharedHome, %{roots: [:shared_v3]}})
+      refute Setup.valid?({SharedHome, %{roots: []}})
+      refute Setup.valid?({SharedHome, %{roots: [:v1]}})
+      refute Setup.valid?({SharedHome, %{roots: [:shared_v3], typo: 1}})
+      refute Setup.valid?({SharedHome, %{}})
+      assert SharedHome.test_root_only?()
+      ctx = %{source: "http://127.0.0.1:1", root: "/nonexistent", mirrors: []}
+
+      assert {:error, _} =
+               Setup.run({SharedHome, %{roots: [:shared_v3]}}, tmp, Map.put(snap, :case, ctx))
     end
   end
 end

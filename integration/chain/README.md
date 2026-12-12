@@ -223,7 +223,9 @@ The intermediate role signs the signing key list (over
 `precompiled-batch\n`). Test roots: `:v1` (root key `root`, intermediate
 key `i1`, threshold 1), `:threshold_2` (intermediate keys `i1` and `i2`,
 both needed), `:v1_expired` (`:v1`'s keys, expired a month ago) and
-`:root_threshold_2` (a root role of three keys, two needed). The copy also
+`:root_threshold_2` (a root role of three keys, two needed) and
+`:shared_v2` (a later release's shipped root: root keys `root` and `r_new`,
+the smallest key id still `root`'s, so it names v1's state dir). The copy also
 serves `roots/1.json` to `roots/3.json` (v1, then a v2 and a v3 that each
 change the root key), and its `root.json` stays v1. Its
 `keys/signing.json` is the list `:l1` (version 1, `s1` active, signed by
@@ -251,9 +253,16 @@ living 30 days unless named otherwise:
 | `:l1_pair` | `:l1`'s payload signed by `i1` and `i2` |
 | `:l1_twice` | `:l1`'s payload signed by `i1` twice |
 
-Every test v2 and v3 root but `chain_v2` names `i2` as its intermediate
-key, so a batch reaches a client under it only when the client adopted
-that root: the rows that rotate a root serve `:l_i2`.
+Every test v2 and v3 root but `chain_v2`, `i_both_v2` and `shared_v2`
+names `i2` as its intermediate key, so a batch reaches a client under it
+only when the client adopted that root: the rows that rotate a root serve
+`:l_i2`. The intermediate rotation (R27, T18, T19) uses `i_both_v2` (`i1`
+and `i2`), `i2_only_v3` (`i2`, `min_signing_keys_version` 2),
+`i2_only_v2_wrong` (`i2` while the list is still `i1`'s) and `recovery_v2`
+(`i2`, `min_signing_keys_version` 1,000,001); T24 serves `unprefixed_v2`,
+signed by `root` without the root prefix; R29 serves `shared_v2` and
+`shared_v3` (`r_new` alone, intermediate `i2`, signed by `r_new` only, so
+it follows v2 and never v1).
 
 The control `L2-T0` (identity under `:v1`) must show the same hits as T0
 before any other layer-2 case is judged: if it does not pass, the client is
@@ -267,12 +276,17 @@ The layer-2 transforms and setup sign with the test keys, so a case file
 using them without a test root is refused:
 `ChainTest.Mirror.TestBatch` (the batch re-signed at request time:
 `signers`, the keys that sign it, repeats kept (`:s1`, the default, `:s2`,
-`:s3`, `:outside`); `prefix: :batch | :signing_keys | :none`, the kind its
+`:s3`, `:outside`, `:root_batch_signer`: `root` and `i1` each once over
+the batch prefix); `prefix: :batch | :signing_keys | :none`, the kind its
 signatures are made over; `issued_ahead: s`, issued
 `s` seconds after the request; `lifetime: s`; `root: :unchained` (a v2 root
 v1 did not sign), `:rotated` (the v2 v1 did sign) or `:withheld`
 (`root.json` a 404); `list`, the signing key list `keys/signing.json`
-serves), `ChainTest.Mirror.TestKeyList` (`list`, a signing key list
+serves; `list_from_batch: true`, the test batch envelope served as
+`keys/signing.json`, a cross-kind replay), `ChainTest.Mirror.KmsShaped`
+(`der_bytes: 70 | 71 | 72`, the batch re-signed by `s1` until its DER
+signature has that length, as a cloud key service returns them, T25),
+`ChainTest.Mirror.TestKeyList` (`list`, a signing key list
 served at `keys/signing.json`, or at `batch.json` with `at: "batch.json"`,
 a cross-kind replay; `signers`, the batch re-signed by those keys),
 `ChainTest.Mirror.Forge` (`forge: kind`, a forged manifest for jason signed
@@ -293,7 +307,12 @@ client that already adopted the rotated root v2, R17),
 by the signing key `s1`: `state` and `state_keys`, T13) and
 `ChainTest.Conformance.Setup.StoredList` (a warm home: `list`, the signing
 key list a run before stored; `signers`, that run's batch signers, whose
-keyids and the snapshot's sequence it also leaves as the floor). R18 pins a known gap: a
+keyids and the snapshot's sequence it also leaves as the floor) and
+`ChainTest.Conformance.Setup.SharedHome` (`roots`, the test roots another
+client release left in `roots.json` of a home it shares with the case's
+client, `root_version` the highest of them, R29; the post-condition
+`roots_kept` names the versions `roots.json` must still hold after the
+build). R18 pins a known gap: a
 fresh home cannot learn of a rotation the mirror withholds. P7, a forged
 entry for this target carrying another target's `.so`, is known, not
 testable: the client trusts the signed claim, and only the device smoke
@@ -403,6 +422,17 @@ What the cases test, one row per vector; case ids name these rows. Layer
 | T12 | A root role that needs 2 of 3 keys; a new root signed by one of them | not adopted; its batch refused (gate: signed by two, adopted) |
 | T13 | A sequence floor pushed high by one signing key, then a list that revokes it for another, or adds another beside it | revoked: the new key's batches are accepted from their own sequence; added: the floor still binds (gate: the same floor with the key still active refuses) |
 | T14 | A new root signed by the old root's key but living 100 years | refused by the 400-day cap; the list only its intermediate key signed refused |
+| T15 | Cross-kind replay: a signing key list served as `batch.json`, or a batch envelope served as `keys/signing.json` | refused: each kind verifies only over its own prefix |
+| T16 | A list of the stored list's version with another payload | refused with a warning; the stored list used |
+| T17 | A batch signed only by a key the list marks revoked | refused |
+| T18 | A root that names only a new intermediate key while the list is still the old key's (the wrong rotation order) | a miss, never a false hit |
+| T19 | After an intermediate key compromise: the recovery root names a new intermediate key and raises `min_signing_keys_version`; the attacker's list of a huge version | refused; the old list pins nothing |
+| T20 | A batch signed by a P-256 key no list names | refused |
+| T21 | A list that marks the root key and the intermediate key active, and a batch they signed | refused: a key the root names is never a signing key (gate: the same list and an `s1` batch accepted) |
+| T22 | A list envelope with 17 signature entries, one of them valid | refused: more than 16 entries sign nothing |
+| T23 | A list over 65,536 bytes | refused, never read past the cap |
+| T24 | A tiered root the root key signed without the root prefix | not adopted |
+| T25 | P-256 batch signatures of 70 and 71 DER bytes, as a cloud key service returns them | accepted |
 | M1 | Manifest bytes that differ from the hash the batch names | refused, nothing installed |
 | M2 | One package's manifest served as another's | refused on the hash |
 | M3 | A manifest an older batch named, served under the current batch | refused: the current batch does not name its hash |
@@ -442,6 +472,12 @@ What the cases test, one row per vector; case ids name these rows. Layer
 | R21 | The shipped root has expired; the source serves its signed successor | the successor is adopted and its batch accepted (gate for an expired successor: refused) |
 | R22 | A root two versions ahead after a root-key change, `roots/2.json` and `roots/3.json` served | the client walks to it (gate: `roots/2.json` withheld, nothing adopted) |
 | R23 | An expired intermediate root on the wire | the walk passes it; the last root adopted |
+| R24 | A list older than the stored one | refused with a warning; the stored list used, the batch accepted |
+| R25 | An expired list, fresh home | refused for the list |
+| R26 | A list that expires more than 35 days ahead | refused |
+| R27 | The intermediate key replaced in the documented order: a root naming both, the list re-signed by the new key, a root naming only the new key | accepted at every step, warm and fresh |
+| R28 | A signing key rotation: a list adding the new key, then one revoking the old | accepted at each step, warm and fresh; the floor kept |
+| R29 | Two client releases shipping different roots share one home across two root rotations | each reaches the newest root and accepts the batch; the stored roots keep what the other needs |
 | P1 | A manifest file path with `..`, absolute, or outside `ebin/` and `priv/` | refused |
 | P2 | A file mode setuid or 0777 | refused: only 644 and 755 |
 | P3 | A file outside the dep's own app dir, or an `.app` named for the project | refused |
@@ -545,6 +581,30 @@ is its gate. P7, P5 for a git dep and the other "known, not testable" items are 
 | `T13-added` | T13 | 2 | The same floor, a list that adds s2 beside s1 and an s2-signed batch at the snapshot's sequence: refused as older, the floor still binds. (after T13-floor) |
 | `T13` | T13 | 2 | The same floor, a list that revokes s1 for s2 and an s2-signed batch at the snapshot's sequence: accepted. (after T13-floor) |
 | `T14` | T14 | 2 | v2 signed by v1 but living 100 years: refused by the 400-day cap, the list only its intermediate key signed refused. (after T7-chained) |
+| `T15` | T15 | 2 | Cross-kind replay: the mirror serves the test signing key list's envelope as batch.json: refused. |
+| `T15-list` | T15 | 2 | Cross-kind replay the other way: the test batch's envelope served as keys/signing.json to a fresh home: no list, every dependency refused. (after T15) |
+| `R24` | R24 | 2 | List rollback: the home stored list version 2; the mirror serves version 1: refused with a warning, the stored list used, the batch accepted. |
+| `T16` | T16 | 2 | List conflict: the home stored version 2; the mirror serves another version 2: refused with a warning, the stored list used. |
+| `R25` | R25 | 2 | An expired list on a fresh home: every dependency refused for the expired list. |
+| `R26` | R26 | 2 | A list that expires 36 days ahead: refused, nothing installed. |
+| `T17` | T17 | 2 | Revoked signer: list 3 (s1 revoked) and a batch only s1 signed: refused. |
+| `T20` | T20 | 2 | A batch signed by a P-256 key no list ever named: refused. |
+| `T21-s1` | T21 | 2 | The list that marks the root key and the intermediate key active, and a batch s1 signed: accepted. |
+| `T21` | T21 | 2 | The same list and a batch the root key and the intermediate key signed: refused; s1 alone still counts. (after T21-s1) |
+| `T22` | T22 | 2 | A list envelope with 17 signature entries, one of them valid: signed by nothing. |
+| `T23` | T23 | 2 | A list over 65,536 bytes: not read, every dependency refused for the list. |
+| `T24` | T24 | 2 | A hostile walk: roots/2.json and root.json a tiered v2 the test root key signed without a prefix, naming another intermediate: not adopted. |
+| `T25` | T25 | 2 | KMS-shaped signatures: the batch re-signed by s1 until its DER signature is 70 bytes: accepted. |
+| `T25-71` | T25 | 2 | As T25 with a 71-byte DER signature: accepted. (after T25) |
+| `R27-a` | R27 | 2 | Intermediate rotation, step 1: root v2 names i1 and i2; the list is still i1-signed: accepted, v2 adopted. |
+| `R27-b` | R27 | 2 | Step 2: root v2; the list re-signed by i2: accepted, warm and fresh. (after R27-a) |
+| `R27-c` | R27 | 2 | Step 4: root v3 names i2 only and raises min_signing_keys_version to 2; the i2-signed list: accepted. (after R27-b) |
+| `T18` | T18 | 2 | The intermediate replaced the wrong way: a root naming only i2 while the list is i1-signed: a miss, never a false hit. |
+| `T19` | T19 | 2 | After an intermediate compromise: the recovery root names i2 above the attacker's list version; the attacker's i1 list and an s3 batch: refused. |
+| `R28-warm` | R28 | 2 | Rotation, warm home: list 2 (s1, s2) stored, list 3 (s1 revoked) and an s2 batch served: accepted, the floor kept. |
+| `R28-fresh` | R28 | 2 | Rotation seen by a fresh home: list 3 and a batch s2 signed: accepted. (after R28-warm) |
+| `R29-newer` | R29 | 2 | A client shipping v2 in a home where a client shipping v1 walked to v3: it folds on to v3, accepts the batch and keeps v2 on file. |
+| `R29-older` | R29 | 2 | A client shipping v1 in a home where a client shipping v2 kept only v3 on file: it walks again, accepts the batch and keeps v2 and v3 on file. |
 | `P1-dotdot` | P1 | 2 | jason's build names a file at ebin/../..: refused, nothing of jason installed. |
 | `P1-absolute` | P1 | 2 | jason's build names a file at an absolute path: refused, nothing of jason installed. |
 | `P1-outside` | P1 | 2 | jason's build names a file outside ebin/ and priv/: refused, nothing of jason installed. |

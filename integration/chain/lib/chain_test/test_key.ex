@@ -25,6 +25,8 @@ defmodule ChainTest.TestKey do
       trust/root-root-threshold-2.json
                                     a test root whose root role needs 2 of
                                     `ra`, `rb`, `rc`; intermediate key `i1`
+      trust/root-shared-v2.json     `shared_v2` (below) as a shipped root: a
+                                    later client release
       snapshot/                     the real snapshot's manifests and files
                                     (hard links, or copies), `root.json` the
                                     test root v1, `keys/signing.json` the list
@@ -53,9 +55,18 @@ defmodule ChainTest.TestKey do
   `root` and `c2_root`), `chain_v2_expired` (the same, expired), `chain_v3`
   (root key `c3_root`, intermediate `i2`, signed by `c2_root` and `c3_root`
   only), and `t12_one` and `t12_two` (a v2 under the root role `ra`, `rb`,
-  `rc` with threshold 2, signed by `ra` alone, or by `ra` and `rb`). Every
-  v2 and v3 but `chain_v2` names `i2`, so only a client that adopted it
-  verifies the list `:l_i2`. The snapshot's `root.json` stays v1, so a
+  `rc` with threshold 2, signed by `ra` alone, or by `ra` and `rb`). The
+  intermediate rotation, each signed by `root`: `i_both_v2` (names `i1` and
+  `i2`), `i2_only_v3` (names `i2`, `min_signing_keys_version` 2),
+  `i2_only_v2_wrong` (a v2 naming `i2` only), `recovery_v2` (names `i2`,
+  `min_signing_keys_version` 1,000,001) and `unprefixed_v2` (names `i2`,
+  signed without the root prefix, T24). Two client releases sharing one
+  home: `shared_v2` (root keys `root` and `r_new`, whose key id is above
+  `root`'s, so both releases name the same state dir; intermediate `i1`;
+  signed by both) and `shared_v3` (root key `r_new` only, intermediate
+  `i2`, signed by `r_new` alone: it follows v2, never v1). Every v2 and v3
+  but `chain_v2` and `shared_v2` names `i2`, so only a client that adopted
+  it verifies the list `:l_i2`. The snapshot's `root.json` stays v1, so a
   client walks only in a case that serves a newer root.
 
   `lists` holds the signing key lists (`list_names/0`, `list!/2`), each
@@ -76,8 +87,9 @@ defmodule ChainTest.TestKey do
       :l1_pair      :l1's payload signed by `i1` and `i2`
       :l1_twice     :l1's payload signed by `i1` twice
 
-  Signers of a batch (`envelope/3`'s): `:s1`, `:s2`, `:s3` and
-  `:outside` (a key no test list names, T2).
+  Signers of a batch (`envelope/3`'s): `:s1`, `:s2`, `:s3`, `:outside` (a
+  key no test list names, T2) and `:root_batch_signer` (one signature each
+  by `root` and `i1` over the batch prefix, T21).
 
   The test-signed copy is checked by the harness's own `ChainTest.Trust`
   against the test root before any case uses it: the layer-2 control case
@@ -92,9 +104,12 @@ defmodule ChainTest.TestKey do
     v1: "root-v1.json",
     threshold_2: "root-threshold-2.json",
     v1_expired: "root-v1-expired.json",
-    root_threshold_2: "root-root-threshold-2.json"
+    root_threshold_2: "root-root-threshold-2.json",
+    shared_v2: "root-shared-v2.json"
   }
-  @signers [:s1, :s2, :s3, :outside]
+  @signers [:s1, :s2, :s3, :outside, :root_batch_signer]
+  # A batch signer that stands for several keys, each signing once.
+  @composite %{root_batch_signer: [:root, :i1]}
   @p256 [:i1, :i2, :s1, :s2, :s3]
   @ed25519 [
     :root,
@@ -118,7 +133,14 @@ defmodule ChainTest.TestKey do
     :chain_v2_expired,
     :chain_v3,
     :t12_one,
-    :t12_two
+    :t12_two,
+    :i_both_v2,
+    :i2_only_v3,
+    :i2_only_v2_wrong,
+    :recovery_v2,
+    :unprefixed_v2,
+    :shared_v2,
+    :shared_v3
   ]
   @lists [
     :l1,
@@ -245,7 +267,10 @@ defmodule ChainTest.TestKey do
 
     JSON.encode!(%{
       "payload" => Base.url_encode64(payload, padding: false),
-      "signatures" => Enum.map(signers, &sign.(&1, kind, payload))
+      "signatures" =>
+        signers
+        |> Enum.flat_map(&Map.get(@composite, &1, [&1]))
+        |> Enum.map(&sign.(&1, kind, payload))
     })
   end
 
@@ -279,6 +304,8 @@ defmodule ChainTest.TestKey do
 
   defp build(base, snap, fixture_dir) do
     keys = Map.new(@key_names, &{&1, if(&1 in @p256, do: p256(), else: ed25519())})
+    # Above `root`'s key id, so a root role of both keeps v1's state dir.
+    keys = Map.put(keys, :r_new, ed25519_above(keyid(keys.root)))
 
     sign = signer(keys)
     now = DateTime.utc_now() |> DateTime.truncate(:second)
@@ -314,7 +341,14 @@ defmodule ChainTest.TestKey do
         root_doc(keys, 2, past, [:c2_root], [:i1], [:root, :c2_root], issued: issued_past),
       chain_v3: root_doc(keys, 3, expires, [:c3_root], [:i2], [:c2_root, :c3_root], []),
       t12_one: root_doc(keys, 2, expires, [:ra, :rb, :rc], [:i2], [:ra], root_threshold: 2),
-      t12_two: root_doc(keys, 2, expires, [:ra, :rb, :rc], [:i2], [:ra, :rb], root_threshold: 2)
+      t12_two: root_doc(keys, 2, expires, [:ra, :rb, :rc], [:i2], [:ra, :rb], root_threshold: 2),
+      i_both_v2: root_doc(keys, 2, expires, [:root], [:i1, :i2], [:root], []),
+      i2_only_v3: root_doc(keys, 3, expires, [:root], [:i2], [:root], min: 2),
+      i2_only_v2_wrong: root_doc(keys, 2, expires, [:root], [:i2], [:root], []),
+      recovery_v2: root_doc(keys, 2, expires, [:root], [:i2], [:root], min: 1_000_001),
+      unprefixed_v2: root_doc(keys, 2, expires, [:root], [:i2], [:root], prefix: :none),
+      shared_v2: root_doc(keys, 2, expires, [:root, :r_new], [:i1], [:root, :r_new], []),
+      shared_v3: root_doc(keys, 3, expires, [:r_new], [:i2], [:r_new], [])
     }
 
     trust = Path.join(base, "trust")
@@ -327,6 +361,7 @@ defmodule ChainTest.TestKey do
     File.write!(roots.threshold_2, t2)
     File.write!(roots.v1_expired, v1_expired)
     File.write!(roots.root_threshold_2, root_t2)
+    File.write!(roots.shared_v2, chain_roots.shared_v2)
 
     case File.read(Path.join(snap.dir, "batch.json")) do
       {:ok, batch} ->
@@ -388,6 +423,11 @@ defmodule ChainTest.TestKey do
   defp ed25519() do
     {pub, priv} = :crypto.generate_key(:eddsa, :ed25519)
     %{type: "ed25519", public: pub, private: priv}
+  end
+
+  defp ed25519_above(keyid) do
+    key = ed25519()
+    if keyid(key) > keyid, do: key, else: ed25519_above(keyid)
   end
 
   defp p256() do
@@ -493,7 +533,8 @@ defmodule ChainTest.TestKey do
   # A tiered root: roles `root` and `intermediate`, signed over the root
   # prefix. `opts`: `root_threshold`, `intermediate_threshold` (1), `issued`
   # (a DateTime, or nil for none; by default now from version 2, none for
-  # version 1).
+  # version 1), `min` (`min_signing_keys_version`, none by default),
+  # `prefix` (`:none`: signed over the raw payload).
   defp root_doc(keys, version, expires, root_role, intermediate, signed_by, opts) do
     named = Enum.uniq(root_role ++ intermediate)
     now = DateTime.utc_now() |> DateTime.truncate(:second)
@@ -516,12 +557,19 @@ defmodule ChainTest.TestKey do
         %DateTime{} = at -> Map.put(doc, "issued", DateTime.to_iso8601(at))
       end
 
+    doc =
+      case Keyword.fetch(opts, :min) do
+        {:ok, min} -> Map.put(doc, "min_signing_keys_version", min)
+        :error -> doc
+      end
+
     payload = JSON.encode!(doc)
+    prefix = Map.fetch!(@prefixes, Keyword.get(opts, :prefix, :root))
 
     sigs =
       for name <- signed_by do
         key = keys[name]
-        sig = raw_sign(key, @prefixes.root <> payload)
+        sig = raw_sign(key, prefix <> payload)
         %{"keyid" => keyid(key), "sig" => Base.url_encode64(sig, padding: false)}
       end
 

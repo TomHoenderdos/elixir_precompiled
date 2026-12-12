@@ -788,6 +788,221 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
         transform: {ChainTest.Mirror.TestRoots, %{root: :long_v2, list: :l_i2}}
       })
       |> Map.update!(:after, &Map.put(&1, :root_version, :absent)),
+      # Signing key lists (client 1.0).
+      l2_refused.("batch signature invalid")
+      |> Map.merge(%{
+        id: "T15",
+        description:
+          "Cross-kind replay: the mirror serves the test signing key list's envelope as batch.json: refused.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l1, at: "batch.json"}}
+      }),
+      l2_refused.("signing key list signature invalid")
+      |> Map.merge(%{
+        id: "T15-list",
+        gate: "T15",
+        description:
+          "Cross-kind replay the other way: the test batch's envelope served as keys/signing.json to a fresh home: no list, every dependency refused.",
+        transform: {ChainTest.Mirror.TestBatch, %{list_from_batch: true}}
+      }),
+      l2_accepted.(
+        Map.put(fresh, :log, [
+          "signing key list update failed (signing key list version 1 is older than 2); using version 2"
+        ])
+      )
+      |> Map.merge(%{
+        id: "R24",
+        description:
+          "List rollback: the home stored list version 2; the mirror serves version 1: refused with a warning, the stored list used, the batch accepted.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l1}},
+        setup: {ChainTest.Conformance.Setup.StoredList, %{list: :l2}}
+      }),
+      l2_accepted.(
+        Map.put(fresh, :log, ["signing key list version 2 conflicts with the stored one"])
+      )
+      |> Map.merge(%{
+        id: "T16",
+        description:
+          "List conflict: the home stored version 2; the mirror serves another version 2: refused with a warning, the stored list used.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l2_conflict}},
+        setup: {ChainTest.Conformance.Setup.StoredList, %{list: :l2}}
+      }),
+      l2_refused.("signing key list expired at ")
+      |> Map.merge(%{
+        id: "R25",
+        description:
+          "An expired list on a fresh home: every dependency refused for the expired list.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l_expired}}
+      }),
+      l2_refused.("signing key list expires too far ahead")
+      |> Map.merge(%{
+        id: "R26",
+        description: "A list that expires 36 days ahead: refused, nothing installed.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l_far}}
+      }),
+      l2_refused.("batch signature invalid")
+      |> Map.merge(%{
+        id: "T17",
+        description:
+          "Revoked signer: the mirror serves list 3 (s1 revoked) and a batch only s1 signed: refused.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l3, signers: [:s1]}}
+      }),
+      l2_refused.("batch signature invalid")
+      |> Map.merge(%{
+        id: "T20",
+        description: "A batch signed by a P-256 key no list ever named: refused.",
+        transform: {ChainTest.Mirror.TestBatch, %{signers: [:s3]}}
+      }),
+      # T21's gate: the list that marks root keys active is itself accepted.
+      l2_accepted.(fresh)
+      |> Map.merge(%{
+        id: "T21-s1",
+        description:
+          "The list that marks the root key and the intermediate key active, and a batch s1 signed: accepted, so T21's refusal is the root keys'.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l_root_key, signers: [:s1]}}
+      }),
+      l2_refused.("batch signature invalid")
+      |> Map.merge(%{
+        id: "T21",
+        gate: "T21-s1",
+        description:
+          "A list that marks the root key and the intermediate key active, and a batch those keys signed: refused; s1 alone still counts.",
+        transform:
+          {ChainTest.Mirror.TestKeyList, %{list: :l_root_key, signers: [:root_batch_signer]}}
+      }),
+      l2_refused.("signing key list signature invalid")
+      |> Map.merge(%{
+        id: "T22",
+        description:
+          "A list envelope with 17 signature entries, one of them valid: signed by nothing.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l_seventeen}}
+      }),
+      # The client caps the list at 65,536 bytes and calls a list over it
+      # a bad list, not a missing one.
+      l2_refused.("signing key list signature invalid")
+      |> Map.merge(%{
+        id: "T23",
+        description:
+          "A list over 65,536 bytes: not read, every dependency refused for the list.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l_big}}
+      }),
+      l2_refused.("batch signature invalid")
+      |> Map.merge(%{
+        id: "T24",
+        description:
+          "A hostile walk: roots/2.json and root.json a tiered v2 the test root key signed without a prefix, naming another intermediate: not adopted.",
+        transform:
+          {ChainTest.Mirror.TestRoots,
+           %{root: :unprefixed_v2, roots: %{2 => :unprefixed_v2}, signers: [:s3]}}
+      })
+      |> Map.update!(:after, &Map.put(&1, :root_version, :absent)),
+      l2_accepted.(fresh)
+      |> Map.merge(%{
+        id: "T25",
+        description:
+          "KMS-shaped signatures: the batch re-signed by s1 until its DER signature is 70 bytes (short r and s): accepted.",
+        transform: {ChainTest.Mirror.KmsShaped, %{der_bytes: 70}}
+      }),
+      l2_accepted.(fresh)
+      |> Map.merge(%{
+        id: "T25-71",
+        gate: "T25",
+        description: "As T25 with a 71-byte DER signature: accepted.",
+        transform: {ChainTest.Mirror.KmsShaped, %{der_bytes: 71}}
+      }),
+      # The intermediate key replaced in the documented order: no miss at
+      # any step, warm or fresh.
+      l2_accepted.(Map.put(fresh, :root_version, 2))
+      |> Map.merge(%{
+        id: "R27-a",
+        description:
+          "Intermediate rotation, step 1: root v2 names i1 and i2; the list is still i1-signed: accepted, v2 adopted.",
+        transform: {ChainTest.Mirror.TestRoots, %{root: :i_both_v2, list: :l1, signers: [:s1]}}
+      }),
+      l2_accepted.(Map.put(fresh, :root_version, 2))
+      |> Map.merge(%{
+        id: "R27-b",
+        gate: "R27-a",
+        description:
+          "Step 2: root v2; the list re-signed by i2 (version 4): accepted, warm and fresh.",
+        transform:
+          {ChainTest.Mirror.TestRoots, %{root: :i_both_v2, list: :l_i2, signers: [:s1]}},
+        setup: {ChainTest.Conformance.Setup.StoredList, %{list: :l1}}
+      }),
+      l2_accepted.(Map.put(fresh, :root_version, 3))
+      |> Map.merge(%{
+        id: "R27-c",
+        gate: "R27-b",
+        description:
+          "Step 4: root v3 names i2 only and raises min_signing_keys_version to 2; the i2-signed list: accepted.",
+        transform:
+          {ChainTest.Mirror.TestRoots,
+           %{
+             root: :i2_only_v3,
+             roots: %{2 => :i_both_v2, 3 => :i2_only_v3},
+             list: :l_i2,
+             signers: [:s1]
+           }},
+        setup: {ChainTest.Conformance.Setup.StoredList, %{list: :l_i2}}
+      }),
+      l2_refused.("signing key list signature invalid")
+      |> Map.merge(%{
+        id: "T18",
+        description:
+          "The intermediate replaced the wrong way: a root naming only i2 while the list is i1-signed: a miss, never a false hit.",
+        transform:
+          {ChainTest.Mirror.TestRoots, %{root: :i2_only_v2_wrong, list: :l1, signers: [:s1]}}
+      })
+      |> Map.update!(:after, &Map.put(&1, :root_version, 2)),
+      l2_refused.("signing key list signature invalid")
+      |> Map.merge(%{
+        id: "T19",
+        description:
+          "After an intermediate compromise: the recovery root names i2 and sets min_signing_keys_version above the attacker's list; the attacker's i1 list (s3 active) and a batch s3 signed: refused.",
+        transform:
+          {ChainTest.Mirror.TestRoots, %{root: :recovery_v2, list: :l_i1_high, signers: [:s3]}},
+        setup: {ChainTest.Conformance.Setup.StoredList, %{list: :l1}}
+      }),
+      # A signing key rotation s1 -> s2, seen by warm and fresh homes.
+      l2_accepted.(fresh)
+      |> Map.merge(%{
+        id: "R28-warm",
+        description:
+          "Rotation: the warm home stored list 1 (s1); the mirror serves list 2 (s1, s2) and a batch both signed, then list 3 (s1 revoked) and a batch s2 signed: accepted at each step, the floor kept.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l3, signers: [:s2]}},
+        setup: {ChainTest.Conformance.Setup.StoredList, %{list: :l2, signers: [:s1, :s2]}}
+      }),
+      l2_accepted.(fresh)
+      |> Map.merge(%{
+        id: "R28-fresh",
+        gate: "R28-warm",
+        description: "Rotation seen by a fresh home: list 3 and a batch s2 signed: accepted.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l3, signers: [:s2]}}
+      }),
+      # Two client releases that ship different roots share one home (the
+      # state dir is named by the smallest root key id, the same in both):
+      # v2 adds a root key, v3 keeps only the new one and names i2. Each
+      # case is one client's run over what the other one left.
+      l2_accepted.(Map.merge(fresh, %{root_version: 3, roots_kept: [2, 3]}))
+      |> Map.merge(%{
+        id: "R29-newer",
+        description:
+          "A client shipping v2 runs in a home where a client shipping v1 already walked to v3: it folds on to v3, accepts the batch and keeps v2 on file for the other client.",
+        transform:
+          {ChainTest.Mirror.TestRoots,
+           %{root: :shared_v3, roots: %{2 => :shared_v2, 3 => :shared_v3}, list: :l_i2}},
+        setup: {ChainTest.Conformance.Setup.SharedHome, %{roots: [:shared_v2, :shared_v3]}},
+        client_config: %{root: {:test_root, :shared_v2}}
+      }),
+      l2_accepted.(Map.merge(fresh, %{root_version: 3, roots_kept: [2, 3]}))
+      |> Map.merge(%{
+        id: "R29-older",
+        description:
+          "A client shipping v1 runs in a home where a client shipping v2 adopted v3 and kept only v3 on file: it walks v2 and v3 again, accepts the batch and keeps both on file.",
+        transform:
+          {ChainTest.Mirror.TestRoots,
+           %{root: :shared_v3, roots: %{2 => :shared_v2, 3 => :shared_v3}, list: :l_i2}},
+        setup: {ChainTest.Conformance.Setup.SharedHome, %{roots: [:shared_v3]}}
+      }),
       forged.(
         "P1-dotdot",
         :dotdot,

@@ -800,14 +800,42 @@ defmodule ChainTest.Conformance do
           into: %{},
           do: {Path.relative_to(path, home), read_or_error(path)}
 
+    roots_files =
+      for path <- Path.wildcard(Path.join(home, "*/roots.json"), match_dot: true),
+          {:ok, %File.Stat{type: :regular}} <- [File.lstat(path)],
+          into: %{},
+          do: {Path.relative_to(path, home), root_file_versions(path)}
+
     %{
       states: states,
       root_versions: root_versions,
+      roots_files: roots_files,
       cache: fingerprints(home, "files"),
       outside: fingerprints(home, Setup.outside_dir()),
       own: own
     }
   end
+
+  # The versions the envelopes in a client's roots.json claim, in file order.
+  defp root_file_versions(path) do
+    with {:ok, body} <- File.read(path),
+         {:ok, envs} when is_list(envs) <- JSON.decode(body) do
+      Enum.map(envs, &envelope_version/1)
+    else
+      _ -> {:error, "not a JSON list of root envelopes"}
+    end
+  end
+
+  defp envelope_version(%{"payload" => p}) when is_binary(p) do
+    with {:ok, payload} <- Base.url_decode64(p, padding: false),
+         {:ok, %{"version" => v}} when is_integer(v) <- JSON.decode(payload) do
+      v
+    else
+      _ -> -1
+    end
+  end
+
+  defp envelope_version(_env), do: -1
 
   # Every entry under `home/rel` by its `t:ChainTest.Conformance.Case.fingerprint/0`.
   defp fingerprints(home, rel),

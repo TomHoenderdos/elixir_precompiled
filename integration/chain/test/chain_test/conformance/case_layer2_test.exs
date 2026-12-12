@@ -340,5 +340,101 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
       assert by["R11"].client_config.clock_offset_seconds == {:age, 25 * 3600}
       assert by["T5-expired"].client_config.clock_offset_seconds == {:age, 2 * 3600}
     end
+
+    test "the signing key list, rotation and replay rows", %{by: by} do
+      for {id, reason} <- [
+            {"T15", "batch signature invalid"},
+            {"T15-list", "signing key list signature invalid"},
+            {"R25", "signing key list expired at "},
+            {"R26", "signing key list expires too far ahead"},
+            {"T17", "batch signature invalid"},
+            {"T20", "batch signature invalid"},
+            {"T21", "batch signature invalid"},
+            {"T22", "signing key list signature invalid"},
+            {"T23", "signing key list signature invalid"},
+            {"T24", "batch signature invalid"},
+            {"T18", "signing key list signature invalid"},
+            {"T19", "signing key list signature invalid"}
+          ] do
+        assert Case.layer2?(by[id]), id
+        assert by[id].client.default == {:fail, reason}, id
+        assert %{state_sequence: :unchanged, installed: :none, cache: :untouched} = by[id].after
+      end
+
+      for id <-
+            ~w(R24 T16 T21-s1 T25 T25-71 R27-a R27-b R27-c R28-warm R28-fresh R29-newer R29-older) do
+        assert Case.layer2?(by[id]), id
+        assert by[id].client.default == :snapshot, id
+        assert %{state_sequence: :snapshot, installed: :snapshot} = by[id].after
+      end
+
+      assert by["R24"].after.log == [
+               "signing key list update failed (signing key list version 1 is older than 2); using version 2"
+             ]
+
+      assert by["T16"].after.log == ["signing key list version 2 conflicts with the stored one"]
+      assert by["T24"].after.root_version == :absent
+      assert by["T18"].after.root_version == 2
+
+      for {id, v} <- [
+            {"R27-a", 2},
+            {"R27-b", 2},
+            {"R27-c", 3},
+            {"R29-newer", 3},
+            {"R29-older", 3}
+          ],
+          do: assert(by[id].after.root_version == v, id)
+
+      assert by["T25"].transform == {ChainTest.Mirror.KmsShaped, %{der_bytes: 70}}
+      assert by["T25-71"].transform == {ChainTest.Mirror.KmsShaped, %{der_bytes: 71}}
+
+      for {id, gate} <- [
+            {"T15-list", "T15"},
+            {"T21", "T21-s1"},
+            {"T25-71", "T25"},
+            {"R27-b", "R27-a"},
+            {"R27-c", "R27-b"},
+            {"R28-fresh", "R28-warm"}
+          ],
+          do: assert(Case.gate(by[id]) == gate, id)
+
+      assert by["R29-newer"].client_config.root == {:test_root, :shared_v2}
+      assert by["R29-older"].client_config.root == {:test_root, :v1}
+      assert by["R29-newer"].after.roots_kept == [2, 3]
+      assert by["R29-older"].after.roots_kept == [2, 3]
+    end
+  end
+
+  describe "roots_kept" do
+    test "load: a non-empty list of root versions", %{tmp_dir: tmp} do
+      ok = Map.put(@t2, :after, %{roots_kept: [2, 3]})
+      assert {:ok, _} = Case.load(write(tmp, [@l2_t0, ok]))
+
+      for bad <- [[], [0], [-1], "2", [2, :three]] do
+        assert {:error, _} =
+                 Case.load(write(tmp, [@l2_t0, Map.put(@t2, :after, %{roots_kept: bad})])),
+               inspect(bad)
+      end
+    end
+
+    test "judge: the case's own roots.json holds every version named" do
+      c = Map.put(@t0, :after, %{roots_kept: [2, 3]})
+      kept = fn files -> Map.put(view(), :roots_files, files) end
+
+      assert %Result{class: :pass} = judged(c, after: kept.(%{"abc/roots.json" => [2, 3, 4]}))
+
+      assert %Result{class: :fail, detail: d} =
+               judged(c, after: kept.(%{"abc/roots.json" => [3], "other/roots.json" => [2, 3]}))
+
+      assert d =~ "roots_kept" and d =~ "[2]"
+
+      assert %Result{class: :fail, detail: d} = judged(c, after: kept.(%{}))
+      assert d =~ "roots_kept"
+
+      assert %Result{class: :fail, detail: d} =
+               judged(c, after: kept.(%{"abc/roots.json" => {:error, "not a list"}}))
+
+      assert d =~ "not a list"
+    end
   end
 end

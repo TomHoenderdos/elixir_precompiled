@@ -104,6 +104,9 @@ defmodule ChainTest.Conformance.Case do
       * `root_version` - the `root_version` file in the client's state dir
         for the case's source and root: `:absent` (no root adopted), or the
         integer it must hold (an adopted root's version, R17).
+      * `roots_kept` - a non-empty list of root versions the `roots.json`
+        in that state dir must hold, each as a stored envelope (R29: what
+        another client release sharing the home needs to fold its chain).
       * `tls` - only with a `tls` transform: `{:rejected, alert}`, the
         client opened at least one connection to the case mirror and
         aborted every handshake with `alert`, a certificate alert
@@ -187,6 +190,7 @@ defmodule ChainTest.Conformance.Case do
           optional(:outside) => :untouched,
           optional(:second_mirror) => :requested | :untouched,
           optional(:root_version) => :absent | non_neg_integer(),
+          optional(:roots_kept) => [pos_integer()],
           optional(:unrequested) => [String.t()],
           optional(:tls) => {:rejected, atom()} | :clean,
           optional(:proxied) => :none | :requested
@@ -225,7 +229,8 @@ defmodule ChainTest.Conformance.Case do
           required(:cache) => %{String.t() => fingerprint()},
           optional(:outside) => %{String.t() => fingerprint()},
           required(:own) => {:ok, String.t()} | {:error, String.t()},
-          optional(:root_versions) => %{String.t() => binary()}
+          optional(:root_versions) => %{String.t() => binary()},
+          optional(:roots_files) => %{String.t() => [integer()] | {:error, String.t()}}
         }
   @typedoc """
   One entry under the home, never following a symlink: a directory, a
@@ -245,6 +250,7 @@ defmodule ChainTest.Conformance.Case do
     :outside,
     :proxied,
     :root_version,
+    :roots_kept,
     :second_mirror,
     :state_sequence,
     :tls,
@@ -510,6 +516,7 @@ defmodule ChainTest.Conformance.Case do
           "(:none, :snapshot, :recheck, {:without, [dep name]}), cache (:untouched, " <>
           ":verified), outside (:untouched), log (non-empty strings), " <>
           "second_mirror (:requested, :untouched), root_version (:absent, integer), " <>
+          "roots_kept ([positive integer]), " <>
           "unrequested ([path]), tls ({:rejected, certificate alert}, :clean), proxied (:none, :requested), got " <>
           inspect(post)
 
@@ -578,6 +585,9 @@ defmodule ChainTest.Conformance.Case do
   defp post_value?(:outside, v), do: v == :untouched
   defp post_value?(:second_mirror, v), do: v in [:requested, :untouched]
   defp post_value?(:root_version, v), do: v == :absent or (is_integer(v) and v >= 0)
+
+  defp post_value?(:roots_kept, [_ | _] = vs), do: Enum.all?(vs, &(is_integer(&1) and &1 > 0))
+  defp post_value?(:roots_kept, _v), do: false
 
   defp post_value?(:unrequested, [_ | _] = paths),
     do: Enum.all?(paths, &(is_binary(&1) and &1 != ""))
@@ -1055,6 +1065,36 @@ defmodule ChainTest.Conformance.Case do
             if is_binary(got) and Integer.parse(String.trim(got)) == {n, ""},
               do: [],
               else: ["after root_version: expected #{rel} to hold #{n}, it holds #{state(got)}"]
+        end
+    end
+  end
+
+  defp post_problem(:roots_kept, want, seen, _snap, _input) do
+    case seen.after.own do
+      {:error, why} ->
+        ["after roots_kept: cannot name the client's state dir: #{why}"]
+
+      {:ok, own} ->
+        rel = Path.join(Path.dirname(own), "roots.json")
+
+        case Map.get(Map.get(seen.after, :roots_files, %{}), rel) do
+          nil ->
+            ["after roots_kept: expected #{rel} to hold versions #{inspect(want)}, it is absent"]
+
+          {:error, why} ->
+            ["after roots_kept: #{rel}: #{why}"]
+
+          held ->
+            case want -- held do
+              [] ->
+                []
+
+              missing ->
+                [
+                  "after roots_kept: #{rel} lacks versions #{inspect(missing)}, " <>
+                    "it holds #{inspect(held)}"
+                ]
+            end
         end
     end
   end

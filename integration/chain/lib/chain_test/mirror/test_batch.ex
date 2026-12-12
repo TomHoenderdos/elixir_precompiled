@@ -4,7 +4,7 @@
 #
 defmodule ChainTest.Mirror.TestBatch do
   @moduledoc """
-  Layer 2, batch and root cases (T2, T3, T5, T7, T8, R9-R11, R17, R18): the
+  Layer 2, batch and root cases (T2, T3, T5, T7, T8, T15, R9-R11, R17, R18): the
   test batch re-signed at request time, as only a key holder could. Only
   with a test root (`ChainTest.TestKey`); args, at least one:
 
@@ -22,7 +22,9 @@ defmodule ChainTest.Mirror.TestBatch do
       (T7-chained, T7's control); `:withheld`: `root.json` is a 404, as a
       mirror hiding a newer root (R18);
     * `list` - `keys/signing.json` is that test signing key list
-      (`ChainTest.TestKey.list_names/0`) instead of the snapshot's `:l1`.
+      (`ChainTest.TestKey.list_names/0`) instead of the snapshot's `:l1`;
+    * `list_from_batch` - `true`: `keys/signing.json` is the snapshot's
+      test batch envelope, a cross-kind replay (T15-list). Not with `list`.
 
   Without `issued_ahead` or `lifetime`, the payload is the real batch's,
   byte for byte. Everything else is served unchanged.
@@ -31,7 +33,7 @@ defmodule ChainTest.Mirror.TestBatch do
 
   alias ChainTest.TestKey
 
-  @keys [:signers, :prefix, :issued_ahead, :lifetime, :root, :list]
+  @keys [:signers, :prefix, :issued_ahead, :lifetime, :root, :list, :list_from_batch]
 
   @doc "Only for a case pinned to a test root."
   @spec test_root_only?() :: true
@@ -46,6 +48,7 @@ defmodule ChainTest.Mirror.TestBatch do
       {:lifetime, s} -> is_integer(s) and s > 0
       {:root, r} -> r in [:unchained, :rotated, :withheld]
       {:list, l} -> l in TestKey.list_names()
+      {:list_from_batch, b} -> b == true and not is_map_key(args, :list)
       {_key, _value} -> false
     end) and Enum.all?(Map.keys(args), &(&1 in @keys))
   end
@@ -62,6 +65,11 @@ defmodule ChainTest.Mirror.TestBatch do
 
   def transform("keys/signing.json", _bytes, %{list: name, case: %{snapshot: snap}}),
     do: {200, TestKey.list!(TestKey.test!(snap), name)}
+
+  def transform("keys/signing.json", _bytes, %{list_from_batch: true, case: %{snapshot: snap}}) do
+    TestKey.test!(snap)
+    {200, File.read!(Path.join(snap.dir, "batch.json"))}
+  end
 
   def transform("root.json", _bytes, %{root: :unchained, case: %{snapshot: snap}}),
     do: {200, TestKey.test!(snap).unchained_v2}
