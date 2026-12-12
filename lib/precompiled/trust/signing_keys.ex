@@ -194,6 +194,15 @@ defmodule Precompiled.Trust.SigningKeys do
   """
   @spec update(map(), map(), Trust.conditional_fetch()) :: :ok | {:error, String.t()}
   def update(config, root, fetch) do
+    case fetch_and_store(config, root, fetch) do
+      :ok -> :ok
+      {:error, why} -> keep_stored(config, root, why)
+    end
+  end
+
+  # A raise here is a failed update like any other: the stored list still
+  # decides, and the reason is a miss, never a crash.
+  defp fetch_and_store(config, root, fetch) do
     dir = Trust.state_dir(config)
     stored = read_stored(dir)
     trusted = stored_list(stored, root)
@@ -201,30 +210,28 @@ defmodule Precompiled.Trust.SigningKeys do
     # always vouches for a list it accepts.
     etag = if trusted, do: stored.etag
 
-    result =
-      case fetch.(config.source <> "/keys/signing.json", etag) do
-        :not_modified when trusted != nil ->
-          :ok
+    case fetch.(config.source <> "/keys/signing.json", etag) do
+      :not_modified when trusted != nil ->
+        :ok
 
-        {:ok, body, new_etag} when is_binary(body) ->
-          accept(config, dir, body, new_etag, root, trusted)
+      {:ok, body, new_etag} when is_binary(body) ->
+        accept(config, dir, body, new_etag, root, trusted)
 
-        {:error, {:unreachable, why}} when is_binary(why) ->
-          {:error, "#{@unavailable}: #{why}"}
+      # Over the size cap: a bad list, not a missing one.
+      {:error, "response larger than " <> _} ->
+        {:error, @invalid}
 
-        {:error, why} when is_binary(why) ->
-          {:error, "#{@unavailable}: #{why}"}
+      {:error, {:unreachable, why}} when is_binary(why) ->
+        {:error, "#{@unavailable}: #{why}"}
 
-        _ ->
-          {:error, @unavailable}
-      end
+      {:error, why} when is_binary(why) ->
+        {:error, "#{@unavailable}: #{why}"}
 
-    case result do
-      :ok -> :ok
-      {:error, why} -> keep_stored(config, root, why)
+      _ ->
+        {:error, @unavailable}
     end
   rescue
-    e -> Trust.crashed(Exception.message(e))
+    e -> {:error, "#{@unavailable}: update failed: #{Exception.message(e)}"}
   end
 
   defp keep_stored(config, root, why) do

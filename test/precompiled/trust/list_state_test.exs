@@ -222,4 +222,48 @@ defmodule Precompiled.Trust.ListStateTest do
     assert {:error, "signing key list unavailable" <> _} =
              SigningKeys.update(ctx.config, ctx.root, fn _url, _etag -> :not_modified end)
   end
+
+  test "an etag is never sent for a stored list the root in use does not verify", ctx do
+    old_i = TestKeys.new(:p256)
+    dir = Trust.state_dir(ctx.config)
+    body = list(ctx, 2, %{}, [old_i])
+    sha = Base.encode16(:crypto.hash(:sha256, body), case: :lower)
+    File.write!(Path.join(dir, "signing_keys.json"), body)
+    File.write!(Path.join(dir, "signing_keys.etag"), sha <> ~s( "e1"))
+    me = self()
+
+    fetch = fn _url, etag ->
+      send(me, {:etag, etag})
+      {:ok, list(ctx, 3), ~s("e2")}
+    end
+
+    assert :ok = SigningKeys.update(ctx.config, ctx.root, fetch)
+    assert_received {:etag, nil}
+  end
+
+  test "a list over 65,536 bytes is refused as an invalid signature", ctx do
+    too_large = fn _url, _etag -> {:error, "response larger than 65536 bytes"} end
+
+    assert SigningKeys.update(ctx.config, ctx.root, too_large) ==
+             {:error, "signing key list signature invalid"}
+
+    :ok = SigningKeys.update(ctx.config, ctx.root, serving(list(ctx, 3)))
+    err = capture_io(:stderr, fn -> :ok = SigningKeys.update(ctx.config, ctx.root, too_large) end)
+    assert err =~ "update failed (signing key list signature invalid); using version 3"
+  end
+
+  test "a raise during the update keeps a usable stored list and is never a crash", ctx do
+    raising = fn _url, _etag -> raise "boom" end
+
+    assert {:error, "signing key list unavailable: " <> why} =
+             SigningKeys.update(ctx.config, ctx.root, raising)
+
+    assert why =~ "boom"
+    refute Trust.crashed?("signing key list unavailable: " <> why)
+
+    :ok = SigningKeys.update(ctx.config, ctx.root, serving(list(ctx, 3)))
+    err = capture_io(:stderr, fn -> :ok = SigningKeys.update(ctx.config, ctx.root, raising) end)
+    assert err =~ "update failed (signing key list unavailable: "
+    assert err =~ "using version 3"
+  end
 end
