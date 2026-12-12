@@ -354,7 +354,11 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
             {"T23", "signing key list signature invalid"},
             {"T24", "batch signature invalid"},
             {"T18", "signing key list signature invalid"},
-            {"T19", "signing key list signature invalid"}
+            {"T19", "signing key list signature invalid"},
+            {"T19-min", "signing key list version 4 is older than 1000001"},
+            {"T15-prefix", "batch signature invalid"},
+            {"T15-unprefixed", "batch signature invalid"},
+            {"R28-floor", "batch sequence"}
           ] do
         assert Case.layer2?(by[id]), id
         assert by[id].client.default == {:fail, reason}, id
@@ -362,7 +366,8 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
       end
 
       for id <-
-            ~w(R24 T16 T21-s1 T25 T25-71 R27-a R27-b R27-c R28-warm R28-fresh R29-newer R29-older) do
+            ~w(R24 T16 T21-s1 T25 T25-71 R27-a R27-b R27-b-fresh R27-c R28-warm R28-fresh R29-newer
+               R29-older R29-keychange T19-recovered T19-pin) do
         assert Case.layer2?(by[id]), id
         assert by[id].client.default == :snapshot, id
         assert %{state_sequence: :snapshot, installed: :snapshot} = by[id].after
@@ -379,7 +384,13 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
       for {id, v} <- [
             {"R27-a", 2},
             {"R27-b", 2},
+            {"R27-b-fresh", 2},
             {"R27-c", 3},
+            {"R29-keychange", 4},
+            {"T19", 2},
+            {"T19-min", 2},
+            {"T19-recovered", 2},
+            {"T19-pin", 2},
             {"R29-newer", 3},
             {"R29-older", 3}
           ],
@@ -394,7 +405,9 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
             {"T25-71", "T25"},
             {"R27-b", "R27-a"},
             {"R27-c", "R27-b"},
-            {"R28-fresh", "R28-warm"}
+            {"R28-fresh", "R28-warm"},
+            {"R28-floor", "R28-warm"},
+            {"R27-b-fresh", "R27-a"}
           ],
           do: assert(Case.gate(by[id]) == gate, id)
 
@@ -402,6 +415,20 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
       assert by["R29-older"].client_config.root == {:test_root, :v1}
       assert by["R29-newer"].after.roots_kept == [2, 3]
       assert by["R29-older"].after.roots_kept == [2, 3]
+      assert by["R29-keychange"].after.roots_kept == [2, 3, 4]
+      assert by["R29-keychange"].client_config.root == {:test_root, :keychange_v3}
+
+      # The attacker's list is what the warm home holds.
+      for id <- ~w(T19 T19-recovered T19-pin),
+          do:
+            assert(by[id].setup == {ChainTest.Conformance.Setup.StoredList, %{list: :l_i1_high}})
+
+      assert by["T15-prefix"].transform == {ChainTest.Mirror.TestBatch, %{prefix: :signing_keys}}
+      assert by["T15-unprefixed"].transform == {ChainTest.Mirror.TestBatch, %{prefix: :none}}
+      refute Map.has_key?(by["R27-b-fresh"], :setup)
+
+      assert by["R28-floor"].setup ==
+               {ChainTest.Conformance.Setup.ScopedFloor, %{keys: [:s1, :s2]}}
     end
   end
 

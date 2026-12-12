@@ -581,8 +581,28 @@ defmodule ChainTest.Mirror.Layer2Test do
 
     test "every new chain root is a TestRoots root" do
       for root <-
-            ~w(i_both_v2 i2_only_v3 i2_only_v2_wrong recovery_v2 unprefixed_v2 shared_v2 shared_v3)a,
+            ~w(i_both_v2 i2_only_v3 i2_only_v2 recovery_v2 unprefixed_v2 shared_v2 shared_v3
+                   keychange_v2 keychange_v3 keychange_v4)a,
           do: assert(Transform.valid?({TestRoots, %{root: root, list: :l1}}), inspect(root))
+    end
+  end
+
+  describe "ScopedFloor keys" do
+    test "the floor set by the keys named, sorted", %{s: s, l2: l2, tmp_dir: tmp} do
+      home = Path.join(tmp, "home-floor")
+      ctx = %{source: "http://127.0.0.1:1", root: l2.roots.v1, mirrors: []}
+      args = %{keys: [:s2, :s1]}
+      assert :ok = Setup.run({ScopedFloor, args}, home, Map.put(s, :case, ctx))
+      {:ok, dir} = Setup.state_dir(home, ctx.source, ctx.root)
+      assert File.read!(Path.join(dir, "state")) == "1000000000000"
+      ids = Enum.sort([TestKey.keyid(s.test, :s1), TestKey.keyid(s.test, :s2)])
+      assert File.read!(Path.join(dir, "state_keys")) == Enum.join(ids, "\n")
+
+      assert Setup.valid?({ScopedFloor, %{}})
+      assert Setup.valid?({ScopedFloor, %{keys: [:s1, :s2]}})
+      refute Setup.valid?({ScopedFloor, %{keys: []}})
+      refute Setup.valid?({ScopedFloor, %{keys: [:root]}})
+      refute Setup.valid?({ScopedFloor, %{keys: [:s1], typo: 1}})
     end
   end
 

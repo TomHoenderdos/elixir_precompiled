@@ -804,6 +804,22 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
           "Cross-kind replay the other way: the test batch's envelope served as keys/signing.json to a fresh home: no list, every dependency refused.",
         transform: {ChainTest.Mirror.TestBatch, %{list_from_batch: true}}
       }),
+      # T15 and T15-list are refused on the signer's role; these two on the
+      # prefix alone: s1 is a listed signing key.
+      l2_refused.("batch signature invalid")
+      |> Map.merge(%{
+        id: "T15-prefix",
+        description:
+          "The test batch signed by s1, a listed signing key, over the signing key list's prefix: refused.",
+        transform: {ChainTest.Mirror.TestBatch, %{prefix: :signing_keys}}
+      }),
+      l2_refused.("batch signature invalid")
+      |> Map.merge(%{
+        id: "T15-unprefixed",
+        description:
+          "The test batch signed by s1, a listed signing key, over the raw payload without a prefix: refused.",
+        transform: {ChainTest.Mirror.TestBatch, %{prefix: :none}}
+      }),
       l2_accepted.(
         Map.put(fresh, :log, [
           "signing key list update failed (signing key list version 1 is older than 2); using version 2"
@@ -923,10 +939,19 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
         id: "R27-b",
         gate: "R27-a",
         description:
-          "Step 2: root v2; the list re-signed by i2 (version 4): accepted, warm and fresh.",
+          "Step 2, warm: the home stored the i1-signed list; root v2 and the list re-signed by i2 (version 4): accepted.",
         transform:
           {ChainTest.Mirror.TestRoots, %{root: :i_both_v2, list: :l_i2, signers: [:s1]}},
         setup: {ChainTest.Conformance.Setup.StoredList, %{list: :l1}}
+      }),
+      l2_accepted.(Map.put(fresh, :root_version, 2))
+      |> Map.merge(%{
+        id: "R27-b-fresh",
+        gate: "R27-a",
+        description:
+          "Step 2, fresh: root v2 and the list re-signed by i2, nothing stored: accepted.",
+        transform:
+          {ChainTest.Mirror.TestRoots, %{root: :i_both_v2, list: :l_i2, signers: [:s1]}}
       }),
       l2_accepted.(Map.put(fresh, :root_version, 3))
       |> Map.merge(%{
@@ -950,24 +975,56 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
         description:
           "The intermediate replaced the wrong way: a root naming only i2 while the list is i1-signed: a miss, never a false hit.",
         transform:
-          {ChainTest.Mirror.TestRoots, %{root: :i2_only_v2_wrong, list: :l1, signers: [:s1]}}
+          {ChainTest.Mirror.TestRoots, %{root: :i2_only_v2, list: :l1, signers: [:s1]}}
       })
       |> Map.update!(:after, &Map.put(&1, :root_version, 2)),
+      # After an intermediate compromise: the attacker's i1 list (version
+      # 1,000,000, s3 active) is already stored; the recovery root names i2
+      # and sets min_signing_keys_version to 1,000,001.
       l2_refused.("signing key list signature invalid")
       |> Map.merge(%{
         id: "T19",
         description:
-          "After an intermediate compromise: the recovery root names i2 and sets min_signing_keys_version above the attacker's list; the attacker's i1 list (s3 active) and a batch s3 signed: refused.",
+          "After an intermediate compromise: the warm home stored the attacker's i1 list; the recovery root names i2; the attacker's list again and a batch s3 signed: refused, the stored list no use.",
         transform:
           {ChainTest.Mirror.TestRoots, %{root: :recovery_v2, list: :l_i1_high, signers: [:s3]}},
-        setup: {ChainTest.Conformance.Setup.StoredList, %{list: :l1}}
+        setup: {ChainTest.Conformance.Setup.StoredList, %{list: :l_i1_high}}
+      })
+      |> Map.update!(:after, &Map.put(&1, :root_version, 2)),
+      l2_refused.("signing key list version 4 is older than 1000001")
+      |> Map.merge(%{
+        id: "T19-min",
+        description:
+          "The recovery root and an honest i2 list below its min_signing_keys_version: refused.",
+        transform:
+          {ChainTest.Mirror.TestRoots,
+           %{root: :recovery_v2, roots: %{2 => :recovery_v2}, list: :l_i2, signers: [:s1]}}
+      })
+      |> Map.update!(:after, &Map.put(&1, :root_version, 2)),
+      l2_accepted.(Map.put(fresh, :root_version, 2))
+      |> Map.merge(%{
+        id: "T19-recovered",
+        description:
+          "The recovery root and an honest i2 list at exactly its min_signing_keys_version, the attacker's list stored: accepted.",
+        transform:
+          {ChainTest.Mirror.TestRoots,
+           %{root: :recovery_v2, list: :l_i2_recovered, signers: [:s1]}},
+        setup: {ChainTest.Conformance.Setup.StoredList, %{list: :l_i1_high}}
+      }),
+      l2_accepted.(Map.put(fresh, :root_version, 2))
+      |> Map.merge(%{
+        id: "T19-pin",
+        description:
+          "The attacker's i1 list (version 1,000,000) stored; a root naming only i2 and an honest i2 list of version 4: accepted, a list the root in use does not verify pins no version.",
+        transform: {ChainTest.Mirror.TestRoots, %{root: :i2_only_v2, list: :l_i2, signers: [:s1]}},
+        setup: {ChainTest.Conformance.Setup.StoredList, %{list: :l_i1_high}}
       }),
       # A signing key rotation s1 -> s2, seen by warm and fresh homes.
       l2_accepted.(fresh)
       |> Map.merge(%{
         id: "R28-warm",
         description:
-          "Rotation: the warm home stored list 1 (s1); the mirror serves list 2 (s1, s2) and a batch both signed, then list 3 (s1 revoked) and a batch s2 signed: accepted at each step, the floor kept.",
+          "Rotation, warm: the home stored list 2 (s1, s2) and a batch both signed; the mirror serves list 3 (s1 revoked) and a batch s2 signed: accepted.",
         transform: {ChainTest.Mirror.TestKeyList, %{list: :l3, signers: [:s2]}},
         setup: {ChainTest.Conformance.Setup.StoredList, %{list: :l2, signers: [:s1, :s2]}}
       }),
@@ -977,6 +1034,14 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
         gate: "R28-warm",
         description: "Rotation seen by a fresh home: list 3 and a batch s2 signed: accepted.",
         transform: {ChainTest.Mirror.TestKeyList, %{list: :l3, signers: [:s2]}}
+      }),
+      Map.merge(l2_refused.("batch sequence"), %{
+        id: "R28-floor",
+        gate: "R28-warm",
+        description:
+          "Rotation with a floor far above the snapshot set by s1 and s2 together; list 3 revokes s1 and a batch s2 signed at the snapshot's sequence: refused as older, s2 still holds the floor.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l3, signers: [:s2]}},
+        setup: {ChainTest.Conformance.Setup.ScopedFloor, %{keys: [:s1, :s2]}}
       }),
       # Two client releases that ship different roots share one home (the
       # state dir is named by the smallest root key id, the same in both):
@@ -1002,6 +1067,23 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
           {ChainTest.Mirror.TestRoots,
            %{root: :shared_v3, roots: %{2 => :shared_v2, 3 => :shared_v3}, list: :l_i2}},
         setup: {ChainTest.Conformance.Setup.SharedHome, %{roots: [:shared_v3]}}
+      }),
+      # A root key change at the newer client's own shipped root: v3 adds
+      # r_new, v4 keeps only r_new.
+      l2_accepted.(Map.merge(fresh, %{root_version: 4, roots_kept: [2, 3, 4]}))
+      |> Map.merge(%{
+        id: "R29-keychange",
+        description:
+          "A client shipping v3 runs in a home where a client shipping v1 adopted v2; v4 drops the old root key: it walks to v4, accepts the batch and keeps v2, v3 and v4 on file, so the v1 client still folds.",
+        transform:
+          {ChainTest.Mirror.TestRoots,
+           %{
+             root: :keychange_v4,
+             roots: %{2 => :keychange_v2, 3 => :keychange_v3, 4 => :keychange_v4},
+             list: :l_i2
+           }},
+        setup: {ChainTest.Conformance.Setup.SharedHome, %{roots: [:keychange_v2]}},
+        client_config: %{root: {:test_root, :keychange_v3}}
       }),
       forged.(
         "P1-dotdot",

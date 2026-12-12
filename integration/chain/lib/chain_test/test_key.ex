@@ -27,13 +27,15 @@ defmodule ChainTest.TestKey do
                                     `ra`, `rb`, `rc`; intermediate key `i1`
       trust/root-shared-v2.json     `shared_v2` (below) as a shipped root: a
                                     later client release
+      trust/root-keychange-v3.json  `keychange_v3` (below) as a shipped root
       snapshot/                     the real snapshot's manifests and files
                                     (hard links, or copies), `root.json` the
                                     test root v1, `keys/signing.json` the list
                                     `:l1`, and `batch.json` (and
                                     `batches/<n>.json`) the real batch's payload,
                                     byte for byte, signed by `s1` instead
-      snapshot/roots/{1,2,3}.json   the test root v1, `chain_v2` and `chain_v3`
+      snapshot/roots/{1,2,3,4}.json the test root v1, `chain_v2`, `chain_v3` and
+                                    `keychange_v4`
       snapshot/forged/<kind>.json   the manifests `ChainTest.Mirror.Forge` serves,
                                     with the extra files they name under `files/`
 
@@ -58,15 +60,18 @@ defmodule ChainTest.TestKey do
   `rc` with threshold 2, signed by `ra` alone, or by `ra` and `rb`). The
   intermediate rotation, each signed by `root`: `i_both_v2` (names `i1` and
   `i2`), `i2_only_v3` (names `i2`, `min_signing_keys_version` 2),
-  `i2_only_v2_wrong` (a v2 naming `i2` only), `recovery_v2` (names `i2`,
+  `i2_only_v2` (a v2 naming `i2` only), `recovery_v2` (names `i2`,
   `min_signing_keys_version` 1,000,001) and `unprefixed_v2` (names `i2`,
   signed without the root prefix, T24). Two client releases sharing one
   home: `shared_v2` (root keys `root` and `r_new`, whose key id is above
   `root`'s, so both releases name the same state dir; intermediate `i1`;
   signed by both) and `shared_v3` (root key `r_new` only, intermediate
-  `i2`, signed by `r_new` alone: it follows v2, never v1). Every v2 and v3
-  but `chain_v2` and `shared_v2` names `i2`, so only a client that adopted
-  it verifies the list `:l_i2`. The snapshot's `root.json` stays v1, so a
+  `i2`, signed by `r_new` alone: it follows v2, never v1). A root key change
+  at a shipped root: `keychange_v2` (root key `root`, `i1`), `keychange_v3`
+  (`root` and `r_new`, `i1`, signed by both) and `keychange_v4` (`r_new`
+  only, `i2`, signed by `r_new` alone). Every v2 and v3 but `chain_v2`,
+  `i_both_v2`, `shared_v2`, `keychange_v2` and `keychange_v3` names `i2`, so
+  only a client that adopted it verifies the list `:l_i2`. The snapshot's `root.json` stays v1, so a
   client walks only in a case that serves a newer root.
 
   `lists` holds the signing key lists (`list_names/0`, `list!/2`), each
@@ -83,6 +88,8 @@ defmodule ChainTest.TestKey do
       :l_big        version 4, s1 active, over 65,536 bytes
       :l_i2         version 4, s1 active, signed by `i2`
       :l_i1_high    version 1,000,000, s3 active
+      :l_i2_recovered
+                    version 1,000,001, s1 active, signed by `i2`
       :l_seventeen  :l1 with 16 junk signature entries added
       :l1_pair      :l1's payload signed by `i1` and `i2`
       :l1_twice     :l1's payload signed by `i1` twice
@@ -105,7 +112,8 @@ defmodule ChainTest.TestKey do
     threshold_2: "root-threshold-2.json",
     v1_expired: "root-v1-expired.json",
     root_threshold_2: "root-root-threshold-2.json",
-    shared_v2: "root-shared-v2.json"
+    shared_v2: "root-shared-v2.json",
+    keychange_v3: "root-keychange-v3.json"
   }
   @signers [:s1, :s2, :s3, :outside, :root_batch_signer]
   # A batch signer that stands for several keys, each signing once.
@@ -136,11 +144,14 @@ defmodule ChainTest.TestKey do
     :t12_two,
     :i_both_v2,
     :i2_only_v3,
-    :i2_only_v2_wrong,
+    :i2_only_v2,
     :recovery_v2,
     :unprefixed_v2,
     :shared_v2,
-    :shared_v3
+    :shared_v3,
+    :keychange_v2,
+    :keychange_v3,
+    :keychange_v4
   ]
   @lists [
     :l1,
@@ -153,6 +164,7 @@ defmodule ChainTest.TestKey do
     :l_big,
     :l_i2,
     :l_i1_high,
+    :l_i2_recovered,
     :l_seventeen,
     :l1_pair,
     :l1_twice
@@ -344,11 +356,14 @@ defmodule ChainTest.TestKey do
       t12_two: root_doc(keys, 2, expires, [:ra, :rb, :rc], [:i2], [:ra, :rb], root_threshold: 2),
       i_both_v2: root_doc(keys, 2, expires, [:root], [:i1, :i2], [:root], []),
       i2_only_v3: root_doc(keys, 3, expires, [:root], [:i2], [:root], min: 2),
-      i2_only_v2_wrong: root_doc(keys, 2, expires, [:root], [:i2], [:root], []),
+      i2_only_v2: root_doc(keys, 2, expires, [:root], [:i2], [:root], []),
       recovery_v2: root_doc(keys, 2, expires, [:root], [:i2], [:root], min: 1_000_001),
       unprefixed_v2: root_doc(keys, 2, expires, [:root], [:i2], [:root], prefix: :none),
       shared_v2: root_doc(keys, 2, expires, [:root, :r_new], [:i1], [:root, :r_new], []),
-      shared_v3: root_doc(keys, 3, expires, [:r_new], [:i2], [:r_new], [])
+      shared_v3: root_doc(keys, 3, expires, [:r_new], [:i2], [:r_new], []),
+      keychange_v2: root_doc(keys, 2, expires, [:root], [:i1], [:root], []),
+      keychange_v3: root_doc(keys, 3, expires, [:root, :r_new], [:i1], [:root, :r_new], []),
+      keychange_v4: root_doc(keys, 4, expires, [:r_new], [:i2], [:r_new], [])
     }
 
     trust = Path.join(base, "trust")
@@ -362,6 +377,7 @@ defmodule ChainTest.TestKey do
     File.write!(roots.v1_expired, v1_expired)
     File.write!(roots.root_threshold_2, root_t2)
     File.write!(roots.shared_v2, chain_roots.shared_v2)
+    File.write!(roots.keychange_v3, chain_roots.keychange_v3)
 
     case File.read(Path.join(snap.dir, "batch.json")) do
       {:ok, batch} ->
@@ -378,6 +394,8 @@ defmodule ChainTest.TestKey do
         File.write!(Path.join(dir, "roots/1.json"), v1)
         File.write!(Path.join(dir, "roots/2.json"), chain_roots.chain_v2)
         File.write!(Path.join(dir, "roots/3.json"), chain_roots.chain_v3)
+        # A route for a v4 walk; only a TestRoots case serves it.
+        File.write!(Path.join(dir, "roots/4.json"), chain_roots.keychange_v4)
         mkdir!(Path.join(dir, "keys"))
         File.write!(Path.join(dir, "keys/signing.json"), lists.l1)
 
@@ -472,6 +490,7 @@ defmodule ChainTest.TestKey do
       l_big: env.(payload.(4, t0, e0, one, %{"padding" => String.duplicate("x", 66_000)}), [:i1]),
       l_i2: env.(payload.(4, t0, e0, one, %{}), [:i2]),
       l_i1_high: env.(payload.(1_000_000, t0, e0, [s3: "active"], %{}), [:i1]),
+      l_i2_recovered: env.(payload.(1_000_001, t0, e0, one, %{}), [:i2]),
       l_seventeen: with_junk(env.(l1, [:i1]), 16),
       l1_pair: env.(l1, [:i1, :i2]),
       l1_twice: env.(l1, [:i1, :i1])

@@ -251,7 +251,7 @@ defmodule ChainTest.TestKeyTest do
     assert Enum.sort(TestKey.list_names()) ==
              Enum.sort(
                [:l1, :l2, :l3, :l2_conflict, :l_expired, :l_far, :l_root_key, :l_big] ++
-                 [:l_i2, :l_i1_high, :l_seventeen, :l1_pair, :l1_twice]
+                 [:l_i2, :l_i1_high, :l_i2_recovered, :l_seventeen, :l1_pair, :l1_twice]
              )
 
     assert status.(:l1) == %{keyid.(:s1) => "active"}
@@ -280,6 +280,13 @@ defmodule ChainTest.TestKeyTest do
              Trust.verify_list(TestKey.list!(test, :l_i1_high), l2.root_v1, now)
 
     assert status.(:l_i1_high) == %{keyid.(:s3) => "active"}
+
+    {recovery, _, _} = decode(test.roots.recovery_v2)
+
+    assert {:ok, %{version: 1_000_001}} =
+             Trust.verify_list(TestKey.list!(test, :l_i2_recovered), recovery, now)
+
+    assert status.(:l_i2_recovered) == %{keyid.(:s1) => "active"}
 
     seventeen = JSON.decode!(TestKey.list!(test, :l_seventeen))
     assert length(seventeen["signatures"]) == 17
@@ -346,8 +353,8 @@ defmodule ChainTest.TestKeyTest do
     assert {:ok, _} = Trust.verify_list(list.(:l_i2), root.(:i2_only_v3), now)
     assert {:error, _} = Trust.verify_list(list.(:l1), root.(:i2_only_v3), now)
 
-    assert {:ok, _} = Trust.follows(test.roots.i2_only_v2_wrong, l2.root_v1)
-    assert {:error, _} = Trust.verify_list(list.(:l1), root.(:i2_only_v2_wrong), now)
+    assert {:ok, _} = Trust.follows(test.roots.i2_only_v2, l2.root_v1)
+    assert {:error, _} = Trust.verify_list(list.(:l1), root.(:i2_only_v2), now)
 
     assert {:ok, _} = Trust.follows(test.roots.recovery_v2, l2.root_v1)
     assert root.(:recovery_v2)["min_signing_keys_version"] == 1_000_001
@@ -414,5 +421,23 @@ defmodule ChainTest.TestKeyTest do
                l2.root_v1,
                DateTime.utc_now()
              )
+  end
+
+  test "keychange: v3 adds r_new at the shipped root, v4 keeps only r_new", %{l2: l2} do
+    test = l2.snapshot.test
+    root = fn name -> elem(decode(test.roots[name]), 0) end
+    keyid = &TestKey.keyid(test, &1)
+
+    assert {:ok, _} = Trust.follows(test.roots.keychange_v2, l2.root_v1)
+    assert {:ok, _} = Trust.follows(test.roots.keychange_v3, root.(:keychange_v2))
+    assert {:ok, _} = Trust.follows(test.roots.keychange_v4, root.(:keychange_v3))
+    assert {:error, _} = Trust.follows(test.roots.keychange_v4, root.(:keychange_v2))
+    assert role(root.(:keychange_v4), "root")["keyids"] == [keyid.(:r_new)]
+    assert role(root.(:keychange_v4), "intermediate")["keyids"] == [keyid.(:i2)]
+    assert File.read!(l2.roots.keychange_v3) == test.roots.keychange_v3
+    assert File.exists?(Path.join(l2.snapshot.dir, "roots/4.json"))
+
+    assert ChainTest.Conformance.Setup.state_dir("/h", "http://x", l2.roots.v1) ==
+             ChainTest.Conformance.Setup.state_dir("/h", "http://x", l2.roots.keychange_v3)
   end
 end
