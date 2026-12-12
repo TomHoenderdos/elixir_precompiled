@@ -163,6 +163,16 @@ defmodule Precompiled.Fixture do
   # adds fields to the document.
   @spec offline_document(map(), map(), keyword()) :: binary()
   def offline_document(fixture, packages, opts \\ []) do
+    fixture
+    |> offline_payload(packages, opts)
+    |> sign(Keyword.get(opts, :signers) || [fixture.offline_key], :offline)
+    |> :json.encode()
+    |> IO.iodata_to_binary()
+  end
+
+  @doc "The payload bytes `offline_document/3` signs (opts `sequence`, `extra`)."
+  @spec offline_payload(map(), map(), keyword()) :: binary()
+  def offline_payload(_fixture, packages, opts \\ []) do
     %{
       "version" => 1,
       "kind" => "offline",
@@ -171,9 +181,6 @@ defmodule Precompiled.Fixture do
       "manifests" => packages
     }
     |> Map.merge(Keyword.get(opts, :extra, %{}))
-    |> :json.encode()
-    |> IO.iodata_to_binary()
-    |> sign(Keyword.get(opts, :signers) || [fixture.offline_key], :offline)
     |> :json.encode()
     |> IO.iodata_to_binary()
   end

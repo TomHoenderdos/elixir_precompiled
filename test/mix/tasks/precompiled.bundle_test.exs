@@ -147,6 +147,15 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
     assert bundle_files(out) == shas([a])
     refute File.exists?(Path.join(out, "offline.json"))
 
+    # The list the batch verified under, byte for byte as served.
+    list = File.read!(Path.join(out, "keys/signing.json"))
+    assert list == Fixture.get(:signing_keys)
+    root = :json.decode(payload(File.read!(f.root_path)))
+    assert {:ok, %{version: 1}} = Trust.SigningKeys.verify_signed(list, root)
+
+    assert out |> Path.join("**") |> Path.wildcard() |> Enum.reject(&File.dir?/1) |> length() ==
+             4 + length(shas([a]))
+
     lines = info_lines()
 
     assert Enum.any?(
@@ -643,6 +652,68 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
     end
   end
 
+  test "the help text names keys/signing.json in the layout" do
+    doc = Mix.Task.moduledoc(Bundle)
+    assert doc =~ "* `keys/signing.json` - "
+    assert doc =~ "* `batch.json` - "
+  end
+
+  describe "the signing key list" do
+    test "a source that serves no list: refused, nothing written", %{tmp_dir: dir} do
+      f = Fixture.new(dir)
+      a = publish_app(f, dir, :bun_nolist, "1.0.0")
+      Fixture.publish(f, %{"bun_nolist" => manifest(%{"1.0.0" => [a]})})
+      Fixture.withdraw_signing_keys(f)
+      out = Path.join(dir, "bundle")
+
+      assert_raise Mix.Error, ~r/batch: signing key list unavailable: /, fn ->
+        Bundle.run(["bun_nolist" | pure_args(f, out)])
+      end
+
+      refute File.exists?(out)
+    end
+
+    test "a list the trusted root's intermediate key did not sign: refused, nothing written",
+         %{tmp_dir: dir} do
+      f = Fixture.new(dir)
+      a = publish_app(f, dir, :bun_badlist, "1.0.0")
+      Fixture.publish(f, %{"bun_badlist" => manifest(%{"1.0.0" => [a]})})
+
+      Fixture.publish_signing_keys(f, [{f.key, "active"}],
+        version: 2,
+        signers: [Precompiled.TestKeys.new(:p256)]
+      )
+
+      out = Path.join(dir, "bundle")
+
+      assert_raise Mix.Error, ~r/batch: signing key list/, fn ->
+        Bundle.run(["bun_badlist" | pure_args(f, out)])
+      end
+
+      refute File.exists?(out)
+    end
+
+    test "the bundled list installs on a device that stored none", %{tmp_dir: dir, store: store} do
+      f = Fixture.new(dir)
+      next = Precompiled.TestKeys.new(:p256)
+      a = publish_app(f, dir, :bun_next, "1.0.0")
+      Fixture.publish_signing_keys(f, [{f.key, "revoked"}, {next, "active"}], version: 4)
+      Fixture.publish(f, %{"bun_next" => manifest(%{"1.0.0" => [a]})}, signers: [next])
+      out = Path.join(dir, "bundle")
+      Bundle.run(["bun_next" | pure_args(f, out)])
+
+      Fixture.clear_requests()
+
+      assert {:ok, [%{app: :bun_next}]} =
+               Precompiled.install(
+                 :bun_next,
+                 store ++ [source: "file://" <> out, root: f.root_path, env: host_env()]
+               )
+
+      assert Fixture.requests() == []
+    end
+  end
+
   test "no private key ever lands in a bundle", %{tmp_dir: dir} do
     f = Fixture.new(dir, offline_key: true)
     a = publish_app(f, dir, :bun_keys, "1.0.0")
@@ -650,7 +721,7 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
     out = Path.join(dir, "bundle")
     Bundle.run(["bun_keys" | pure_args(f, out)])
 
-    secrets = [f.key.private, f.offline_key.private]
+    secrets = [f.key.private, f.offline_key.private, f.root_key.private, f.intermediate.private]
 
     encodings =
       for s <- secrets,

@@ -4,7 +4,7 @@
 #
 defmodule Precompiled.TrustOfflineTest do
   use ExUnit.Case, async: false
-  alias Precompiled.{Fixture, Trust}
+  alias Precompiled.{Fixture, TestKeys, Trust}
 
   @moduletag :tmp_dir
 
@@ -179,6 +179,67 @@ defmodule Precompiled.TrustOfflineTest do
                Trust.verify_offline(c, root, Fixture.offline_document(f, %{}, sequence: 7))
 
       assert File.read!(Path.join(dir, "offline_state")) == "7"
+    end
+  end
+
+  describe "offline documents (tiered root)" do
+    test "signed by the offline key over the offline prefix: accepted with no list and no clock",
+         %{fixture: f, config: c} do
+      body = Fixture.offline_document(f, %{"jason" => @sha})
+      Fixture.withdraw_signing_keys(f)
+      {:ok, root} = Trust.load_root(c, offline: true)
+      skewed = Map.put(c, :clock_offset_seconds, 50 * 365 * 86_400)
+
+      assert {:ok, %{offline: true, manifests: %{"jason" => @sha}}} =
+               Trust.verify_offline(skewed, root, body)
+
+      refute File.exists?(Path.join(Trust.state_dir(c, root), "signing_keys.json"))
+    end
+
+    test "signed without a prefix, or over another document's prefix: refused",
+         %{fixture: f, config: c} do
+      {:ok, root} = Trust.load_root(c, offline: true)
+      payload = Fixture.offline_payload(f, %{"jason" => @sha})
+
+      for prefix <- [
+            "",
+            "precompiled-batch\n",
+            "precompiled-root\n",
+            "precompiled-signing-keys\n",
+            "precompiled-offline",
+            "precompiled-offline\r\n"
+          ] do
+        env = TestKeys.encode(TestKeys.envelope(payload, prefix, [f.offline_key]))
+
+        assert Trust.verify_offline(c, root, env) ==
+                 {:error, "offline document signature invalid"},
+               "accepted prefix #{inspect(prefix)}"
+      end
+
+      env = TestKeys.encode(TestKeys.envelope(payload, "precompiled-offline\n", [f.offline_key]))
+      assert {:ok, %{offline: true}} = Trust.verify_offline(c, root, env)
+    end
+
+    test "an unprefixed signature beside a prefixed one by the same key counts once",
+         %{fixture: f, config: c} do
+      {:ok, root} = Trust.load_root(c, offline: true)
+      payload = Fixture.offline_payload(f, %{"jason" => @sha})
+      good = TestKeys.envelope(payload, "precompiled-offline\n", [f.offline_key])
+      bare = TestKeys.envelope(payload, "", [f.offline_key])
+
+      for sigs <- [
+            bare["signatures"] ++ good["signatures"],
+            good["signatures"] ++ bare["signatures"]
+          ] do
+        env = TestKeys.encode(%{good | "signatures" => sigs})
+        assert {:ok, %{offline: true}} = Trust.verify_offline(c, root, env)
+      end
+
+      only_bare =
+        TestKeys.encode(%{good | "signatures" => bare["signatures"] ++ bare["signatures"]})
+
+      assert Trust.verify_offline(c, root, only_bare) ==
+               {:error, "offline document signature invalid"}
     end
   end
 

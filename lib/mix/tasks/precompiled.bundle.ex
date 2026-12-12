@@ -21,6 +21,10 @@ defmodule Mix.Tasks.Precompiled.Bundle do
     * `root.json` - the root the batch verified under: the source's served
       root when it chains from the trusted one, else the trusted root
       itself (`--root`, or the root this library ships);
+    * `keys/signing.json` - the signing key list the batch verified under,
+      byte for byte as served: the root's `intermediate` role signs it, and
+      it names the keys that may sign a batch. Without it a device refuses
+      the bundle's `batch.json` (an `offline.json` needs no list);
     * `batch.json` - the signed batch, byte for byte as verified;
     * `manifests/<pkg>.json` - for each planned package, the exact bytes
       the batch's hash names;
@@ -315,7 +319,7 @@ defmodule Mix.Tasks.Precompiled.Bundle do
     ArgumentError -> nil
   end
 
-  ## Trust: the root and the batch, recorded byte for byte
+  ## Trust: the root, the signing key list and the batch, recorded byte for byte
 
   defp tmp_dir!(), do: exclusive_dir!(System.tmp_dir!(), "precompiled-bundle-")
 

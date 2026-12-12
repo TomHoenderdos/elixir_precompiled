@@ -442,6 +442,39 @@ defmodule Precompiled.DeviceFixture do
 
   defp write_json!(path, term), do: File.write!(path, :json.encode(term))
 
+  @doc """
+  A fresh fixture (with an offline key) under `dir`, its trusted root at
+  `<dir>/root.json`, and a bundle of one package (`jason`, no builds) at
+  `<dir>/bundle`, as `write_bundle!/4` writes it (`opts` are its options).
+  Returns the bundle dir.
+  """
+  @spec bundle(Path.t(), keyword()) :: Path.t()
+  def bundle(dir, opts \\ []) do
+    File.mkdir_p!(dir)
+    f = Precompiled.Fixture.new(dir, offline_key: true)
+    write_bundle!(f, dir, %{"jason" => manifest(%{"1.0.0" => []})}, opts)
+  end
+
+  @doc """
+  The `Device.Source` config of a `file://` install from `bundle`: the
+  trusted root, store and home beside it (`<bundle>/..`). `opts` override
+  `Source.config/1`'s options (`:root`, `:home`, ...).
+  """
+  @spec bundle_config(Path.t(), keyword()) :: map()
+  def bundle_config(bundle, opts \\ []) do
+    dir = Path.dirname(bundle)
+
+    defaults = [
+      source: "file://" <> bundle,
+      root: Path.join(dir, "root.json"),
+      dir: Path.join(dir, "store"),
+      home: Path.join(dir, "home")
+    ]
+
+    {:ok, config} = Precompiled.Device.Source.config(Keyword.merge(defaults, opts))
+    config
+  end
+
   @spec elf_header(32 | 64, atom()) :: binary()
   def elf_header(class, machine) do
     {em, ^machine} = Enum.find(Precompiled.Device.Elf.machines(), &(elem(&1, 1) == machine))
