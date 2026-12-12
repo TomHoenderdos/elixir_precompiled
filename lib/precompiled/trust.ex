@@ -30,6 +30,9 @@ defmodule Precompiled.Trust do
   @root_issued_ahead "clock: root issued at "
   @stale "batch stale: issued "
   @batch_expired "batch expired at "
+  @list_issued_ahead "clock: signing key list issued at "
+  @list_expired "signing key list expired at "
+  @list_too_far "signing key list expires too far ahead ("
 
   # A batch or offline document signed before the single manifest format.
   @retired_batch "batch is from a portal before the single manifest format"
@@ -39,8 +42,9 @@ defmodule Precompiled.Trust do
   @max_walk 64
 
   @doc false
-  # True for a refusal the clock explains: an expired batch or root, a
-  # batch or root issued in the future, a batch issued more than 24 h ago, a clock before this
+  # True for a refusal the clock explains: an expired batch, root or signing
+  # key list, a batch, root or list issued in the future, a list that expires
+  # too far ahead, a batch issued more than 24 h ago, a clock before this
   # library's build. A device whose clock is not NTP-synchronized names
   # the clock for these.
   @spec clock_refusal?(String.t()) :: boolean()
@@ -50,7 +54,10 @@ defmodule Precompiled.Trust do
       @issued_ahead,
       @root_issued_ahead,
       @stale,
-      @batch_expired
+      @batch_expired,
+      @list_issued_ahead,
+      @list_expired,
+      @list_too_far
     ]) or
       String.starts_with?(why, "cached root " <> @root_expired) or
       (String.starts_with?(why, "root document at ") and
