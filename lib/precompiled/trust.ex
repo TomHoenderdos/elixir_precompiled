@@ -936,7 +936,7 @@ defmodule Precompiled.Trust do
          :ok <- fresh(issued_at, now, Map.get(config, :bundle, false)),
          :ok <- not_expired(expires_at, now),
          :ok <- monotonic(dir, seq, keys),
-         :ok <- issued_floor(dir, issued_at),
+         :ok <- issued_floor(dir, issued_at, now),
          :ok <- write_state(dir, seq, keys, signers, issued_at) do
       {:ok, Map.merge(%{sequence: seq, manifests: manifests}, extra)}
     end
@@ -1080,12 +1080,16 @@ defmodule Precompiled.Trust do
   @doc false
   # The issued floor never resets, whatever the keys: a batch issued more
   # than 300 s before the newest one seen is a replay. A stolen key can push
-  # it at most 300 s past the clock (not_from_future/2).
-  @spec issued_floor(Path.t(), DateTime.t()) :: :ok | {:error, String.t()}
-  def issued_floor(dir, issued) do
+  # it at most 300 s past the clock (not_from_future/2). One stored while the
+  # clock ran ahead counts as `now`, so NTP correcting the clock never locks
+  # out; the stored value is kept.
+  @spec issued_floor(Path.t(), DateTime.t(), DateTime.t()) :: :ok | {:error, String.t()}
+  def issued_floor(dir, issued, now) do
     case read_floor(dir) do
       %{issued: %DateTime{} = newest} ->
-        if DateTime.diff(newest, issued, :second) > @max_future_skew_seconds,
+        floor = if DateTime.compare(newest, now) == :gt, do: now, else: newest
+
+        if DateTime.diff(floor, issued, :second) > @max_future_skew_seconds,
           do:
             {:error,
              "batch issued at #{DateTime.to_iso8601(issued)} is older than the newest seen " <>

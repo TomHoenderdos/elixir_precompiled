@@ -208,7 +208,9 @@ The client keeps two floors from the batches it accepted:
   issued more than 5 minutes before it is refused, so an older batch
   cannot come back after a key change. A stolen key can push it at most 5
   minutes past your clock (a batch issued later is refused), so honest
-  batches are accepted again within minutes.
+  batches are accepted again within minutes. A floor stored while your
+  clock ran ahead counts as your clock's time once the clock is set back,
+  so correcting the clock never locks you out.
 
 Both floors are kept in one file of the state dir, written atomically.
 The `offline.json` of a bundle has its own sequence floor and no issued

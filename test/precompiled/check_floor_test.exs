@@ -65,6 +65,24 @@ defmodule Precompiled.CheckFloorTest do
       assert {:ok, %{sequence: 12}} = Check.fetch_batch(config)
     end
 
+    test "a floor stored a year ahead of the clock does not lock out an honest batch",
+         %{tmp_dir: dir} do
+      f = Fixture.new(dir)
+      config = Precompiled.TestServer.config(f, home: Path.join(dir, "home"))
+      Fixture.publish(f, [], sequence: 10, issued: ago(30))
+      assert {:ok, _} = Check.fetch_batch(config)
+      state_dir = Trust.state_dir(config)
+      ahead = DateTime.add(DateTime.utc_now(), 365 * 86_400)
+      :ok = Trust.write_state(state_dir, 10, %{}, [f.key.keyid], ahead)
+
+      Fixture.publish(f, [], sequence: 11, issued: ago(0))
+      assert {:ok, %{sequence: 11}} = Check.fetch_batch(config)
+      assert DateTime.compare(Trust.read_floor(state_dir).issued, ahead) == :eq
+
+      Fixture.publish(f, [], sequence: 12, issued: ago(3600))
+      assert {:error, "batch issued at " <> _} = Check.fetch_batch(config)
+    end
+
     test "never resets: a new signing key does not lower it", %{tmp_dir: dir} do
       f = Fixture.new(dir)
       config = Precompiled.TestServer.config(f, home: Path.join(dir, "home"))

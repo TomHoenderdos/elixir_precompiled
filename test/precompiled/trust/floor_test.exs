@@ -10,6 +10,7 @@ defmodule Precompiled.Trust.FloorTest do
   @s1 %{"s1" => :key}
   @s2 %{"s2" => :key}
   @both %{"s1" => :key, "s2" => :key}
+  @later ~U[2027-06-01 00:00:00Z]
 
   test "a floor binds while one of the keys that set it is usable", %{tmp_dir: dir} do
     :ok = Trust.write_state(dir, 1_000_000, @s1, ["s1"])
@@ -120,14 +121,26 @@ defmodule Precompiled.Trust.FloorTest do
 
     test "refuses only an issued more than 300 s older than it", %{tmp_dir: dir} do
       :ok = Trust.write_state(dir, 1, @s1, ["s1"], ~U[2027-01-01 10:00:00Z])
-      assert :ok = Trust.issued_floor(dir, ~U[2027-01-01 09:55:00Z])
+      assert :ok = Trust.issued_floor(dir, ~U[2027-01-01 09:55:00Z], @later)
 
       assert {:error, "batch issued at 2027-01-01T09:54:59Z is older than the newest seen " <> _} =
-               Trust.issued_floor(dir, ~U[2027-01-01 09:54:59Z])
+               Trust.issued_floor(dir, ~U[2027-01-01 09:54:59Z], @later)
     end
 
     test "nothing stored binds nothing", %{tmp_dir: dir} do
-      assert :ok = Trust.issued_floor(dir, ~U[2000-01-01 00:00:00Z])
+      assert :ok = Trust.issued_floor(dir, ~U[2000-01-01 00:00:00Z], @later)
+    end
+
+    # Set while the clock was far ahead: after NTP, the clock is the floor.
+    test "a stored floor ahead of the clock counts as the clock, and is kept", %{tmp_dir: dir} do
+      :ok = Trust.write_state(dir, 1, @s1, ["s1"], ~U[2028-01-01 10:00:00Z])
+      now = ~U[2027-01-01 10:00:00Z]
+      assert :ok = Trust.issued_floor(dir, ~U[2027-01-01 09:56:00Z], now)
+
+      assert {:error, "batch issued at 2027-01-01T09:54:59Z is older than the newest seen " <> _} =
+               Trust.issued_floor(dir, ~U[2027-01-01 09:54:59Z], now)
+
+      assert Trust.read_floor(dir).issued == ~U[2028-01-01 10:00:00Z]
     end
   end
 end
