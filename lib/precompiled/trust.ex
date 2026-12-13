@@ -936,7 +936,8 @@ defmodule Precompiled.Trust do
          :ok <- fresh(issued_at, now, Map.get(config, :bundle, false)),
          :ok <- not_expired(expires_at, now),
          :ok <- monotonic(dir, seq, keys),
-         :ok <- write_state(dir, seq, keys, signers) do
+         :ok <- issued_floor(dir, issued_at),
+         :ok <- write_state(dir, seq, keys, signers, issued_at) do
       {:ok, Map.merge(%{sequence: seq, manifests: manifests}, extra)}
     end
   end
@@ -996,49 +997,134 @@ defmodule Precompiled.Trust do
     binary_part(sha256_hex(ids <> "|" <> to_string(t)), 0, 16)
   end
 
+  @floor_file "batch_floor"
+
+  @doc false
+  # The batch floor: the sequence, the keyids whose valid signatures set it
+  # and the newest `issued` seen, in one file written atomically. Without
+  # that file, the two-file state of earlier 1.0 builds: `state` and
+  # `state_keys` (or a 0.x `state_role`).
+  @spec read_floor(Path.t()) :: %{
+          sequence: non_neg_integer(),
+          keys: [String.t()] | :any | :none,
+          issued: DateTime.t() | nil
+        }
+  def read_floor(dir) do
+    path = Path.join(dir, @floor_file)
+
+    case File.read(path) do
+      {:ok, body} ->
+        case parse_floor(body) do
+          {:ok, floor} ->
+            floor
+
+          :error ->
+            Output.warning(
+              "precompiled: batch floor state #{path} is unreadable; using the older state files"
+            )
+
+            legacy_floor(dir)
+        end
+
+      {:error, _} ->
+        legacy_floor(dir)
+    end
+  end
+
+  defp parse_floor(body) do
+    with {:ok, %{"sequence" => seq, "keys" => keys} = map} when is_integer(seq) and seq >= 0 <-
+           safe_decode(body),
+         true <- is_list(keys) and Enum.all?(keys, &is_binary/1),
+         {:ok, issued} <- floor_issued(Map.get(map, "issued")) do
+      {:ok, %{sequence: seq, keys: keys, issued: issued}}
+    else
+      _ -> :error
+    end
+  end
+
+  defp floor_issued(nil), do: {:ok, nil}
+
+  defp floor_issued(s) do
+    case safe_parse_iso8601(s) do
+      {:ok, dt} -> {:ok, dt}
+      :error -> :error
+    end
+  end
+
+  defp legacy_floor(dir) do
+    seq = read_counter(Path.join(dir, "state"), "sequence")
+
+    keys =
+      case File.read(Path.join(dir, "state_keys")) do
+        {:ok, text} -> String.split(text, "\n", trim: true)
+        _ -> if File.exists?(Path.join(dir, "state_role")), do: :none, else: :any
+      end
+
+    %{sequence: seq, keys: keys, issued: nil}
+  end
+
   @doc false
   # The batch sequence floor. It binds while one of the keys whose valid
-  # signatures set it (`state_keys`) is a usable signing key: a floor that a
-  # stolen key pushed up dies with that key's revocation, and adding a key
-  # never resets it. `state_role` without `state_keys` is a floor a pre-1.0
-  # client set under a root's batch role, a key no list names: it binds
-  # nothing. Neither file: unknown provenance, it binds.
+  # signatures set it is a usable signing key: a floor that a stolen key
+  # pushed up dies with that key's revocation. A 0.x `state_role` floor
+  # binds nothing; a sequence of unknown provenance binds.
   @spec floor(Path.t(), map()) :: non_neg_integer()
-  def floor(dir, keys) do
-    stored = read_counter(Path.join(dir, "state"), "sequence")
+  def floor(dir, keys), do: binding(read_floor(dir), keys)
 
-    case File.read(Path.join(dir, "state_keys")) do
-      {:ok, text} ->
-        if text |> String.split("\n", trim: true) |> Enum.any?(&Map.has_key?(keys, &1)),
-          do: stored,
-          else: 0
+  defp binding(%{keys: :any, sequence: seq}, _keys), do: seq
+  defp binding(%{keys: :none}, _keys), do: 0
+
+  defp binding(%{keys: ids, sequence: seq}, keys),
+    do: if(Enum.any?(ids, &Map.has_key?(keys, &1)), do: seq, else: 0)
+
+  @doc false
+  # The issued floor never resets, whatever the keys: a batch issued more
+  # than 300 s before the newest one seen is a replay. A stolen key can push
+  # it at most 300 s past the clock (not_from_future/2).
+  @spec issued_floor(Path.t(), DateTime.t()) :: :ok | {:error, String.t()}
+  def issued_floor(dir, issued) do
+    case read_floor(dir) do
+      %{issued: %DateTime{} = newest} ->
+        if DateTime.diff(newest, issued, :second) > @max_future_skew_seconds,
+          do:
+            {:error,
+             "batch issued at #{DateTime.to_iso8601(issued)} is older than the newest seen " <>
+               DateTime.to_iso8601(newest)},
+          else: :ok
 
       _ ->
-        if File.exists?(Path.join(dir, "state_role")), do: 0, else: stored
+        :ok
     end
   end
 
   @doc false
-  # The sequence first, then the keys that signed it: a crash between the
-  # two leaves the old keys beside the new sequence, which binds at worst
-  # more strictly while those keys stay usable, and the next write fixes it.
   # The floor is re-read right before the write and never lowered within
   # its keys: a run sharing this home that adopted a newer sequence since
-  # monotonic/3 looked keeps its floor.
-  @spec write_state(Path.t(), integer(), map(), [String.t()]) :: :ok | {:error, String.t()}
-  def write_state(dir, seq, keys, signers) do
-    stored = floor(dir, keys)
+  # monotonic/3 looked keeps it, and its keys. The issued floor only rises.
+  @spec write_state(Path.t(), integer(), map(), [String.t()], DateTime.t() | nil) ::
+          :ok | {:error, String.t()}
+  def write_state(dir, seq, keys, signers, issued \\ nil) do
+    stored = read_floor(dir)
 
-    # A newer sequence this home already holds keeps its keys too: an older
-    # batch's signers must never take over a floor they did not set.
-    if stored > seq, do: :ok, else: write_floor(dir, seq, signers)
+    if binding(stored, keys) > seq,
+      do: :ok,
+      else: write_floor(dir, seq, signers, newest(stored.issued, issued))
   end
 
-  defp write_floor(dir, seq, signers) do
-    with :ok <- write_atomic(dir, "state", Integer.to_string(seq)),
-         :ok <- write_atomic(dir, "state_keys", signers |> Enum.sort() |> Enum.join("\n")) do
-      :ok
-    else
+  defp newest(nil, b), do: b
+  defp newest(a, nil), do: a
+  defp newest(a, b), do: if(DateTime.compare(a, b) == :lt, do: b, else: a)
+
+  defp write_floor(dir, seq, signers, issued) do
+    fields = %{"sequence" => seq, "keys" => signers |> Enum.uniq() |> Enum.sort()}
+
+    body =
+      :json.encode(
+        if issued, do: Map.put(fields, "issued", DateTime.to_iso8601(issued)), else: fields
+      )
+
+    case write_atomic(dir, @floor_file, body) do
+      :ok -> :ok
       {:error, reason} -> {:error, "state dir unwritable: #{inspect(reason)}"}
     end
   end

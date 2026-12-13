@@ -2208,8 +2208,8 @@ defmodule PrecompiledTest do
       online = publish_app(f, dir, :demo_on1, "1.0.0")
       Fixture.publish(f, %{"demo_on1" => manifest(%{"1.0.0" => [online]})}, sequence: 3)
       assert {:ok, [%{batch_sequence: 3}]} = Precompiled.install(:demo_on1, opts)
-      [state] = Path.wildcard(Path.join([opts[:dir], ".trust", "*", "state"]))
-      assert File.read!(state) == "3"
+      [state] = Path.wildcard(Path.join([opts[:dir], ".trust", "*", "batch_floor"]))
+      assert Precompiled.Trust.read_floor(Path.dirname(state)).sequence == 3
       cached = File.read!(Path.join(Path.dirname(state), "batch.json"))
 
       build = publish_app(f, dir, :demo_off2, "1.0.0")
@@ -2224,7 +2224,7 @@ defmodule PrecompiledTest do
       assert {:ok, [_]} =
                Precompiled.install(:demo_off2, Keyword.put(opts, :source, "file://" <> bundle))
 
-      assert File.read!(state) == "3"
+      assert Precompiled.Trust.read_floor(Path.dirname(state)).sequence == 3
       assert File.read!(Path.join(Path.dirname(state), "offline_state")) == "1900000000"
       assert File.read!(Path.join(Path.dirname(state), "batch.json")) == cached
     end

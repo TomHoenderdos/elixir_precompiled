@@ -63,14 +63,13 @@ defmodule Precompiled.TrustTest do
 
     keys = %{"t" => :key}
     assert :ok = Trust.write_state(dir, 5, keys, ["t"])
-    assert File.read!(Path.join(dir, "state")) == "9"
-    refute File.exists?(Path.join(dir, "state_keys"))
+    assert Trust.read_floor(dir).sequence == 9
+    refute File.exists?(Path.join(dir, "batch_floor"))
     assert :ok = Trust.cache_batch(dir, "five", nil, 5, keys)
     assert File.read!(Path.join(dir, "batch.json")) == "nine"
 
     assert :ok = Trust.write_state(dir, 10, keys, ["t"])
-    assert File.read!(Path.join(dir, "state")) == "10"
-    assert File.read!(Path.join(dir, "state_keys")) == "t"
+    assert %{sequence: 10, keys: ["t"]} = Trust.read_floor(dir)
     assert :ok = Trust.cache_batch(dir, "ten", nil, 10, keys)
     assert File.read!(Path.join(dir, "batch.json")) == "ten"
   end
@@ -105,7 +104,7 @@ defmodule Precompiled.TrustTest do
              :systems
            ]
 
-    assert File.read!(Path.join(state_dir(config), "state")) =~ "5"
+    assert Trust.read_floor(state_dir(config)).sequence == 5
   end
 
   test "a batch whose manifests is not a map is malformed", %{config: config, f: f} do
@@ -131,7 +130,7 @@ defmodule Precompiled.TrustTest do
              inspect(retired)
     end
 
-    refute File.exists?(Path.join(state_dir(config), "state"))
+    refute File.exists?(Path.join(state_dir(config), "batch_floor"))
   end
 
   test "an expired batch is refused", %{config: config, f: f} do
@@ -152,7 +151,7 @@ defmodule Precompiled.TrustTest do
     assert {:error, "batch sequence 6 is older than 7"} =
              fetch_batch_cached(config, root, &cond_fetch/2)
 
-    assert File.read!(Path.join(state_dir(config), "state")) =~ "7"
+    assert Trust.read_floor(state_dir(config)).sequence == 7
   end
 
   test "a batch signed by an unknown key is refused", %{config: config, f: f} do
@@ -348,7 +347,7 @@ defmodule Precompiled.TrustTest do
                fetch_batch_cached(config, root, fn _url, _etag -> {:ok, body, nil} end)
     end
 
-    refute File.exists?(Path.join(state_dir(config), "state"))
+    refute File.exists?(Path.join(state_dir(config), "batch_floor"))
   end
 
   test "state is kept per source: two sources do not see each other's sequence", %{
@@ -373,7 +372,7 @@ defmodule Precompiled.TrustTest do
 
     refute state_dir(config) == state_dir(other)
     assert Path.dirname(state_dir(config)) == config.home
-    assert File.read!(Path.join(state_dir(other), "state")) =~ "6"
+    assert Trust.read_floor(state_dir(other)).sequence == 6
 
     # R19: adopting a new root for source A is state kept per source too;
     # it must not raise source B's root_version floor.
@@ -402,7 +401,7 @@ defmodule Precompiled.TrustTest do
     {:ok, rotated} = Trust.update_root(config, root, fetch)
     F.publish(f, %{}, sequence: 4)
     assert {:ok, %{sequence: 4}} = fetch_batch_cached(config, rotated, &cond_fetch/2)
-    assert File.read!(Path.join(state_dir(config), "state")) =~ "4"
+    assert Trust.read_floor(state_dir(config)).sequence == 4
   end
 
   defp key() do
@@ -660,7 +659,7 @@ defmodule Precompiled.TrustTest do
     F.publish(f, %{}, sequence: 3, issued: iso(ago(25 * 3600)))
     {:ok, root} = Trust.load_root(config)
     assert {:error, "batch stale" <> _} = fetch_batch_cached(config, root, &cond_fetch/2)
-    refute File.exists?(Path.join(state_dir(config), "state"))
+    refute File.exists?(Path.join(state_dir(config), "batch_floor"))
   end
 
   test "R7/R8: the clock offset moves now: 23 h accepted, 25 h stale", %{
@@ -1851,14 +1850,14 @@ defmodule Precompiled.TrustTest do
       assert Trust.floor(d, %{"old" => :key}) == 0
     end
 
-    test "state_keys ignores signer order", %{tmp_dir: dir} do
+    test "the floor's keys ignore signer order", %{tmp_dir: dir} do
       [a, b] = Enum.sort(["b" <> String.duplicate("0", 63), "a" <> String.duplicate("0", 63)])
       keys = %{a => :key, b => :key}
       :ok = Trust.write_state(dir, 1, keys, [b, a])
-      one = File.read!(Path.join(dir, "state_keys"))
+      one = File.read!(Path.join(dir, "batch_floor"))
       :ok = Trust.write_state(dir, 1, keys, [a, b])
-      assert File.read!(Path.join(dir, "state_keys")) == one
-      assert one == a <> "\n" <> b
+      assert File.read!(Path.join(dir, "batch_floor")) == one
+      assert Trust.read_floor(dir).keys == [a, b]
     end
   end
 end
