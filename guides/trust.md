@@ -181,6 +181,7 @@ A batch must pass all of these, on top of its signature:
 | Signature | not signed over the batch prefix by an `active` key of the signing key list | `batch signature invalid` |
 | Expiry | past its `expires` | `batch expired at ...` |
 | Sequence | older than one this machine already saw, while a key that signed that one is still usable | `batch sequence N is older than M` |
+| Issued order | `issued` more than 5 minutes before the newest batch this machine accepted | `batch issued at ... is older than the newest seen ...` |
 | Staleness | `issued` more than 24 hours ago | `batch stale: ...` |
 | Future | `issued` more than 5 minutes ahead of your clock | `clock: ...` |
 | Lifetime | valid for more than 30 days past `issued` | `batch lifetime over 30 days ...` |
@@ -193,10 +194,25 @@ refused redirect) is reported as `batch unavailable: <why>`.
 
 Every refusal falls back to compiling.
 
-The sequence floor belongs to the signing keys whose signatures set it.
-It binds while one of them is still an `active` key of the list in use.
-So a floor that a stolen key pushed up stops refusing honest batches
-once the list revokes that key, and adding a new key never resets it.
+The client keeps two floors from the batches it accepted:
+
+- The sequence floor belongs to the signing keys whose signatures set
+  it. It binds while one of them is still an `active` key of the list in
+  use. So a floor that a stolen key pushed up stops refusing honest
+  batches once the list revokes that key. When every key that set it is
+  revoked or retired, the sequence floor resets to the next batch it
+  accepts. A mirror can remove a signature from a batch it relays, so the
+  keys that set the floor are not always every key that signed it.
+- The issued floor is the newest `issued` of the batches it accepted. It
+  never resets: not when a key is added, revoked or retired. A batch
+  issued more than 5 minutes before it is refused, so an older batch
+  cannot come back after a key change. A stolen key can push it at most 5
+  minutes past your clock (a batch issued later is refused), so honest
+  batches are accepted again within minutes.
+
+Both floors are kept in one file of the state dir, written atomically.
+The `offline.json` of a bundle has its own sequence floor and no issued
+floor.
 
 ### Caching and going offline
 
@@ -288,7 +304,9 @@ root version N is older than M, the version this home already adopted (<path>): 
 ```
 
 A state file that exists but doesn't parse (batch sequence or root
-version) is logged as a warning and treated as 0.
+version) is logged as a warning and treated as 0. A batch floor file
+that doesn't parse is logged as a warning, and the older state files of
+an earlier 1.0 build, when present, decide instead.
 
 ### One home, many releases
 

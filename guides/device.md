@@ -494,6 +494,16 @@ that newer list revoked the key that signed the bundle's batch, the batch
 is refused as `batch signature invalid`. Build a fresh bundle: it carries
 the current list and a batch that a current key signed.
 
+A bundle carries one `root.json`: the newest root of the host that made
+it. The device adopts that root only when it follows in one step from the
+root the device trusts. After more than one root change, for example a
+change of the root keys and then of the intermediate key, an old device
+cannot adopt it, and refuses the bundle's list as `signing key list
+signature invalid`. For such a device, make the bundle with a release of
+this library that ships a newer root, or update the firmware. An
+`offline.json` is not affected while the root's `offline` key stays the
+same.
+
 A bundle's `batch.json` is the online batch, so it is valid for 24 hours after the
 portal issued it. For a device that stays offline longer, the bundle
 carries an `offline.json`, signed by the root's `offline` role with

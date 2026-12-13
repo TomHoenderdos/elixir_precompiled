@@ -215,6 +215,7 @@ Without a usable batch, nothing installs and everything compiles.
 | `batch signature invalid` | A batch arrived but no `active` key of the signing key list signed it, also after one refresh of the root and the list. | Report it: the source or a mirror serves something wrong. On a device installing from a bundle, see [Bundles](device.md#bundles-installing-with-no-network). |
 | `batch stale: ...`, `batch expired at ...` | The batch is too old. | Usually the source stopped publishing; try again later. |
 | `batch sequence N is older than M` | The source served an older batch than this machine already saw. | A rollback or a stale mirror; it is refused on purpose. |
+| `batch issued at T is older than the newest seen U` | The source served a batch issued more than 5 minutes before the newest batch this machine already accepted. | A replay or a stale mirror; it is refused on purpose. A bundle made before the last online install is refused too: make a fresh bundle. |
 | `batch lifetime ...`, `batch malformed` | The batch is not valid. | Report it. |
 | `batch is from a portal before the single manifest format` | The source still serves a batch an older portal release signed; this client reads only the one manifest format. | Wait for the source's next batch after its upgrade; report it if it repeats. |
 

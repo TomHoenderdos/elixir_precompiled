@@ -55,6 +55,11 @@
 * The batch sequence floor belongs to the signing keys that set it: it binds while one of
   them is an `active` key of the list in use, so after a key is revoked, a sequence it pushed
   up no longer refuses honest batches.
+* A second batch floor never resets: a batch issued more than 5 minutes before the newest one
+  accepted is refused ("batch issued at T is older than the newest seen U"), on the network,
+  `file://` and bundle paths (not for `offline.json`). The sequence, its signers and the
+  newest `issued` are written together in one file of the state dir (`batch_floor`); a home
+  with the older `state` and `state_keys` files is read as before until the first write.
 * A batch whose `sequence` is not a positive integer, or whose `manifests` hold an entry that
   is not a package name with a lowercase hex SHA-256, is refused as `batch malformed`.
 * Offline bundles no longer last 24 hours only: the root has an `offline` role, so a bundle
