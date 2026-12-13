@@ -69,6 +69,7 @@ defmodule ChainTest.Build do
     "batch malformed",
     "batch expired at",
     "batch sequence",
+    "batch issued at",
     "batch signature invalid",
     "revoked:",
     "signing key list signature invalid",

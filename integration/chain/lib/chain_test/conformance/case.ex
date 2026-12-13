@@ -73,7 +73,8 @@ defmodule ChainTest.Conformance.Case do
       given.
     * `after` - post-conditions on the client home and `_build` after the
       build, a non-empty map of:
-      * `state_sequence` - the client's state file for the case's source
+      * `state_sequence` - the client's batch floor (`batch_floor`, or the
+        `state` file of an older client) for the case's source
         and root under the case home (`ChainTest.Conformance.Setup.state_dir/3`):
         an integer it must hold, `:snapshot` (the snapshot batch's
         sequence), `:previous` (the snapshot's previous batch's sequence),
@@ -1211,10 +1212,26 @@ defmodule ChainTest.Conformance.Case do
   defp sequence_problem({:error, why}, _got, _rel), do: ["after state_sequence: #{why}"]
 
   defp sequence_problem({:ok, n}, got, rel) do
-    if is_binary(got) and Integer.parse(String.trim(got)) == {n, ""},
+    if held_sequence(got) == {:ok, n},
       do: [],
       else: ["after state_sequence: expected #{rel} to hold #{n}, it holds #{state(got)}"]
   end
+
+  # A plain sequence number, or a batch floor file's `sequence`.
+  defp held_sequence(got) when is_binary(got) do
+    case Integer.parse(String.trim(got)) do
+      {n, ""} ->
+        {:ok, n}
+
+      _ ->
+        case JSON.decode(got) do
+          {:ok, %{"sequence" => n}} when is_integer(n) -> {:ok, n}
+          _ -> :error
+        end
+    end
+  end
+
+  defp held_sequence(_got), do: :error
 
   defp state(nil), do: "absent"
   defp state(bytes), do: inspect(bytes, limit: 8, printable_limit: 32)

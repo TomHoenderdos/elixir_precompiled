@@ -781,12 +781,14 @@ defmodule ChainTest.Conformance do
 
   # The client state files and cache entries in `home` (see
   # `ChainTest.Conformance.Case.observed/0`), never following a symlink.
+  # A state dir's batch floor is its `batch_floor` file, or the `state`
+  # file of a client before it; either is listed under `<dir>/state`.
   defp home_view(home, context) do
     states =
-      for path <- Path.wildcard(Path.join(home, "*/state"), match_dot: true),
-          {:ok, %File.Stat{type: :regular}} <- [File.lstat(path)],
+      for dir <- state_dirs(home),
+          path <- floor_path(dir),
           into: %{},
-          do: {Path.relative_to(path, home), read_or_error(path)}
+          do: {Path.relative_to(Path.join(dir, "state"), home), read_or_error(path)}
 
     own =
       case Setup.state_dir(home, context.source, context.root) do
@@ -814,6 +816,20 @@ defmodule ChainTest.Conformance do
       outside: fingerprints(home, Setup.outside_dir()),
       own: own
     }
+  end
+
+  defp state_dirs(home) do
+    ["*/state", "*/batch_floor"]
+    |> Enum.flat_map(&Path.wildcard(Path.join(home, &1), match_dot: true))
+    |> Enum.map(&Path.dirname/1)
+    |> Enum.uniq()
+  end
+
+  defp floor_path(dir) do
+    ["batch_floor", "state"]
+    |> Enum.map(&Path.join(dir, &1))
+    |> Enum.filter(&match?({:ok, %File.Stat{type: :regular}}, File.lstat(&1)))
+    |> Enum.take(1)
   end
 
   # The versions the envelopes in a client's roots.json claim, in file order.

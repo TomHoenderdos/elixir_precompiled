@@ -308,7 +308,8 @@ R23, T12, T14), `ChainTest.Conformance.Setup.AdoptedRoot` (the state of a
 client that already adopted the rotated root v2, R17),
 `ChainTest.Conformance.Setup.ScopedFloor` (a sequence floor of 10^12 set
 by the signing key `s1`, or by `keys`: `state` and `state_keys`, T13,
-R28-floor) and
+R28-floor; with `issued_after`, the client's one-file floor `batch_floor`
+with a newest `issued` seen, T26) and
 `ChainTest.Conformance.Setup.StoredList` (a warm home: `list`, the signing
 key list a run before stored; `signers`, that run's batch signers, whose
 keyids and the snapshot's sequence it also leaves as the floor) and
@@ -437,6 +438,7 @@ What the cases test, one row per vector; case ids name these rows. Layer
 | T23 | A list over 65,536 bytes | refused, never read past the cap |
 | T24 | A tiered root the root key signed without the root prefix | not adopted |
 | T25 | P-256 batch signatures of 70 and 71 DER bytes, as a cloud key service returns them | accepted |
+| T26 | A sequence floor set by one signing key only (a mirror stripped the other signature), that key revoked, then a replay of an older batch the other key signed | refused: the newest `issued` seen is a floor that never resets with the keys; a few minutes out of order is accepted |
 | M1 | Manifest bytes that differ from the hash the batch names | refused, nothing installed |
 | M2 | One package's manifest served as another's | refused on the hash |
 | M3 | A manifest an older batch named, served under the current batch | refused: the current batch does not name its hash |
@@ -584,6 +586,8 @@ is its gate. P7, P5 for a git dep and the other "known, not testable" items are 
 | `T13-floor` | T13 | 2 | A floor of 10^12 set by signing key s1, still active: s1's batch refused as older. |
 | `T13-added` | T13 | 2 | The same floor, a list that adds s2 beside s1 and an s2-signed batch at the snapshot's sequence: refused as older, the floor still binds. (after T13-floor) |
 | `T13` | T13 | 2 | The same floor, a list that revokes s1 for s2 and an s2-signed batch at the snapshot's sequence: accepted. (after T13-floor) |
+| `T26` | T26 | 2 | The same floor set by s1 alone, with the newest issued seen 10 minutes after the snapshot batch's; list 3 revokes s1, the snapshot batch s2 signed: refused. (after T13) |
+| `T26-skew` | T26 | 2 | As T26 with the newest issued seen 200 seconds after: accepted. (after T13) |
 | `T14` | T14 | 2 | v2 signed by v1 but living 100 years: refused by the 400-day cap, the list only its intermediate key signed refused. (after T7-chained) |
 | `T15` | T15 | 2 | Cross-kind replay: the mirror serves the test signing key list's envelope as batch.json: refused. |
 | `T15-list` | T15 | 2 | Cross-kind replay the other way: the test batch's envelope served as keys/signing.json to a fresh home: no list, every dependency refused. (after T15) |

@@ -289,7 +289,10 @@ defmodule ChainTest.ConformanceTest do
         if Keyword.get(opts, :write_state, true) do
           {:ok, dir} = Setup.state_dir(input.home, source, Trust.library_root_path())
           File.mkdir_p!(dir)
-          File.write!(Path.join(dir, "state"), "7")
+
+          if Keyword.get(opts, :floor_file, false),
+            do: File.write!(Path.join(dir, "batch_floor"), ~s({"sequence":7,"keys":["k"]})),
+            else: File.write!(Path.join(dir, "state"), "7")
         end
 
         s.build.(input)
@@ -362,6 +365,21 @@ defmodule ChainTest.ConformanceTest do
       cases!(ctx.opts, [pass, fail])
 
       {verdicts, _} = Conformance.run(ctx.opts, v2_steps(self(), ctx.snapshot))
+
+      assert [
+               %Result{check: "A1", class: :pass},
+               %Result{check: "A2", class: :fail, detail: detail}
+             ] = verdicts
+
+      assert detail =~ "state_sequence"
+    end
+
+    test "after state_sequence reads the one-file floor of a newer client", ctx do
+      pass = v2(@t0, %{id: "A1", after: %{state_sequence: :snapshot}})
+      fail = v2(@t0, %{id: "A2", after: %{state_sequence: :unchanged}})
+      cases!(ctx.opts, [pass, fail])
+
+      {verdicts, _} = Conformance.run(ctx.opts, v2_steps(self(), ctx.snapshot, floor_file: true))
 
       assert [
                %Result{check: "A1", class: :pass},

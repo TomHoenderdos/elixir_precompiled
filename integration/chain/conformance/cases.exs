@@ -779,6 +779,23 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
         transform: {ChainTest.Mirror.TestKeyList, %{list: :l3, signers: [:s2]}},
         setup: {ChainTest.Conformance.Setup.ScopedFloor, %{}}
       }),
+      Map.merge(l2_refused.("batch issued at"), %{
+        id: "T26",
+        gate: "T13",
+        description:
+          "The same floor, set by s1 alone (a mirror stripped s2's signature from a dual-signed batch), with the newest issued seen 10 minutes after the snapshot batch's; list 3 revokes s1 and the mirror replays the snapshot batch s2 signed: refused, the issued floor never resets with the keys.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l3, signers: [:s2]}},
+        setup: {ChainTest.Conformance.Setup.ScopedFloor, %{issued_after: 600}}
+      }),
+      l2_accepted.(fresh)
+      |> Map.merge(%{
+        id: "T26-skew",
+        gate: "T13",
+        description:
+          "As T26, with the newest issued seen 200 seconds after the snapshot batch's (two portal nodes a little out of order): accepted.",
+        transform: {ChainTest.Mirror.TestKeyList, %{list: :l3, signers: [:s2]}},
+        setup: {ChainTest.Conformance.Setup.ScopedFloor, %{issued_after: 200}}
+      }),
       l2_refused.("signing key list signature invalid")
       |> Map.merge(%{
         id: "T14",

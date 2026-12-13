@@ -427,8 +427,30 @@ defmodule ChainTest.Mirror.Layer2Test do
       refute File.exists?(Path.join(dir, "state_role"))
     end
 
+    test "issued_after: the one-file floor with a newest issued seen", %{
+      s: s,
+      l2: l2,
+      tmp_dir: tmp
+    } do
+      home = Path.join(tmp, "home")
+      File.mkdir_p!(home)
+      ctx = %{source: "http://127.0.0.1:1", root: l2.roots.v1, mirrors: []}
+      assert :ok = Setup.run({ScopedFloor, %{issued_after: 600}}, home, Map.put(s, :case, ctx))
+
+      {:ok, dir} = Setup.state_dir(home, ctx.source, ctx.root)
+      refute File.exists?(Path.join(dir, "state"))
+      floor = JSON.decode!(File.read!(Path.join(dir, "batch_floor")))
+      assert floor["sequence"] == 1_000_000_000_000
+      assert floor["keys"] == [TestKey.keyid(s.test, :s1)]
+      {:ok, issued} = ChainTest.Snapshot.issued(s)
+      {:ok, newest, 0} = DateTime.from_iso8601(floor["issued"])
+      assert DateTime.diff(newest, issued) == 600
+    end
+
     test "args and a missing root", %{snap: snap, tmp_dir: tmp} do
       assert Setup.valid?({ScopedFloor, %{}})
+      assert Setup.valid?({ScopedFloor, %{keys: [:s1], issued_after: 200}})
+      refute Setup.valid?({ScopedFloor, %{issued_after: "600"}})
       refute Setup.valid?({ScopedFloor, %{floor: 3}})
       assert ScopedFloor.test_root_only?()
       ctx = %{source: "http://127.0.0.1:1", root: "/nonexistent", mirrors: []}

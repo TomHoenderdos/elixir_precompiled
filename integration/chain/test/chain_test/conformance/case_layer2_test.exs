@@ -429,6 +429,12 @@ defmodule ChainTest.Conformance.CaseLayer2Test do
 
       assert by["R28-floor"].setup ==
                {ChainTest.Conformance.Setup.ScopedFloor, %{keys: [:s1, :s2]}}
+
+      assert by["T26"].setup == {ChainTest.Conformance.Setup.ScopedFloor, %{issued_after: 600}}
+      assert by["T26"].client.default == {:fail, "batch issued at"}
+
+      assert by["T26-skew"].setup ==
+               {ChainTest.Conformance.Setup.ScopedFloor, %{issued_after: 200}}
     end
   end
 
