@@ -14,11 +14,36 @@
   release. The rule that a build's OTP is no newer than yours (host-native builds, another
   release of a Nerves system) follows OTP's version tree too: a build from another branch
   misses.
-* A new root of trust. This release ships root version 2: two offline root keys (either one
-  signs a new root) and one online batch key, where 0.x shipped version 1, whose single key
-  was both. The trust state moves to a new directory under `PRECOMPILED_HOME` on the first
-  run (it is named by the smallest root keyid), with a fresh batch sequence; the old one can
-  be deleted.
+* A new root of trust, in tiers. This release ships root version 3: three offline root keys,
+  any two of which sign a new root; one ECDSA P-256 intermediate key in a hardware security
+  module, which signs only the signing key list; and one offline key for bundles. 0.x shipped
+  root version 1, whose single key signed everything. The trust state moves to a new
+  directory under `PRECOMPILED_HOME` on the first run (it is named by the smallest root
+  keyid), with a fresh batch sequence; the old one can be deleted.
+* The signing key list: the keys that may sign a batch are named in `keys/signing.json`,
+  which the root's intermediate key signs, not in the root. A key is `active` or `revoked`,
+  so a signing key is revoked with no client release and no root key. The list is fetched
+  with the root, at most once an hour and once more when a batch fails to verify; its
+  version only goes up (and never below a root's `min_signing_keys_version`), it is valid at
+  most 35 days, and it is refused when issued more than 5 minutes ahead of the clock. When
+  an update fails, a stored list that is still usable keeps working with a warning. New
+  refusals: `signing key list unavailable: ...`, `signing key list signature invalid`,
+  `signing key list version N is older than M`, `... conflicts with the stored one`,
+  `signing key list expired at ...`, `clock: signing key list issued at ... is in the future`
+  and `signing key list expires too far ahead (...)` (see the Trust guide).
+* Prefixed signatures only: every signature covers a prefix that names the kind of document
+  (`precompiled-root\n`, `precompiled-signing-keys\n`, `precompiled-batch\n`,
+  `precompiled-offline\n`), so a signature for one kind never counts for another. An
+  unprefixed signature, as 0.x made and checked them, never counts. Keys are Ed25519 or
+  ECDSA P-256 (DER signatures of any valid length); an envelope with more than 16
+  signatures is refused before any is checked.
+* Only roots of the tiered shape are read: an `intermediate` role and no `batch` role. The
+  portal's roots 1 and 2 (a `batch` role, unprefixed) are never read; a root that names both
+  roles is refused; a root has at most 32 keys and its envelope at most 65,536 bytes.
+* Releases that share a home share one trust state; a release keeps on file every root
+  another release in that home needs, so an honest rotation never locks one out. The root
+  regression error now reads "root version N is older than M, the version this home already
+  adopted (...)" and the client first fetches the missing roots again.
 * Roots are followed across key changes: when the source serves a root more than one version
   ahead, the client walks `roots/{N}.json` up to it (at most 64 steps), and reports a missing
   step in one line. Only the root it ends on must be unexpired; an expired root in use is
@@ -27,11 +52,17 @@
   refused when issued more than 5 minutes ahead of the clock (the shipped root with "clock:
   root issued at ..."; a served one is not adopted).
   Root expiry uses the same clock as batch checks.
-* The batch sequence floor belongs to the batch role that set it: after a batch key is
-  replaced, a sequence a revoked key pushed up no longer refuses honest batches.
-* Offline bundles no longer last 24 hours only: root version 2 has an `offline` role, so a
-  bundle whose `offline.json` the portal's offline key signed installs with no expiry and no
-  clock (from a `file://` source only). Firmware built with 0.10.x refuses these documents.
+* The batch sequence floor belongs to the signing keys that set it: it binds while one of
+  them is an `active` key of the list in use, so after a key is revoked, a sequence it pushed
+  up no longer refuses honest batches.
+* A batch whose `sequence` is not a positive integer, or whose `manifests` hold an entry that
+  is not a package name with a lowercase hex SHA-256, is refused as `batch malformed`.
+* Offline bundles no longer last 24 hours only: the root has an `offline` role, so a bundle
+  whose `offline.json` the portal's offline key signed installs with no expiry and no clock
+  (from a `file://` source only). Firmware built with 0.10.x refuses these documents.
+* `mix precompiled.bundle` writes `keys/signing.json`, the list the bundle's batch verified
+  under; a device needs it for `batch.json` (not for `offline.json`). A device that stored a
+  newer list keeps it, and refuses a bundled batch that a key revoked since signed.
 * Releases before 1.0 refuse every format-3 manifest the portal serves, so they compile every
   dependency from source. Upgrade.
 * One manifest format: the batch and an offline document name manifests in `manifests` only,

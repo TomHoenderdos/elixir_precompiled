@@ -141,11 +141,18 @@ jobs:
           version-file: .tool-versions
           version-type: strict
       - run: mix deps.get
-      - name: the shipped root is a committed root, and the client walks from it to the newest
+      # PRECOMPILED_RELEASE_CHECK=1 stops the run when the shipped root is
+      # not tiered: the :shipped_root tests would be excluded and pass by
+      # running nothing (test/test_helper.exs).
+      - name: the shipped root is a tiered, committed root, and the client walks from it to the newest
         run: mix test test/precompiled/shipped_root_test.exs
+        env:
+          PRECOMPILED_RELEASE_CHECK: "1"
       # A release ships a root that lives on for more than 150 days.
       - name: the shipped root outlives this release by 150 days
         run: mix test --only release test/precompiled/shipped_root_test.exs
+        env:
+          PRECOMPILED_RELEASE_CHECK: "1"
   chain:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

@@ -57,16 +57,31 @@ dependency, that path is the dependency's.
 
 ## Trust
 
-**The batch key is online.** The root keys are kept offline, but the
-key that signs batches is on the portal host. Whoever controls that host
-can sign batches, and so ship code to every project and device that uses
-the library, until the next root names a new batch key, which online
-clients follow within an hour; they cannot sign a root.
+**The signing keys are online.** The root keys and the intermediate key
+are kept apart from the portal, but the portal host asks a hardware
+security module for a batch signature every 15 minutes. Whoever controls
+that host can have batches signed, and so ship code to every project and
+device that uses the library, until the signing key list revokes that
+key, which online clients take within an hour. They cannot sign a root
+or a list.
 *Impact:* high while it lasts, and for an online client it lasts until
-the batch key is rotated plus at most an hour; a client that is offline
-or cut off from the source keeps a cached batch up to 24 hours after
-its issue. See
-[Who you are trusting today](trust.md#who-you-are-trusting-today).
+the key is revoked plus at most an hour; a client that is offline or cut
+off from the source keeps a cached batch up to 24 hours after its issue.
+See [Who you are trusting today](trust.md#who-you-are-trusting-today).
+
+**A fresh machine accepts any unexpired signing key list.** With no list
+stored yet (a fresh install, or a new `:home`), a client takes any list
+the root's intermediate key signed that has not expired. A hostile mirror
+or source can serve an old list that still names a key revoked since, for
+up to 35 days after that list's issue.
+*Impact:* the old key must still sign the batch, so this matters only
+for a stolen key, and for at most 35 days.
+
+**A compromised source can freeze the signing key list.** A source that
+keeps serving an old list, or answers 304 to it, holds a client on that
+list, so a revocation does not reach it. The list still expires: after
+at most 35 days the client refuses every batch and compiles from source.
+*Impact:* a revocation is delayed by up to 35 days for that client.
 
 **A fresh machine can't spot an older batch.** With no trust state yet
 (a fresh install, or a new `:home`), there is no stored sequence to
@@ -79,6 +94,16 @@ the source serves it, so a mirror that withholds newer roots keeps a
 fresh `:home` on the root this library ships.
 *Impact:* that machine misses newer builds signed under the new root;
 nothing wrong installs.
+
+**A fork by retired root keys reaches every release in one home.** The
+releases of this library that share a home share one trust state (see
+[One home, many releases](trust.md#one-home-many-releases)). A root chain
+that root keys sign after they were retired, up to their old threshold,
+is followed by a release whose shipped root still names those keys, and
+the shared floor then keeps the other releases in that home on it until
+the honest chain passes the fork's version.
+*Impact:* it needs retired root keys at threshold; no online key can do
+it. An honest rotation never locks a release out.
 
 **`_build` is trusted.** The provenance file (`.mix/precompiled.json` in a
 dependency's build dir) is how an installed build is told apart from a
@@ -114,7 +139,7 @@ See also [Not supported](device.md#not-supported) in the device guide.
 
 **An offline bundle needs its `offline.json` signed.** Without one, a
 bundle is its online batch and lasts 24 hours; with one (signed by the
-root's `offline` role, which root version 2 has), it has no expiry.
+root's `offline` role, which the shipped root has), it has no expiry.
 
 **An unsynced clock weakens a bundle's expiry check.** A device without
 NTP judges a bundle's batch by its own clock, which only has to be later

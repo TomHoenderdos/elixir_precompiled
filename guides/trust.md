@@ -16,20 +16,33 @@ paths before they are installed (see
 Each step is verified by the one above it:
 
 ```
-root.json        shipped in this library (priv/precompiled/root.json)
-   │ names the batch key of
+root.json          shipped in this library (priv/precompiled/root.json)
+   │ names the intermediate key of
    ▼
-batch.json       signed index, published every 15 minutes
+keys/signing.json  the signing key list, re-signed every week
+   │ names the signing keys of
+   ▼
+batch.json         signed index, published every 15 minutes
    │ names the SHA-256 of
    ▼
-manifest         one per package: its builds and their files
+manifest           one per package: its builds and their files
    │ names the SHA-256 and size of
    ▼
-file             a beam, .app or priv file
+file               a beam, .app or priv file
 ```
 
-- The root (version 2) names two Ed25519 root keys, threshold 1, one
-  batch key and one offline key; it is valid until 2027-12-07.
+- The root this release ships (version 3) names three Ed25519 root keys,
+  threshold 2, one ECDSA P-256 intermediate key and one Ed25519 offline
+  key. It lives at most 400 days and is re-signed every six months.
+- Every signature covers a prefix that names the kind of document, then
+  the payload: `precompiled-root\n` for a root, `precompiled-signing-keys\n`
+  for the signing key list, `precompiled-batch\n` for a batch and
+  `precompiled-offline\n` for a bundle's `offline.json`. A signature made
+  for one kind never counts for another, and a signature with no prefix
+  (as releases before 1.0 made them) never counts at all.
+- A signature is Ed25519 or ECDSA P-256 with SHA-256, by the key its
+  `keyid` names. An envelope with more than 16 signatures is refused
+  before any is checked, and each key counts once.
 - Plain `http` sources are refused, except on loopback.
 
 ## Relocated installs (0.9.0)
@@ -96,19 +109,82 @@ in config only.
   hash the signed chain names, and only `https` origins are taken from a
   batch.
 
+## The signing key list
+
+The root does not name the keys that sign batches. It names an
+intermediate key, and that key signs a short list,
+`keys/signing.json` under the source, of the keys that may sign a batch.
+The rules are the ones the Hex registry uses for its own key list.
+
+- Each key in the list is `active` or `revoked`. A batch counts only
+  signatures by an `active` key of a known type. Any other status, and a
+  key that the root itself names in any role, can never sign a batch.
+- The list carries a `version`, which only goes up, and `issued` and
+  `expires` times. The portal re-signs it every week, valid for 30 days
+  or less. The client refuses a list valid for more than 35 days, so
+  there is a margin for clock skew.
+- The client fetches the list together with the root: at most once an
+  hour, and once more when a batch fails to verify. When it has no usable
+  list stored, it fetches the root and the list before the batch. The
+  list it took is stored in the trust state dir and revalidated with its
+  ETag.
+- A stored list counts only when the intermediate keys of the root in
+  use verify it. A list that an old or replaced intermediate key signed
+  neither sets the version a new list must reach nor signs anything.
+- A root may raise `min_signing_keys_version`: from then on a list below
+  that version is refused, whatever is stored.
+
+**Revocation without a release.** When a signing key is retired or lost,
+the portal's operator signs a new list that marks it `revoked`. An online
+client takes that list within the hour, and from then on refuses every
+batch only that key signed. No client release and no new root is needed,
+and no root key is used. Replacing the intermediate key itself needs a
+new root, signed by two of the three root keys.
+
+When an update fails but the stored list is still usable (not expired,
+and verified by the root in use), the client keeps using it and prints:
+
+```
+precompiled: signing key list update failed (<why>); using version N
+```
+
+With no usable list, the update's error is the reason every batch is
+refused. Each one is a FAIL or MISS line, and the dependency compiles
+from source:
+
+| Message | When | Clock refusal |
+| --- | --- | --- |
+| `signing key list unavailable: <why>` | the fetch failed, and no usable list is stored | no |
+| `signing key list signature invalid` | not signed by the root's intermediate keys to their threshold; more than 16 signatures; a bad key entry; over 65,536 bytes | no |
+| `signing key list version N is older than M` | older than the stored list, or below the root's `min_signing_keys_version` | no |
+| `signing key list version N conflicts with the stored one` | the same version as the stored list, with other contents | no |
+| `signing key list expired at T` | past its `expires` | yes |
+| `clock: signing key list issued at T is in the future` | `issued` more than 5 minutes ahead of your clock | yes |
+| `signing key list expires too far ahead (T)` | valid for more than 35 days past `issued`, or past now | yes |
+| `batch signature invalid` | no `active` key of the list signed the batch, also after one refresh of the root and the list | no |
+
+A clock refusal names your clock as the likely cause. A machine whose
+clock is behind gets `clock: signing key list issued at T is in the
+future` for a new list; while its stored list is usable it keeps working,
+with the warning above. On a device, an online install that meets a
+clock refusal before NTP has answered returns
+`{:error, {:clock_unsynchronized, now}}` (see
+[Trust on the device](#trust-on-the-device)); once NTP has set the clock,
+the same call works.
+
 ## Batch checks
 
 A batch must pass all of these, on top of its signature:
 
 | Check | Refused when | Message |
 | --- | --- | --- |
-| Signature | not signed by a key the root names | `batch signature invalid` |
+| Signature | not signed over the batch prefix by an `active` key of the signing key list | `batch signature invalid` |
 | Expiry | past its `expires` | `batch expired at ...` |
-| Sequence | older than one this machine already saw | `batch sequence N is older than M` |
+| Sequence | older than one this machine already saw, while a key that signed that one is still usable | `batch sequence N is older than M` |
 | Staleness | `issued` more than 24 hours ago | `batch stale: ...` |
 | Future | `issued` more than 5 minutes ahead of your clock | `clock: ...` |
 | Lifetime | valid for more than 30 days past `issued` | `batch lifetime over 30 days ...` |
-| Format | `issued` does not parse | `batch malformed` |
+| Format | `issued` does not parse, `sequence` is not a positive integer, or a `manifests` entry is not a package name with a lowercase hex SHA-256 | `batch malformed` |
 | Manifest format | carries `manifests_v2`: signed by a portal before the single manifest format | `batch is from a portal before the single manifest format` |
 | Your clock | earlier than the moment this library was built | `clock is before ...` |
 
@@ -117,12 +193,18 @@ refused redirect) is reported as `batch unavailable: <why>`.
 
 Every refusal falls back to compiling.
 
+The sequence floor belongs to the signing keys whose signatures set it.
+It binds while one of them is still an `active` key of the list in use.
+So a floor that a stolen key pushed up stops refusing honest batches
+once the list revokes that key, and adding a new key never resets it.
+
 ### Caching and going offline
 
 - The verified batch is kept in the state dir and revalidated with its
   ETag. A cached batch passes exactly the same checks as a fresh one.
-- The served root is checked at most once an hour, and whenever a batch
-  fails to verify. A root rotation reaches a warm client within that hour.
+- The served root and the signing key list are checked at most once an
+  hour, and whenever a batch fails to verify. A root rotation or a new
+  list reaches a warm client within that hour.
 - **The source can't be reached** (transport error, 5xx, the run's
   deadline): a cached batch that still passes every check is used, and
   one line says so.
@@ -170,8 +252,8 @@ Cache entries are never followed through symlinks.
 
 Rotation follows [TUF](https://theupdateframework.io):
 
-- each new root must be signed by the previous root's root keys, up to
-  its threshold, and carry a higher version;
+- each new root must be signed over the root prefix by the previous
+  root's root keys, up to its threshold, and carry a higher version;
 - only the root in use must be unexpired, so an old root that expires
   after a newer one was adopted does not break the chain.
 - when the served root is more than one version ahead, the client walks
@@ -186,44 +268,87 @@ Rotation follows [TUF](https://theupdateframework.io):
   400 days, or is issued more than 5 minutes ahead of the clock, is
   refused.
 
+This release reads roots of one shape only: an `intermediate` role and no
+`batch` role. The portal's roots 1 and 2 have a `batch` role and are
+signed without a prefix, for releases before 1.0; this release never
+reads them, and refuses a root of that shape after one of its own. A root
+that names both an `intermediate` and a `batch` role is refused too. A
+root with more than 32 keys, or an envelope over 65,536 bytes, is
+refused. A key that a root names in two roles never counts for its
+`intermediate` or `offline` role, and never signs a batch.
+
 Once a root is adopted, its version becomes a floor. If the stored roots
-go missing (deleted, truncated, rolled back), the run reports an error
-instead of quietly accepting an older root:
+go missing (deleted, truncated, rolled back), the client first fetches
+them again and walks from the root it ships. When that walk cannot reach
+the adopted version, the run reports an error instead of quietly
+accepting an older root:
 
 ```
-root version N is older than M
+root version N is older than M, the version this home already adopted (<path>): the roots in between are missing and could not be fetched again
 ```
 
-To accept the older root on purpose, delete the `root_version` file the
-error names, under the trust state dir in `PRECOMPILED_HOME`. A state file
-that exists but doesn't parse (batch sequence or root version) is logged
-as a warning and treated as 0.
+A state file that exists but doesn't parse (batch sequence or root
+version) is logged as a warning and treated as 0.
+
+### One home, many releases
+
+The trust state dir lives in the home (the user cache dir or
+`PRECOMPILED_HOME` on a host, the store's `.trust` on a device) and is
+named by the source (on a device, one name for every source) and by the
+lowest keyid of the shipped root's `root` role. So the releases of this
+library that run with one home share one `roots.json`, one root version
+floor, one signing key list and one batch sequence floor, as long as
+their shipped roots have that keyid in common.
+
+- No release drops a root from `roots.json` that another release needs.
+  An honest rotation never locks a release out, whichever root it ships.
+- A known limit: a fork of the root chain, signed by root keys that were
+  later retired, up to their threshold, reaches every release in that
+  home. A release whose shipped root still names those keys follows the
+  fork, and the shared floor then keeps the other releases on it until
+  the honest chain passes the fork's version. This needs retired root
+  keys at threshold; no online key can do it.
 
 ## Who you are trusting today
 
-The root shipped with this release names two root keys, either of which
-can sign a new root, and one batch key. The root keys are kept offline:
-no portal host holds one. The batch key is online on the host that signs
-a batch every 15 minutes. Whoever controls that host can sign batches
-until the next root names a new batch key, which online clients follow
-within an hour; they cannot sign a root, so they cannot keep their access
-past that rotation or change which keys a release trusts.
+The root this release ships names three kinds of key:
 
-The root also names one offline key, kept offline like the root keys,
-which signs only the `offline.json` of an offline bundle, honoured from a
-`file://` source only (see
-[Bundles](device.md#bundles-installing-with-no-network)). It cannot sign
-a root or a batch.
+- **Three root keys**, kept offline in three places. Any two of them
+  together sign a new root; one alone signs nothing. No portal host holds
+  one.
+- **One intermediate key**, in a hardware security module, apart from
+  the portal's hosts. It signs only the signing key list, once a week and
+  when a key changes. It cannot sign a root or a batch.
+- **One offline key**, kept offline like the root keys, which signs only
+  the `offline.json` of an offline bundle, honoured from a `file://`
+  source only (see
+  [Bundles](device.md#bundles-installing-with-no-network)). It cannot
+  sign a root, a list or a batch.
 
-A root lives one year and is re-signed every six months. A release keeps
-working past its shipped root's expiry as long as the source serves the
-signed successors.
+The keys that sign batches are named by the signing key list, not by the
+root. They are in a hardware security module too, and the portal host
+asks it for a signature every 15 minutes; the host never holds the key.
+Whoever controls that host can have batches signed while they keep that
+control and the key stays `active`. The next list revokes the key with
+no release and no root key, and online clients take that list within an
+hour. They cannot sign a root or a list, so they cannot keep their access
+past the revocation or change which keys a release trusts.
+
+Whoever controls the intermediate key can sign a list that names a key of
+their own, until a new root, signed by two root keys, names another
+intermediate key; online clients follow it within an hour. That root
+can also set `min_signing_keys_version`, so every list below that
+version is refused from then on.
+
+A root lives at most 400 days and is re-signed every six months. A
+release keeps working past its shipped root's expiry as long as the
+source serves the signed successors.
 
 ## Trust on the device
 
 The device checks the same chain as the host: the root this library ships
-(or the firmware's `root`), the signed batch, each manifest by hash, and
-each file by hash and size.
+(or the firmware's `root`), the signing key list, the signed batch, each
+manifest by hash, and each file by hash and size.
 
 1. A file is staged, verified, and only then moved into the store.
 2. Just before loading, the loader hashes the `.app`, every beam and
@@ -235,8 +360,9 @@ A manifest or systems table that the device keeps in its store (see
 sha256 the verified batch names, as a download is; the batch itself is
 never kept there.
 
-The trust state (`.trust` in the store: the cached batch, its ETag and
-the sequence floor) is on the device's writable partition, as on a host
+The trust state (`.trust` in the store: the adopted roots, the signing
+key list and its ETag, the cached batch and its ETag, and the floors) is
+on the device's writable partition, as on a host
 it is in the user's cache. Someone who can write that partition can put
 back an older batch this device saw, paired with the ETag the source
 serves now and with a lower floor: the source then answers 304, and the
@@ -259,9 +385,12 @@ checks above decide. That is a trade-off. While the clock is not
 NTP-synchronized and runs behind, a batch that has already expired in
 real time can still be accepted. The 24 hour freshness rule bounds how
 old such a batch can be against the device's own clock, and the sequence
-floor keeps it from being older than one this device already saw. When a check does refuse the batch
-before NTP has answered, the call says to wait for NTP and returns
-`{:error, {:clock_unsynchronized, now}}`. A synchronized clock keeps the
+floor keeps it from being older than one this device already saw. When a
+check does refuse the batch or the signing key list for the clock (a
+clock refusal in the tables above) before NTP has answered, the call says
+to wait for NTP and returns `{:error, {:clock_unsynchronized, now}}`. A
+device whose clock is behind a new list's `issued` gets this; once NTP
+has set the clock, the same call works. A synchronized clock keeps the
 full protection.
 
 ## CA certificates

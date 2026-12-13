@@ -5,7 +5,9 @@
 defmodule Precompiled.ShippedRootTest do
   use ExUnit.Case, async: false
   alias Precompiled.Fixture, as: F
+  alias Precompiled.TestKeys
   alias Precompiled.Trust
+  alias Precompiled.Trust.Envelope
   @moduletag :tmp_dir
   # Tests tagged :shipped_root need the shipped root to verify under this
   # client's rules: excluded while priv/precompiled/root.json is not yet a
@@ -39,35 +41,82 @@ defmodule Precompiled.ShippedRootTest do
   # :ok when `shipped` is byte for byte one of the roots in `roots_dir`, and
   # this client's own walk, served those roots, goes from it to the newest.
   defp check_shipped(shipped, roots_dir, tmp) do
-    vs = portal_roots(roots_dir)
-    bytes = Map.new(vs, &{&1, File.read!(Path.join(roots_dir, "#{&1}.json"))})
+    bytes = File.read!(shipped)
 
-    case Enum.find(vs, &(bytes[&1] == File.read!(shipped))) do
-      nil ->
-        {:error, "not a committed root"}
-
-      from ->
-        newest = List.last(vs)
-        envs = Map.new(vs, &{&1, :json.decode(bytes[&1])})
-        F.serve_roots(%{}, Map.drop(envs, Enum.to_list(1..from)))
-        F.serve_root(%{}, envs[newest])
-
-        config = %{
-          source: F.base_url(),
-          except: [],
-          root_path: shipped,
-          home: Path.join(tmp, "walk-#{from}"),
-          fetch_retry_waits_ms: [0, 0]
-        }
-
-        with {:ok, root} <- Trust.load_root(config),
-             {:ok, %{"version" => ^newest}} <-
-               Trust.update_root(config, root, &Precompiled.HTTP.get/1) do
-          :ok
-        else
-          other -> {:error, "walk from root #{from} did not reach #{newest}: #{inspect(other)}"}
-        end
+    case Enum.find(portal_roots(roots_dir), &(File.read!(root_file(roots_dir, &1)) == bytes)) do
+      nil -> {:error, "not a committed root"}
+      from -> walk_from(from, roots_dir, tmp)
     end
+  end
+
+  # The walk from the first root this client can read: roots of the legacy
+  # shape come before it.
+  defp walk_chain(roots_dir, tmp) do
+    case Enum.find(portal_roots(roots_dir), &(tiered(root_file(roots_dir, &1)) == :ok)) do
+      nil -> {:error, "no tiered root"}
+      from -> walk_from(from, roots_dir, tmp)
+    end
+  end
+
+  defp walk_from(from, roots_dir, tmp) do
+    vs = portal_roots(roots_dir)
+    newest = List.last(vs)
+    envs = Map.new(vs, &{&1, :json.decode(File.read!(root_file(roots_dir, &1)))})
+    F.serve_roots(%{}, Map.drop(envs, Enum.to_list(1..from)))
+    F.serve_root(%{}, envs[newest])
+
+    config = %{
+      source: F.base_url(),
+      except: [],
+      root_path: root_file(roots_dir, from),
+      home: Path.join(tmp, "walk-#{from}-#{System.unique_integer([:positive])}"),
+      fetch_retry_waits_ms: [0, 0]
+    }
+
+    with {:ok, root} <- Trust.load_root(config),
+         {:ok, %{"version" => ^newest}} <-
+           Trust.update_root(config, root, &Precompiled.HTTP.get/1) do
+      :ok
+    else
+      other -> {:error, "walk from root #{from} did not reach #{newest}: #{inspect(other)}"}
+    end
+  end
+
+  # :ok when the root at `path` has an intermediate role and no batch role,
+  # and its root role signed it over the root prefix, to its threshold.
+  defp tiered(path) do
+    env = path |> File.read!() |> :json.decode()
+    root = payload(path)
+    roles = root["roles"]
+    {keys, t} = Trust.root_keys(root, "root")
+
+    cond do
+      not Map.has_key?(roles, "intermediate") or Map.has_key?(roles, "batch") ->
+        {:error, "not tiered"}
+
+      is_integer(t) and match?({:ok, _, _}, Envelope.verify(env, Envelope.prefix(:root), keys, t)) ->
+        :ok
+
+      true ->
+        {:error, "below threshold"}
+    end
+  end
+
+  defp root_file(roots_dir, v), do: Path.join(roots_dir, "#{v}.json")
+
+  # The legacy shape: a batch role in place of the intermediate one, signed
+  # with no prefix.
+  defp legacy(payload, keys) do
+    root = :json.decode(payload)
+    roles = root["roles"]
+    roles = roles |> Map.put("batch", roles["intermediate"]) |> Map.delete("intermediate")
+    TestKeys.envelope(TestKeys.encode(Map.put(root, "roles", roles)), "", keys)
+  end
+
+  defp write_root(dir, name, env) do
+    path = Path.join(dir, name <> ".json")
+    File.write!(path, :json.encode(env))
+    path
   end
 
   test "the copied portal roots are 1..N without a gap" do
@@ -106,25 +155,60 @@ defmodule Precompiled.ShippedRootTest do
     end
   end
 
-  # The portal's chain, folded by this client's own walk.
   @tag :shipped_root
-  test "the client walks the portal's chain from root 1 to the newest", %{tmp_dir: dir} do
-    vs = portal_roots()
-    envs = Map.new(vs, &{&1, :json.decode(File.read!(Path.join(@portal_roots, "#{&1}.json")))})
-    F.serve_roots(%{}, Map.delete(envs, 1))
-    F.serve_root(%{}, envs[List.last(vs)])
+  test "the shipped root is tiered and verifies under its own root role over the root prefix" do
+    assert :ok == tiered(@shipped)
+  end
 
-    config = %{
-      source: F.base_url(),
-      except: [],
-      root_path: Path.join(@portal_roots, "1.json"),
-      home: dir,
-      fetch_retry_waits_ms: [0, 0]
-    }
+  # The portal's chain, folded by this client's own walk. Roots before the
+  # first tiered one are of the legacy shape, which this client never reads.
+  @tag :shipped_root
+  test "the client walks the portal's chain from its first tiered root to the newest", %{
+    tmp_dir: dir
+  } do
+    assert :ok == walk_chain(@portal_roots, dir)
+  end
 
-    {:ok, v1} = Trust.load_root(config)
-    assert {:ok, %{"version" => n}} = Trust.update_root(config, v1, &Precompiled.HTTP.get/1)
-    assert n == List.last(vs)
+  test "the tiered check refuses a legacy root, an unprefixed one and one below threshold", %{
+    tmp_dir: dir
+  } do
+    [k1, k2] = [TestKeys.new(:ed25519), TestKeys.new(:ed25519)]
+    payload = F.split_root_payload([k1, k2], [TestKeys.new(:p256)], [], F.in_a_year(), 3)
+    write = &write_root(dir, &1, &2)
+
+    assert :ok == tiered(write.("tiered", F.sign(payload, [k1], :root)))
+    assert {:error, "not tiered"} == tiered(write.("legacy", legacy(payload, [k1])))
+
+    assert {:error, "below threshold"} ==
+             tiered(write.("unprefixed", TestKeys.envelope(payload, "", [k1])))
+
+    assert {:error, "below threshold"} ==
+             tiered(write.("batch-prefix", F.sign(payload, [k1], :batch)))
+
+    two =
+      payload |> :json.decode() |> put_in(["roles", "root", "threshold"], 2) |> TestKeys.encode()
+
+    assert {:error, "below threshold"} == tiered(write.("one-of-two", F.sign(two, [k1], :root)))
+    assert :ok == tiered(write.("two-of-two", F.sign(two, [k1, k2], :root)))
+  end
+
+  test "the chain walk starts at the first tiered root and needs one", %{tmp_dir: dir} do
+    [k1, k2, k3] = for _ <- 1..3, do: TestKeys.new(:ed25519)
+    i = TestKeys.new(:p256)
+    roots = Path.join(dir, "roots")
+    File.mkdir_p!(roots)
+    root = fn keys, v -> F.split_root_payload(keys, [i], [], F.in_a_year(), v) end
+    put = &File.write!(Path.join(roots, "#{&1}.json"), :json.encode(&2))
+
+    put.(1, legacy(root.([k1], 1), [k1]))
+    assert {:error, "no tiered root"} == walk_chain(roots, dir)
+
+    put.(2, F.sign(root.([k2], 2), [k1, k2], :root))
+    put.(3, F.sign(root.([k3], 3), [k2, k3], :root))
+    assert :ok == walk_chain(roots, dir)
+
+    put.(4, F.sign(root.([k3], 4), [k1], :root))
+    assert {:error, "walk from root 2 did not reach 4" <> _} = walk_chain(roots, dir)
   end
 
   # The check itself, on a chain of its own: an older committed root may be

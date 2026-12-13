@@ -16,7 +16,9 @@ ExUnit.start()
 # :non_root need permission bits to stop a write, which root ignores.
 # Tests tagged :cc build a NIF with the host C compiler.
 # Tests tagged :shipped_root need priv/precompiled/root.json to be a tiered
-# root (version 3 or later): until it is signed they cannot pass.
+# root (version 3 or later): until it is signed they cannot pass and are
+# excluded. With PRECOMPILED_RELEASE_CHECK=1 (CI's release job) an older
+# shipped root stops the run instead.
 shipped_version =
   with {:ok, body} <- File.read(Path.expand("../priv/precompiled/root.json", __DIR__)),
        %{"payload" => p} <- :json.decode(body),
@@ -26,6 +28,9 @@ shipped_version =
   else
     _ -> 0
   end
+
+if shipped_version < 3 and System.get_env("PRECOMPILED_RELEASE_CHECK") == "1",
+  do: raise("the shipped root is version #{shipped_version}: a release needs a tiered root")
 
 ExUnit.configure(
   exclude: [

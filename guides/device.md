@@ -127,7 +127,7 @@ The options of `install/2`:
 | `:source` | the `:device` config, else the official API | `file://DIR` for a bundle only. A per-call `https://` or `http://` source returns `{:error, {:source_not_allowed, source}}`: a network source is firmware config only (see [Trust](trust.md)). A per-call `:content` returns `{:error, {:content_not_allowed, origins}}` the same way. |
 | `:deadline_seconds` | as on the host | See [Configuration](configuration.md). |
 | `:cacerts_path` | none | A PEM CA bundle (see [CA certificates](trust.md#ca-certificates)). |
-| `:dir` | `/data/precompiled` | The store. Its trust state lives in `DIR/.trust`, so another `:dir` has its own trust state, starting again from the shipped root. |
+| `:dir` | `/data/precompiled` | The store. Its trust state (the adopted roots, the signing key list, the cached batch and the floors) lives in `DIR/.trust`, so another `:dir` has its own trust state, starting again from the shipped root. |
 | `:start` | `true` | Start the installed apps (`:temporary`). `false` only loads them. |
 | `:closure` | `true` | Install absent runtime dependencies. `false` refuses with `{:needs, [{app, vsn}]}` instead. |
 | `:max_closure` | 25 | The most apps one call installs. |
@@ -451,7 +451,7 @@ A bundle is a directory with the API's own layout, holding exactly what a
 device needs, written on a host with network:
 
     mix precompiled.bundle recon circuits_gpio@2.3.1 --out bundle \
-      --system nerves_system_rpi4@2.2.1 --otp 29 --elixir 1.20.3
+      --system nerves_system_rpi4@2.2.1 --otp 29.2 --elixir 1.20.3
 
 It plans on the host as the device would, from the device's facts: the
 flags (`--pure` for a device with no Nerves system, `--cpu` for another
@@ -472,8 +472,29 @@ Precompiled.install([:recon, :circuits_gpio], source: "file:///data/bundle")
 ```
 
 A `file://` install opens no connection and needs no network apps. The
-device checks everything again, exactly as over https. A bundle's
-`batch.json` is the online batch, so it is valid for 24 hours after the
+device checks everything again, exactly as over https.
+
+A bundle carries `keys/signing.json`: the signing key list its
+`batch.json` verified under, byte for byte as the source served it (see
+[The signing key list](trust.md#the-signing-key-list)). The device checks
+it as it checks a list from the network, and needs it for `batch.json`:
+without it the batch is refused as `signing key list unavailable: ...`.
+An `offline.json` needs no list.
+
+The device keeps one list for the network and for every bundle. A device
+that already stored a newer list keeps it, and prints a warning that the
+bundled list is older:
+
+```
+precompiled: signing key list update failed (signing key list version 3 is older than 4); using version 4
+```
+
+The bundle's `batch.json` is then checked under the stored list. When
+that newer list revoked the key that signed the bundle's batch, the batch
+is refused as `batch signature invalid`. Build a fresh bundle: it carries
+the current list and a batch that a current key signed.
+
+A bundle's `batch.json` is the online batch, so it is valid for 24 hours after the
 portal issued it. For a device that stays offline longer, the bundle
 carries an `offline.json`, signed by the root's `offline` role with
 `mix portal.precompiled.sign_offline` from the portal's repository (see
@@ -487,8 +508,8 @@ release before the single manifest format signed is refused (`offline
 document is from a signer before the single manifest format`): build a new
 bundle with this client from the current portal and sign that one; the
 signer refuses the old bundle (its batch is of the retired shape, and it
-already holds an `offline.json`). The root this library ships (version 2) has
-an `offline` role.
+already holds an `offline.json`). The root this library ships has an
+`offline` role.
 
 ## Replacing a firmware app
 

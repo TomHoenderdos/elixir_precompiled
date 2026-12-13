@@ -212,13 +212,29 @@ Without a usable batch, nothing installs and everything compiles.
 | Line | Meaning | What to do |
 | --- | --- | --- |
 | `batch unavailable: <why>` | The source sent no batch (network error, 4xx/5xx, refused redirect) and no cached one could stand in. | Check the network or the source URL. |
-| `batch signature invalid` | A batch arrived but isn't signed by a key your root trusts. | Report it: the source or a mirror serves something wrong. |
+| `batch signature invalid` | A batch arrived but no `active` key of the signing key list signed it, also after one refresh of the root and the list. | Report it: the source or a mirror serves something wrong. On a device installing from a bundle, see [Bundles](device.md#bundles-installing-with-no-network). |
 | `batch stale: ...`, `batch expired at ...` | The batch is too old. | Usually the source stopped publishing; try again later. |
 | `batch sequence N is older than M` | The source served an older batch than this machine already saw. | A rollback or a stale mirror; it is refused on purpose. |
 | `batch lifetime ...`, `batch malformed` | The batch is not valid. | Report it. |
 | `batch is from a portal before the single manifest format` | The source still serves a batch an older portal release signed; this client reads only the one manifest format. | Wait for the source's next batch after its upgrade; report it if it repeats. |
 
 See [Trust](trust.md#batch-checks) for every batch check.
+
+## Nothing installs: the signing key list
+
+The signing key list names the keys that may sign a batch. Without a
+usable one, nothing installs and everything compiles.
+
+| Line | Meaning | What to do |
+| --- | --- | --- |
+| `signing key list unavailable: <why>` | The source sent no list and no usable one is stored. | Check the network or the source URL. |
+| `signing key list signature invalid` | A list arrived but the root's intermediate key did not sign it, or it is malformed or too large. | Report it: the source or a mirror serves something wrong. |
+| `signing key list version N is older than M`, `signing key list version N conflicts with the stored one` | The source served an older list than this machine already has, or another list of the same version. | A rollback or a stale mirror; it is refused on purpose. Report it if it repeats. |
+| `signing key list expired at ...` | The source stopped re-signing the list. | Report it; try again later. |
+| `clock: signing key list issued at ... is in the future`, `signing key list expires too far ahead (...)` | The list's times do not hold against your clock. | Check the clock. On a device, wait for NTP. |
+| `precompiled: signing key list update failed (<why>); using version N` | A warning: the update failed, and the stored list still works. | Nothing, unless it repeats for days. |
+
+See [The signing key list](trust.md#the-signing-key-list) for every rule.
 
 ## A dependency fails: its manifest
 
@@ -241,7 +257,7 @@ See [Trust](trust.md#batch-checks) for every batch check.
 | Line | Meaning | What to do |
 | --- | --- | --- |
 | `clock is before ...` | The machine's clock is wrong, typically a device before NTP. | Set the clock. Nothing installs until then. |
-| `clock: ...` | A batch claims to be from the future. | Check the clock. |
+| `clock: ...` | A batch, a root or the signing key list claims to be from the future. | Check the clock. |
 | `the batch looks expired or not yet valid, and the clock is not NTP-synchronized yet; ...` | On a device: one of the checks above refused the batch before NTP answered. | Wait for NTP, then retry. |
 
 ## Cache
