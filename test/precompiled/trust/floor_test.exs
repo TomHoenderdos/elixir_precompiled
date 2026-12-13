@@ -131,16 +131,16 @@ defmodule Precompiled.Trust.FloorTest do
       assert :ok = Trust.issued_floor(dir, ~U[2000-01-01 00:00:00Z], @later)
     end
 
-    # Set while the clock was far ahead: after NTP, the clock is the floor.
-    test "a stored floor ahead of the clock counts as the clock, and is kept", %{tmp_dir: dir} do
+    # A floor a stolen key set while the clock ran ahead must not refuse
+    # honest batches after NTP; it is kept for when real time reaches it.
+    test "a floor more than 300 s ahead of the clock does not apply, and is kept",
+         %{tmp_dir: dir} do
       :ok = Trust.write_state(dir, 1, @s1, ["s1"], ~U[2028-01-01 10:00:00Z])
-      now = ~U[2027-01-01 10:00:00Z]
-      assert :ok = Trust.issued_floor(dir, ~U[2027-01-01 09:56:00Z], now)
-
-      assert {:error, "batch issued at 2027-01-01T09:54:59Z is older than the newest seen " <> _} =
-               Trust.issued_floor(dir, ~U[2027-01-01 09:54:59Z], now)
-
+      assert :ok = Trust.issued_floor(dir, ~U[2027-01-01 08:00:00Z], ~U[2027-01-01 10:00:00Z])
       assert Trust.read_floor(dir).issued == ~U[2028-01-01 10:00:00Z]
+
+      assert {:error, "batch issued at " <> _} =
+               Trust.issued_floor(dir, ~U[2028-01-01 09:54:59Z], ~U[2028-01-01 09:57:00Z])
     end
   end
 end

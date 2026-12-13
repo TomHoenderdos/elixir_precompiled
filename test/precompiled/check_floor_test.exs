@@ -65,22 +65,62 @@ defmodule Precompiled.CheckFloorTest do
       assert {:ok, %{sequence: 12}} = Check.fetch_batch(config)
     end
 
-    test "a floor stored a year ahead of the clock does not lock out an honest batch",
+    # A stolen key signs for a clock 10 days ahead; NTP then corrects it
+    # and the list revokes that key.
+    test "a floor stored ahead of the clock does not apply until real time reaches it",
          %{tmp_dir: dir} do
       f = Fixture.new(dir)
       config = Precompiled.TestServer.config(f, home: Path.join(dir, "home"))
-      Fixture.publish(f, [], sequence: 10, issued: ago(30))
+      stolen = TestKeys.new(:p256)
+      d = 10 * 86_400
+      Fixture.publish_signing_keys(f, [{f.key, "active"}, {stolen, "active"}], version: 1)
+      Fixture.publish(f, [], sequence: 10, issued: ago(60))
       assert {:ok, _} = Check.fetch_batch(config)
-      state_dir = Trust.state_dir(config)
-      ahead = DateTime.add(DateTime.utc_now(), 365 * 86_400)
-      :ok = Trust.write_state(state_dir, 10, %{}, [f.key.keyid], ahead)
 
-      Fixture.publish(f, [], sequence: 11, issued: ago(0))
-      assert {:ok, %{sequence: 11}} = Check.fetch_batch(config)
-      assert DateTime.compare(Trust.read_floor(state_dir).issued, ahead) == :eq
+      Fixture.publish(f, [],
+        sequence: 11,
+        signers: [stolen],
+        issued: ago(-d),
+        expires: ago(-d - 86_400)
+      )
 
-      Fixture.publish(f, [], sequence: 12, issued: ago(3600))
-      assert {:error, "batch issued at " <> _} = Check.fetch_batch(config)
+      assert {:ok, _} = Check.fetch_batch(Map.put(config, :clock_offset_seconds, d))
+      ahead = Trust.read_floor(Trust.state_dir(config)).issued
+
+      Fixture.publish_signing_keys(f, [{f.key, "active"}, {stolen, "revoked"}], version: 2)
+      Fixture.publish(f, [], sequence: 12, issued: ago(600))
+      assert {:ok, %{sequence: 12}} = Check.fetch_batch(due(config))
+      Fixture.publish(f, [], sequence: 13, issued: ago(10))
+      assert {:ok, %{sequence: 13}} = Check.fetch_batch(config)
+
+      assert {:ok, %{sequence: 13}} =
+               Check.fetch_batch(Map.put(config, :clock_offset_seconds, 400))
+
+      assert Trust.read_floor(Trust.state_dir(config)).issued == ahead
+    end
+
+    test "a floor stored 200 s ahead of the clock still applies", %{tmp_dir: dir} do
+      f = Fixture.new(dir)
+      config = Precompiled.TestServer.config(f, home: Path.join(dir, "home"))
+      Fixture.publish(f, [], sequence: 10, issued: ago(-200))
+      assert {:ok, _} = Check.fetch_batch(config)
+      s2 = TestKeys.new(:p256)
+      Fixture.publish_signing_keys(f, [{f.key, "revoked"}, {s2, "active"}], version: 2)
+      Fixture.publish(f, [], sequence: 5, signers: [s2], issued: ago(600))
+      assert {:error, "batch issued at " <> _} = Check.fetch_batch(due(config))
+    end
+
+    test "an unreadable floor file is reported once per run", %{tmp_dir: dir} do
+      f = Fixture.new(dir)
+      config = Precompiled.TestServer.config(f, home: Path.join(dir, "home"))
+      Fixture.publish(f, [], sequence: 10)
+      assert {:ok, _} = Check.fetch_batch(config)
+
+      for _run <- 1..2 do
+        File.write!(floor_file(config), "{not json")
+        out = ExUnit.CaptureIO.capture_io(fn -> assert {:ok, _} = Check.fetch_batch(config) end)
+        assert length(String.split(out, "batch floor state")) == 2
+      end
     end
 
     test "never resets: a new signing key does not lower it", %{tmp_dir: dir} do

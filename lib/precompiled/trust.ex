@@ -749,6 +749,8 @@ defmodule Precompiled.Trust do
           (String.t(), String.t() | nil ->
              {:ok, binary(), String.t() | nil} | :not_modified | {:error, term()})
 
+  @floor_file "batch_floor"
+
   @doc """
   The current batch, verified under the usable signing keys of `list` (a
   stored signing key list the root in use verified), asking the source
@@ -771,6 +773,7 @@ defmodule Precompiled.Trust do
           {:ok, batch()} | {:error, String.t()}
   def fetch_batch_cached(config, root, list, fetch) do
     dir = state_dir(config)
+    _ = Process.delete({__MODULE__, :unreadable_floor, Path.join(dir, @floor_file)})
     keys = SigningKeys.usable_signing_keys(list, root)
     cached = read_cached_batch(dir)
     offline? = Map.get(config, :offline, false)
@@ -997,8 +1000,6 @@ defmodule Precompiled.Trust do
     binary_part(sha256_hex(ids <> "|" <> to_string(t)), 0, 16)
   end
 
-  @floor_file "batch_floor"
-
   @doc false
   # The batch floor: the sequence, the keyids whose valid signatures set it
   # and the newest `issued` seen, in one file written atomically. Without
@@ -1019,7 +1020,8 @@ defmodule Precompiled.Trust do
             floor
 
           :error ->
-            Output.warning(
+            warn_once(
+              {__MODULE__, :unreadable_floor, path},
               "precompiled: batch floor state #{path} is unreadable; using the older state files"
             )
 
@@ -1029,6 +1031,12 @@ defmodule Precompiled.Trust do
       {:error, _} ->
         legacy_floor(dir)
     end
+  end
+
+  # One run (fetch_batch_cached/4) reads the floor several times.
+  defp warn_once(key, message) do
+    if Process.put(key, true) == nil, do: Output.warning(message)
+    :ok
   end
 
   defp parse_floor(body) do
@@ -1080,21 +1088,22 @@ defmodule Precompiled.Trust do
   @doc false
   # The issued floor never resets, whatever the keys: a batch issued more
   # than 300 s before the newest one seen is a replay. A stolen key can push
-  # it at most 300 s past the clock (not_from_future/2). One stored while the
-  # clock ran ahead counts as `now`, so NTP correcting the clock never locks
-  # out; the stored value is kept.
+  # it at most 300 s past the clock (not_from_future/2). One more than 300 s
+  # ahead of `now` was stored while the clock ran ahead: it does not apply
+  # until real time reaches it (the 24 h rule and the sequence floor decide
+  # meanwhile), and it is kept, so a device that boots with an old clock
+  # does not lose it.
   @spec issued_floor(Path.t(), DateTime.t(), DateTime.t()) :: :ok | {:error, String.t()}
   def issued_floor(dir, issued, now) do
     case read_floor(dir) do
       %{issued: %DateTime{} = newest} ->
-        floor = if DateTime.compare(newest, now) == :gt, do: now, else: newest
-
-        if DateTime.diff(floor, issued, :second) > @max_future_skew_seconds,
-          do:
-            {:error,
-             "batch issued at #{DateTime.to_iso8601(issued)} is older than the newest seen " <>
-               DateTime.to_iso8601(newest)},
-          else: :ok
+        if DateTime.diff(newest, now, :second) <= @max_future_skew_seconds and
+             DateTime.diff(newest, issued, :second) > @max_future_skew_seconds,
+           do:
+             {:error,
+              "batch issued at #{DateTime.to_iso8601(issued)} is older than the newest seen " <>
+                DateTime.to_iso8601(newest)},
+           else: :ok
 
       _ ->
         :ok
