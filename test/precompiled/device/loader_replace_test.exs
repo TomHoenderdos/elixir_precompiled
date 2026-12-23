@@ -753,6 +753,18 @@ defmodule Precompiled.Device.LoaderReplaceTest do
         assert rpc(peer, RepNif, :hi, []) == :hi
         assert nif_counts(peer) == {1, 0, 0}
 
+        # Failed before the drop: the firmware NIF stays loaded, never loaded again.
+        for stage <- [:stopped, :path_added] do
+          opts = replace_opts(peer, :rep_nif, pair, inject: {stage, :boom})
+
+          assert {:error, {:replace_failed, :rep_nif, :boom}} =
+                   call(peer, :replace, [:rep_nif, pair.build, opts])
+
+          assert nif_counts(peer) == {1, 0, 0}
+          assert rpc(peer, RepNif, :hi, []) == :hi
+          firmware_loaded!(peer, :rep_nif, pair)
+        end
+
         assert {:ok, %{nif?: true}} =
                  call(peer, :replace, [:rep_nif, pair.build, replace_opts(peer, :rep_nif, pair)])
 
