@@ -662,6 +662,7 @@ defmodule Precompiled.Device.Loader do
 
     with :ok <- stop_app(app),
          :ok <- stage(opts, :stopped),
+         :ok <- load_kept(rec.firmware, rec.kept),
          :ok <- add_patha(rec.ebin),
          :ok <- stage(opts, :path_added),
          :ok <- Enum.each(rec.dropped, &drop/1),
@@ -719,6 +720,22 @@ defmodule Precompiled.Device.Loader do
       {:error, {:not_loaded, ^app}} -> :ok
       {:error, why} -> {:error, {:stop_failed, app, why}}
     end
+  end
+
+  # An unloaded kept protocol would otherwise autoload from the store's ebin.
+  defp load_kept(fw, kept) do
+    Enum.reduce_while(kept, :ok, fn mod, :ok ->
+      file = fw.files[mod]
+
+      with false <- :code.is_loaded(mod),
+           {:ok, bin} <- File.read(file),
+           {:module, ^mod} <- :code.load_binary(mod, file, bin) do
+        {:cont, :ok}
+      else
+        {:file, _} -> {:cont, :ok}
+        {:error, why} -> {:halt, {:error, {:kept_load_failed, mod, why}}}
+      end
+    end)
   end
 
   defp add_patha(ebin) do

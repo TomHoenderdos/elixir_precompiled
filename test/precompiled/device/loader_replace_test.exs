@@ -363,6 +363,43 @@ defmodule Precompiled.Device.LoaderReplaceTest do
         assert loaded_from(peer, RepApp.Proto.Atom) =~ pair.firmware
       end
 
+      test "a consolidated protocol loaded after the replace is the release's copy", %{
+        peer: peer,
+        tmp_dir: dir
+      } do
+        proto = """
+        defprotocol RepApp.Proto do
+          def go(x)
+        end
+
+        defimpl RepApp.Proto, for: Atom do
+          def go(_), do: :went
+        end
+        """
+
+        pair =
+          ReplaceFixture.pair(dir, :rep_app, "1.0.0", [@main, proto], firmware: :stripped)
+
+        consolidated = Path.join([dir, "rel", "consolidated"])
+        File.mkdir_p!(consolidated)
+        beam = "Elixir.RepApp.Proto.beam"
+        File.cp!(Path.join([pair.firmware, "ebin", beam]), Path.join(consolidated, beam))
+        true = rpc(peer, :code, :add_patha, [String.to_charlist(consolidated)])
+        :ok = boot(peer, pair, :rep_app)
+
+        # A release loads its protocols lazily: not loaded when the replace starts.
+        rpc(peer, :code, :purge, [RepApp.Proto])
+        true = rpc(peer, :code, :delete, [RepApp.Proto])
+        rpc(peer, :code, :purge, [RepApp.Proto])
+
+        opts = replace_opts(peer, :rep_app, pair)
+        assert opts[:firmware].kept == [RepApp.Proto]
+
+        assert {:ok, _} = call(peer, :replace, [:rep_app, pair.build, opts])
+        assert rpc(peer, RepApp.Proto, :go, [:a]) == :went
+        assert loaded_from(peer, RepApp.Proto) == Path.join(consolidated, beam)
+      end
+
       test "a :permanent app stays :permanent; a loaded-not-started app stays not started", %{
         peer: peer,
         tmp_dir: dir
