@@ -197,6 +197,44 @@ defmodule Precompiled.Device.OutcomeTest do
     end
   end
 
+  describe "replacements" do
+    @replacements [
+      %{
+        app: :recon,
+        version: "2.5.6",
+        mode: :stripped_only,
+        verdict: :replace,
+        classes: %{"stripped" => 8}
+      }
+    ]
+
+    test "go into the document" do
+      doc = Outcome.doc(facts([], %{replacements: @replacements}))
+
+      assert [
+               %{
+                 "app" => "recon",
+                 "version" => "2.5.6",
+                 "mode" => "stripped_only",
+                 "verdict" => "replace",
+                 "classes" => %{"stripped" => 8}
+               }
+             ] = doc["replacements"]
+    end
+
+    test "the payload never sends them" do
+      doc =
+        facts([], %{replacements: @replacements})
+        |> Outcome.doc()
+        |> :json.encode()
+        |> IO.iodata_to_binary()
+        |> :json.decode()
+
+      assert doc["replacements"] != []
+      refute Map.has_key?(Outcome.payload(doc, nil), "replacements")
+    end
+  end
+
   describe "the payload" do
     # Through JSON, as the file holds it. Every line's name is listed by
     # the source unless `extra` says which are.

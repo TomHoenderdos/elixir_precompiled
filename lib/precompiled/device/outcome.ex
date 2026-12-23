@@ -26,6 +26,13 @@ defmodule Precompiled.Device.Outcome do
   @checksum ~r/\A[0-9a-fA-F]{64}\z/
 
   @type line :: map()
+  @type replacement :: %{
+          app: atom(),
+          version: String.t(),
+          mode: Precompiled.Device.Replace.mode(),
+          verdict: :replace | :keep | :refused,
+          classes: %{String.t() => non_neg_integer()}
+        }
   @type facts :: %{
           required(:env) => Env.t(),
           required(:lines) => [line()],
@@ -33,7 +40,8 @@ defmodule Precompiled.Device.Outcome do
           optional(:systems) => map() | nil,
           optional(:targets) => [String.t()],
           optional(:listed) => [String.t()],
-          optional(:transfer) => Precompiled.Device.Transfer.totals() | nil
+          optional(:transfer) => Precompiled.Device.Transfer.totals() | nil,
+          optional(:replacements) => [replacement()]
         }
 
   ## Lines
@@ -179,6 +187,24 @@ defmodule Precompiled.Device.Outcome do
       "lock" => Map.get(facts, :lock, [])
     }
     |> put_transfer(Map.get(facts, :transfer))
+    |> put_replacements(Map.get(facts, :replacements, []))
+  end
+
+  # Kept on the device like the transfer: payload/2 never sends it.
+  defp put_replacements(doc, []), do: doc
+
+  defp put_replacements(doc, replacements) do
+    Map.put(doc, "replacements", Enum.map(replacements, &replacement_doc/1))
+  end
+
+  defp replacement_doc(r) do
+    %{
+      "app" => Atom.to_string(r.app),
+      "version" => r.version,
+      "mode" => Atom.to_string(r.mode),
+      "verdict" => Atom.to_string(r.verdict),
+      "classes" => r.classes
+    }
   end
 
   # What a network install fetched and reused (Device.Transfer), kept on
