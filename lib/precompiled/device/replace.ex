@@ -213,8 +213,63 @@ defmodule Precompiled.Device.Replace do
 
   defp chunks(beam) do
     case :beam_lib.chunks(beam, @chunks, [:allow_missing_chunks]) do
-      {:ok, {_, found}} -> for {id, data} <- found, data != :missing_chunk, do: id
-      _ -> []
+      {:ok, {_, found}} ->
+        for {id, data} <- found,
+            data != :missing_chunk,
+            not (id == ~c"Dbgi" and no_debug_info?(data)),
+            do: id
+
+      _ ->
+        []
+    end
+  end
+
+  # debug_info: false still writes Dbgi, as {debug_info_v1, Backend, none}
+  # (Elixir) or {debug_info_v1, Backend, {none, Opts}} (Erlang). Only the
+  # term's head is read, as bytes: no atoms, no abstract code decoded.
+  defp no_debug_info?(<<131, 80, _size::32, compressed::binary>>),
+    do: none_head?(inflate_head(compressed))
+
+  defp no_debug_info?(<<131, term::binary>>), do: none_head?(term)
+  defp no_debug_info?(_data), do: false
+
+  defp none_head?(<<104, 3, rest::binary>>) do
+    with {"debug_info_v1", rest} <- atom_ext(rest),
+         {_backend, rest} <- atom_ext(rest) do
+      case rest do
+        <<104, 2, opts::binary>> -> match?({"none", _}, atom_ext(opts))
+        _ -> match?({"none", _}, atom_ext(rest))
+      end
+    else
+      _ -> false
+    end
+  end
+
+  defp none_head?(_term), do: false
+
+  # ATOM_UTF8_EXT, SMALL_ATOM_UTF8_EXT, ATOM_EXT, SMALL_ATOM_EXT.
+  defp atom_ext(<<118, len::16, name::binary-size(len), rest::binary>>), do: {name, rest}
+  defp atom_ext(<<119, len::8, name::binary-size(len), rest::binary>>), do: {name, rest}
+  defp atom_ext(<<100, len::16, name::binary-size(len), rest::binary>>), do: {name, rest}
+  defp atom_ext(<<115, len::8, name::binary-size(len), rest::binary>>), do: {name, rest}
+  defp atom_ext(_bytes), do: :error
+
+  # The first bounded piece of the inflated term: enough for its head.
+  defp inflate_head(compressed) do
+    z = :zlib.open()
+
+    try do
+      :ok = :zlib.inflateInit(z)
+
+      case :zlib.safeInflate(z, compressed) do
+        {_, out} -> IO.iodata_to_binary(out)
+      end
+    rescue
+      _ -> ""
+    catch
+      _, _ -> ""
+    after
+      :zlib.close(z)
     end
   end
 
@@ -305,6 +360,9 @@ defmodule Precompiled.Device.Replace do
   end
 
   defp meets?(_vsn, nil), do: true
+
+  # Equal strings first: "2.5" is the firmware's version though Version cannot read it.
+  defp meets?(vsn, vsn), do: true
 
   # MixInstall pads OTP-style versions privately: exact match for a version,
   # and a vsn Version cannot read meets no requirement.

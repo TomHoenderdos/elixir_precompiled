@@ -14,8 +14,11 @@ defmodule Precompiled.ReplaceFixture do
   then writes the firmware copy to `<dir>/firmware/<app>-<vsn>`.
 
   `opts[:firmware]`: `:full` (default), `:stripped`, `:keep_docs` (stripped,
-  Docs put back), `{:shaken, mod, {fun, arity}}` (compiled again without
-  that public function) or `{:extra_export, mod, {fun, arity}}`.
+  Docs put back), `:no_debug_info` (compiled again with debug_info off,
+  which still writes a `Dbgi` chunk holding none), `{:shaken, mod,
+  {fun, arity}}` (compiled again without that public function) or
+  `{:extra_export, mod, {fun, arity}}`. `opts[:debug_info]` (default true)
+  is the build's.
   `opts[:firmware_only]` and `opts[:build_only]` are sources only that copy
   has. A source starting with `-module(` is Erlang. Each `.app` names its
   own modules. `modules` are the build's.
@@ -26,7 +29,8 @@ defmodule Precompiled.ReplaceFixture do
     build = Path.join([dir, "build", "#{app}-#{vsn}"])
     firmware = Path.join([dir, "firmware", "#{app}-#{vsn}"])
 
-    build_mods = compile(Path.join(build, "ebin"), dir, app, vsn, sources)
+    debug_info? = Keyword.get(opts, :debug_info, true)
+    build_mods = compile(Path.join(build, "ebin"), dir, app, vsn, sources, debug_info?)
     extra = compile(Path.join(build, "ebin"), dir, app, vsn, Keyword.get(opts, :build_only, []))
     write_app(build, app, vsn, build_mods ++ extra)
 
@@ -47,6 +51,9 @@ defmodule Precompiled.ReplaceFixture do
           mods = copy_beams(build, fw_ebin, build_mods)
           for path <- beam_paths(mods, fw_ebin), do: keep_docs(path)
           mods
+
+        :no_debug_info ->
+          compile(fw_ebin, dir, app, vsn, sources, false)
 
         {change, mod, fun_arity} when change in [:shaken, :extra_export] ->
           # Only `mod` is compiled again: a recompile moves line numbers, so md5.
@@ -99,9 +106,11 @@ defmodule Precompiled.ReplaceFixture do
 
   # Writes each source's beams into `ebin`; Elixir ones through
   # DeviceFixture.compile_app/5, which purges what it compiled.
-  defp compile(_ebin, _dir, _app, _vsn, []), do: []
+  defp compile(ebin, dir, app, vsn, sources, debug_info? \\ true)
 
-  defp compile(ebin, dir, app, vsn, sources) do
+  defp compile(_ebin, _dir, _app, _vsn, [], _debug_info?), do: []
+
+  defp compile(ebin, dir, app, vsn, sources, debug_info?) do
     File.mkdir_p!(ebin)
     {erlang, elixir} = Enum.split_with(sources, &String.starts_with?(&1, "-module("))
 
@@ -110,7 +119,7 @@ defmodule Precompiled.ReplaceFixture do
         []
       else
         tmp = Path.join(dir, "compile-#{System.unique_integer([:positive])}")
-        root = with_docs(fn -> DeviceFixture.compile_app(tmp, app, vsn, elixir) end)
+        root = with_docs(debug_info?, fn -> DeviceFixture.compile_app(tmp, app, vsn, elixir) end)
         mods = app_modules(root, app)
         for mod <- mods, do: File.cp!(beam_path(root, mod), Path.join(ebin, "#{mod}.beam"))
         File.rm_rf!(tmp)
@@ -119,7 +128,7 @@ defmodule Precompiled.ReplaceFixture do
 
     erlang_mods =
       for source <- erlang do
-        {mod, bin} = compile_erlang(source)
+        {mod, bin} = compile_erlang(source, debug_info?)
         File.write!(Path.join(ebin, "#{mod}.beam"), bin)
         mod
       end
@@ -128,9 +137,9 @@ defmodule Precompiled.ReplaceFixture do
   end
 
   # mix test compiles with docs: false, debug_info: false; a full build has both.
-  defp with_docs(fun) do
+  defp with_docs(debug_info?, fun) do
     previous = Code.compiler_options()
-    Code.compiler_options(docs: true, debug_info: true)
+    Code.compiler_options(docs: true, debug_info: debug_info?)
 
     try do
       fun.()
@@ -139,7 +148,7 @@ defmodule Precompiled.ReplaceFixture do
     end
   end
 
-  defp compile_erlang(source) do
+  defp compile_erlang(source, debug_info?) do
     {:ok, tokens, _} = :erl_scan.string(String.to_charlist(source))
 
     forms =
@@ -158,7 +167,8 @@ defmodule Precompiled.ReplaceFixture do
         form
       end)
 
-    {:ok, mod, bin} = :compile.forms(forms, [:binary, :debug_info])
+    debug = if debug_info?, do: [:debug_info], else: []
+    {:ok, mod, bin} = :compile.forms(forms, [:binary | debug])
     {mod, bin}
   end
 

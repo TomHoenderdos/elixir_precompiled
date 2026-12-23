@@ -111,6 +111,24 @@ defmodule Precompiled.Device.ReplaceTest do
       assert classes == %{a => :stripped}
     end
 
+    test "a Dbgi without debug info is missing: :stripped (Elixir and Erlang)", %{tmp_dir: dir} do
+      [a] = names(1)
+      erl = :"replace_t_erl_#{System.unique_integer([:positive])}"
+
+      {fw, beams, _} =
+        pair(Path.join(dir, "f"), [source(a), erlang_source(erl)], firmware: :no_debug_info)
+
+      assert Replace.classify(fw, beams) == %{a => :stripped, erl => :stripped}
+
+      {fw, beams, _} =
+        pair(Path.join(dir, "b"), [source(a), erlang_source(erl)],
+          debug_info: false,
+          firmware: :full
+        )
+
+      assert Replace.classify(fw, beams) == %{a => :same, erl => :same}
+    end
+
     test "a module neither on disk nor loaded: :differs", %{tmp_dir: dir} do
       [a, b] = names(2)
       {fw, beams, _} = pair(dir, [source(a), source(b)], firmware: :full)
@@ -176,6 +194,19 @@ defmodule Precompiled.Device.ReplaceTest do
       assert Replace.verdict(:missing_docs, :rfx, classes, fw, beams) == :keep
     end
 
+    test ":missing_debug keeps when the build has no debug info either", %{tmp_dir: dir} do
+      [a] = names(1)
+      erl = :"replace_t_erl_#{System.unique_integer([:positive])}"
+
+      {fw, beams, _} =
+        pair(dir, [source(a), erlang_source(erl)], debug_info: false, firmware: :stripped)
+
+      classes = Replace.classify(fw, beams)
+      assert classes == %{a => :stripped, erl => :same}
+      assert Replace.verdict(:missing_debug, :rfx, classes, fw, beams) == :keep
+      assert Replace.verdict(:missing_docs, :rfx, classes, fw, beams) == :replace
+    end
+
     test ":missing_debug keeps when every firmware module has Dbgi", %{tmp_dir: dir} do
       [a] = names(1)
       {fw, beams, _} = pair(Path.join(dir, "f"), [source(a)], firmware: :full)
@@ -203,6 +234,17 @@ defmodule Precompiled.Device.ReplaceTest do
       refute Replace.chunk_keep?(:missing_docs, stripped)
       refute Replace.chunk_keep?(:missing_debug, stripped)
       refute Replace.chunk_keep?(:missing_docs, %{full | files: %{a => nil}})
+    end
+
+    test "a Dbgi without debug info does not keep :missing_debug", %{tmp_dir: dir} do
+      [a] = names(1)
+      erl = :"replace_t_erl_#{System.unique_integer([:positive])}"
+      {fw, _, _} = pair(Path.join(dir, "x"), [source(a)], firmware: :no_debug_info)
+      assert Replace.chunk_keep?(:missing_docs, fw)
+      refute Replace.chunk_keep?(:missing_debug, fw)
+
+      {fw, _, _} = pair(Path.join(dir, "e"), [erlang_source(erl)], firmware: :no_debug_info)
+      refute Replace.chunk_keep?(:missing_debug, fw)
     end
 
     test ":stripped_only and :yes never keep before download", %{tmp_dir: dir} do
@@ -261,12 +303,18 @@ defmodule Precompiled.Device.ReplaceTest do
       master = :application_controller.get_master(app)
       test = self()
 
+      # An IO proxy (Livebook's shape): its group leader is the master, and
+      # it is the caller's group leader.
+      proxy = spawn(fn -> receive(do: (:stop -> :ok)) end)
+      Process.group_leader(proxy, master)
+
       spawn(fn ->
-        Process.group_leader(self(), master)
+        Process.group_leader(self(), proxy)
         send(test, {:result, Replace.protected(app, self())})
       end)
 
       assert_receive {:result, :caller}
+      send(proxy, :stop)
       assert Replace.protected(app, self()) == nil
     end
   end
@@ -348,6 +396,22 @@ defmodule Precompiled.Device.ReplaceTest do
                  {:ok,
                   %{requests: [{app, "1.0.0"}, {:other, nil}], replace: %{app => fw}, kept: []}}
       end
+    end
+
+    test "a version Version cannot read matches itself exactly", %{tmp_dir: dir} do
+      [a] = names(1)
+      app = :"replace_t_sel_#{System.unique_integer([:positive])}"
+      p = ReplaceFixture.pair(Path.join(dir, "v"), app, "2.5", [source(a)], firmware: :full)
+      ebin = String.to_charlist(Path.join(p.firmware, "ebin"))
+      true = :code.add_patha(ebin)
+      on_exit(fn -> :code.del_path(ebin) end)
+      env = DeviceFixture.env(present: %{app => "2.5"})
+
+      assert {:ok, %{requests: [{^app, "2.5"}], replace: %{^app => %{vsn: "2.5"}}}} =
+               Replace.select([{app, "2.5"}], env, %{}, :yes, self())
+
+      assert Replace.select([{app, "2.6"}], env, %{}, :yes, self()) ==
+               {:error, {:already_present, app, "2.5"}}
     end
 
     test "another version is already_present", %{app: app, env: env} do
