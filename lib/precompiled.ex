@@ -418,19 +418,17 @@ defmodule Precompiled do
       call_starts? = mix.start? and not_started == []
       opts = Keyword.put(merged, :start, call_starts?)
 
-      # A replacement keeps the run state and start type it had.
       with {:ok, installed} <- locked_absent(absent, config, opts) do
-        ours =
-          if call_starts?,
-            do: [],
-            else: for(i <- installed, i.role != :replacement, do: i.app) -- not_started
-
+        ours = if call_starts?, do: [], else: started_after(installed) -- not_started
         {:ok, ours ++ for({d, _vsn, _where} <- skipped, d.start?, do: d.app)}
       end
     else
       {:error, _} = error -> {:refused, error}
     end
   end
+
+  # A replacement keeps the run state and start type it had.
+  defp started_after(installed), do: for(i <- installed, i.role != :replacement, do: i.app)
 
   # A firmware dep the mode replaces is installed (pinned to the firmware's
   # version) instead of skipped; install/2's own path then replaces it. An
