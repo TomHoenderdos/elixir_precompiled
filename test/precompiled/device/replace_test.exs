@@ -317,6 +317,40 @@ defmodule Precompiled.Device.ReplaceTest do
       send(proxy, :stop)
       assert Replace.protected(app, self()) == nil
     end
+
+    test "the caller running a module of the app anywhere in its stack", %{tmp_dir: dir} do
+      [a] = names(1)
+      app = :"replace_t_stack_#{System.unique_integer([:positive])}"
+      src = "defmodule #{inspect(a)} do\n  def run(f), do: {f.()}\nend\n"
+      p = ReplaceFixture.pair(dir, app, "1.0.0", [src], firmware: :full)
+      ebin = String.to_charlist(Path.join(p.firmware, "ebin"))
+      true = :code.add_patha(ebin)
+
+      on_exit(fn ->
+        :code.del_path(ebin)
+        :code.purge(a)
+        :code.delete(a)
+        :code.purge(a)
+      end)
+
+      env = DeviceFixture.env(present: %{app => "1.0.0"})
+      select = fn -> Replace.select([{app, nil}], env, %{}, :yes, self()) end
+
+      # Deeper than the frames :current_stacktrace reports.
+      nest = fn
+        _nest, 0, fun -> fun.()
+        nest, n, fun -> elem({nest.(nest, n - 1, fun)}, 0)
+      end
+
+      assert {:caller} =
+               a.run(fn -> nest.(nest, 20, fn -> Replace.protected(app, self()) end) end)
+
+      assert {{:error, {:replace_protected, ^app, :caller}}} =
+               a.run(fn -> nest.(nest, 20, select) end)
+
+      assert Replace.protected(app, self()) == nil
+      assert {:ok, %{replace: %{^app => _}}} = select.()
+    end
   end
 
   describe "firmware/1" do

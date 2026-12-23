@@ -97,8 +97,8 @@ defmodule Precompiled.Device.Replace do
   ## Who may not be replaced
 
   @doc false
-  # The kinds MixInstall.protected/2 names, then the app `pid` runs in:
-  # stopping it would kill the call.
+  # The kinds MixInstall.protected/2 names, then the app `pid` runs in or
+  # whose code its stack runs: stopping or purging it would kill the call.
   @spec protected(atom(), pid()) :: nil | :otp | :elixir | :installer | :caller
   def protected(app, pid) do
     case MixInstall.protected(app, MixInstall.installer_apps(&MixInstall.read_app/1)) do
@@ -108,11 +108,33 @@ defmodule Precompiled.Device.Replace do
   end
 
   defp caller?(app, pid) do
-    :application.get_application(pid) == {:ok, app} or
-      case Process.info(pid, :group_leader) do
-        {:group_leader, gl} -> :application.get_application(gl) == {:ok, app}
-        nil -> false
-      end
+    :application.get_application(pid) == {:ok, app} or leader_in?(app, pid) or
+      runs_code?(app, pid)
+  end
+
+  defp leader_in?(app, pid) do
+    case Process.info(pid, :group_leader) do
+      {:group_leader, gl} -> :application.get_application(gl) == {:ok, app}
+      nil -> false
+    end
+  end
+
+  # The whole backtrace: :current_stacktrace stops at backtrace_depth frames.
+  defp runs_code?(app, pid) do
+    with {:ok, props} <- MixInstall.read_app(app),
+         {:backtrace, bt} <- Process.info(pid, :backtrace) do
+      frames =
+        for line <- String.split(bt, "\n"),
+            String.contains?(line, ["Return addr", "Program counter"]),
+            do: line
+
+      Enum.any?(Keyword.get(props, :modules, []), fn mod ->
+        name = Atom.to_string(mod)
+        Enum.any?(frames, &String.contains?(&1, ["('#{name}':", "(#{name}:"]))
+      end)
+    else
+      _ -> false
+    end
   end
 
   ## Before download
