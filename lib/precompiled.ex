@@ -196,7 +196,8 @@ defmodule Precompiled do
     max_document_bytes: 32 * 1_048_576,
     dry_run: false,
     quiet: false,
-    lock_retries: 60
+    lock_retries: 60,
+    replace_existing_code: :no
   ]
   @not_options [:persist, :deps_identity]
   @common_keys [:dir, :quiet, :lock_retries]
@@ -212,6 +213,7 @@ defmodule Precompiled do
                     :max_bytes,
                     :max_document_bytes,
                     :dry_run,
+                    :replace_existing_code,
                     :report,
                     :fetch_retry_waits_ms
                   ]
@@ -874,6 +876,7 @@ defmodule Precompiled do
     :lock_retries
   ]
   @optional [
+    :replace_existing_code,
     :report,
     :clock_synchronized?,
     :allow,
@@ -893,6 +896,10 @@ defmodule Precompiled do
   end
 
   defp ok?(key, v) when key in [:start, :closure, :dry_run, :quiet], do: is_boolean(v)
+
+  defp ok?(:replace_existing_code, v),
+    do: v in [:no, :yes, :stripped_only, :missing_docs, :missing_debug]
+
   defp ok?(:dir, v), do: is_binary(v)
   defp ok?(:max_closure, v), do: is_integer(v) and v > 0
 

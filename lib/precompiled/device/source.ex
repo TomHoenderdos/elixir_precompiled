@@ -63,7 +63,8 @@ defmodule Precompiled.Device.Source do
     :max_closure,
     :start,
     :closure,
-    :quiet
+    :quiet,
+    :replace_existing_code
   ]
 
   @doc false
