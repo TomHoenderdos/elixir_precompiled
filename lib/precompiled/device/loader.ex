@@ -857,30 +857,37 @@ defmodule Precompiled.Device.Loader do
     end
   end
 
-  @spec rollback([{atom(), Path.t()}]) :: :ok
+  # Undoes the activations and replacements of one call, newest first. A
+  # replacement whose restore fails is listed; the rest are still undone.
+  @spec rollback([{atom(), Path.t()}]) :: :ok | {:error, [{atom(), term()}]}
   def rollback(activated) do
-    for {app, path} <- Enum.reverse(activated) do
-      ebin = Path.join(path, "ebin")
+    failed =
+      for {app, path} <- Enum.reverse(activated),
+          {:error, why} <- [undo(app, Path.join(path, "ebin"))],
+          do: {app, why}
 
-      case record(app) do
-        %{ebin: ^ebin, kind: :replacement} = rec ->
-          with :ok <- restore(app, rec, false) do
-            stop_started(rec.started)
-            unload_env_loaded(rec)
-          end
+    if failed == [], do: :ok, else: {:error, failed}
+  end
 
-        %{ebin: ^ebin, started: started} = rec ->
-          with :ok <- teardown(app, rec, true) do
-            stop_started(started)
-            unload_env_loaded(rec)
-          end
+  defp undo(app, ebin) do
+    case record(app) do
+      %{ebin: ^ebin, kind: :replacement} = rec ->
+        with :ok <- restore(app, rec, false) do
+          stop_started(rec.started)
+          unload_env_loaded(rec)
+        end
 
-        _ ->
-          :ok
-      end
+      %{ebin: ^ebin, started: started} = rec ->
+        with :ok <- teardown(app, rec, true) do
+          stop_started(started)
+          unload_env_loaded(rec)
+        end
+
+        :ok
+
+      _ ->
+        :ok
     end
-
-    :ok
   end
 
   # Newest first, and only what is still running.

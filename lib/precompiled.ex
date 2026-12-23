@@ -1521,7 +1521,8 @@ defmodule Precompiled do
         {:ok, installed}
 
       {:error, done, why} ->
-        Loader.rollback(done)
+        # A failed restore of a replacement becomes a user-facing line in Task 6.
+        _ = Loader.rollback(done)
         {:error, why}
     end
   end

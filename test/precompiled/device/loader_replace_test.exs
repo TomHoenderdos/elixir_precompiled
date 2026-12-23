@@ -536,6 +536,43 @@ defmodule Precompiled.Device.LoaderReplaceTest do
         refute rpc(peer, Process, :alive?, [pid])
       end
 
+      test "rollback/1 lists a replacement whose restore failed and still undoes the rest", %{
+        peer: peer,
+        tmp_dir: dir
+      } do
+        pair = rep_app(peer, Path.join(dir, "a"), firmware: :stripped)
+
+        idle =
+          ReplaceFixture.pair(
+            Path.join(dir, "b"),
+            :rep_idle,
+            "1.0.0",
+            ["defmodule RepIdle do\n @doc \"x\"\n def x, do: 1\nend"],
+            firmware: :stripped
+          )
+
+        :ok = boot(peer, idle, :rep_idle)
+
+        assert {:ok, _} =
+                 call(peer, :replace, [:rep_app, pair.build, replace_opts(peer, :rep_app, pair)])
+
+        assert {:ok, _} =
+                 call(peer, :replace, [:rep_idle, idle.build, replace_opts(peer, :rep_idle, idle)])
+
+        # The restore cannot read a dropped module's firmware file back.
+        File.rm!(Path.join([pair.firmware, "ebin", "Elixir.RepApp.Helper.beam"]))
+
+        assert {:error,
+                [
+                  {:rep_app,
+                   {:restore_failed, :rep_app, {:firmware_read, RepApp.Helper, :enoent}}}
+                ]} =
+                 call(peer, :rollback, [[{:rep_app, pair.build}, {:rep_idle, idle.build}]])
+
+        assert %{mode: :stripped_only} = call(peer, :replacement, [:rep_app])
+        firmware_loaded!(peer, :rep_idle, idle)
+      end
+
       test "replacement/1 is nil after restore", %{peer: peer, tmp_dir: dir} do
         pair = rep_app(peer, dir, firmware: :stripped)
         assert call(peer, :replacement, [:rep_app]) == nil
