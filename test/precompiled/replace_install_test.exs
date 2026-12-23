@@ -60,6 +60,7 @@ defmodule Precompiled.ReplaceInstallTest do
 
   # The app's main module answers; its Sup starts it, and when the app env
   # names :fail_start, removes that file and fails (a restore then fails).
+  # With :notify, each start sends {:started, app, monotonic integer}.
   defp sources(mod, app) do
     [
       """
@@ -74,6 +75,9 @@ defmodule Precompiled.ReplaceInstallTest do
       defmodule #{inspect(mod)}.Sup do
         use Application
         def start(_type, _args) do
+          if pid = Application.get_env(#{inspect(app)}, :notify),
+            do: send(pid, {:started, #{inspect(app)}, :erlang.unique_integer([:monotonic])})
+
           case Application.get_env(#{inspect(app)}, :fail_start) do
             nil ->
               Supervisor.start_link([], strategy: :one_for_one)
@@ -439,6 +443,9 @@ defmodule Precompiled.ReplaceInstallTest do
       assert Fixture.requests() == []
       assert files_requested() == []
       assert Loader.replacement(:rep_a) == nil
+      assert {:ok, doc} = Outcome.read(opts[:dir])
+      assert doc["lines"] == []
+      assert [%{"app" => "rep_a", "verdict" => "keep", "classes" => %{}}] = doc["replacements"]
 
       assert {:ok, %Precompiled.Plan{installs: [], present: [{:rep_a, "1.0.0"}]}} =
                Precompiled.install(
@@ -474,7 +481,24 @@ defmodule Precompiled.ReplaceInstallTest do
       assert out =~ ~r/REPLACED  yes: /
 
       assert out =~
-               "WARN  code changed (shaken or :yes): funs of the old code held elsewhere may fail"
+               "WARN  code changed: funs of the old code held elsewhere may fail"
+    end
+
+    test ":yes drops a firmware-only module and names it", ctx do
+      fw_only = Module.concat(["FwOnly#{System.unique_integer([:positive])}"])
+      only = "defmodule #{inspect(fw_only)} do\n def x, do: 1\nend"
+      a = firmware_app(ctx, :rep_a, firmware: :full, firmware_only: only)
+      publish(ctx.fixture, [{:rep_a, a.build}])
+      opts = present(ctx.opts, rep_a: "1.0.0")
+
+      out =
+        capture_io(fn ->
+          assert {:ok, [%{role: :replacement}]} =
+                   Precompiled.install(:rep_a, loud(opts) ++ [replace_existing_code: :yes])
+        end)
+
+      assert out =~ ~r/REPLACED  yes: same 2, differs 1; dropped #{inspect(fw_only)}$/m
+      assert :code.is_loaded(fw_only) == false
     end
 
     test "a firmware-only module is code_differs before any download", ctx do
@@ -490,31 +514,141 @@ defmodule Precompiled.ReplaceInstallTest do
       app_sha = Enum.find(a.build["ebin"], &String.ends_with?(&1["path"], ".app"))["sha256"]
       assert files_requested() == [app_sha]
       assert from_firmware?(a)
+      assert {:ok, doc} = Outcome.read(opts[:dir])
+      assert doc["lines"] == []
+      assert [%{"app" => "rep_a", "verdict" => "refused"}] = doc["replacements"]
+    end
+
+    test "a keep after download records no line; a co-requested install does", ctx do
+      k = firmware_app(ctx, :rep_k, firmware: :full)
+      new = new_build(ctx, :rep_new)
+      publish(ctx.fixture, [{:rep_k, k.build}, {:rep_new, new}])
+      opts = present(ctx.opts, rep_k: "1.0.0")
+
+      assert {:ok, [%{app: :rep_new}]} =
+               Precompiled.install(
+                 [:rep_k, :rep_new],
+                 opts ++ [replace_existing_code: :stripped_only]
+               )
+
+      assert {:ok, doc} = Outcome.read(opts[:dir])
+      assert [%{"name" => "rep_new", "status" => "hit"}] = doc["lines"]
+      refute Enum.any?(doc["lock"], &(&1["name"] == "rep_k"))
+
+      assert [%{"app" => "rep_k", "verdict" => "keep", "classes" => %{"same" => 2}}] =
+               doc["replacements"]
+    end
+
+    test "a refusal after download blames no co-requested install", ctx do
+      a = firmware_app(ctx, :rep_a, firmware: :extra_export)
+      new = new_build(ctx, :rep_new)
+      publish(ctx.fixture, [{:rep_a, a.build}, {:rep_new, new}])
+      opts = present(ctx.opts, rep_a: "1.0.0")
+
+      assert {:error, {:code_differs, :rep_a, _}} =
+               Precompiled.install(
+                 [:rep_a, :rep_new],
+                 opts ++ [replace_existing_code: :stripped_only]
+               )
+
+      refute loaded?(:rep_new)
+      assert {:ok, doc} = Outcome.read(opts[:dir])
+      assert doc["lines"] == []
+      assert [%{"app" => "rep_a", "verdict" => "refused"}] = doc["replacements"]
+    end
+
+    test "a dry run report names each selected app's verdict", ctx do
+      a = firmware_app(ctx, :rep_a)
+      k = firmware_app(ctx, :rep_k, firmware: :keep_docs)
+      publish(ctx.fixture, [{:rep_a, a.build}, {:rep_k, k.build}])
+      opts = present(ctx.opts, rep_a: "1.0.0", rep_k: "1.0.0")
+      report = Path.join(ctx.tmp_dir, "report.json")
+
+      assert {:ok, %Precompiled.Plan{installs: [%{app: :rep_a}]}} =
+               Precompiled.install(
+                 [:rep_a, :rep_k],
+                 opts ++ [replace_existing_code: :missing_docs, dry_run: true, report: report]
+               )
+
+      plan = File.read!(report) |> :json.decode() |> Map.fetch!("plan")
+
+      assert plan["replacements"] == [
+               %{
+                 "app" => "rep_a",
+                 "version" => "1.0.0",
+                 "mode" => "missing_docs",
+                 "verdict" => "replace"
+               },
+               %{
+                 "app" => "rep_k",
+                 "version" => "1.0.0",
+                 "mode" => "missing_docs",
+                 "verdict" => "keep"
+               }
+             ]
+
+      # Every request kept: the report is still written, the source not asked.
+      Fixture.clear_requests()
+
+      assert {:ok, %Precompiled.Plan{installs: []}} =
+               Precompiled.install(
+                 :rep_k,
+                 opts ++ [replace_existing_code: :missing_docs, dry_run: true, report: report]
+               )
+
+      assert Fixture.requests() == []
+
+      assert [%{"app" => "rep_k", "verdict" => "keep"}] =
+               File.read!(report) |> :json.decode() |> get_in(["plan", "replacements"])
     end
 
     # Review Focus 3.
-    test "a call mixing a replacement, a keep and a failing new install restores the replacement",
+    test "a call mixing replacements, a keep and a failing new install restores every replacement, newest first",
          ctx do
       a = firmware_app(ctx, :rep_a)
+      b = firmware_app(ctx, :rep_b)
       k = firmware_app(ctx, :rep_k, firmware: :full)
       boom = boom_build(ctx, :rep_boom, nil)
-      publish(ctx.fixture, [{:rep_a, a.build}, {:rep_k, k.build}, {:rep_boom, boom}])
-      opts = present(ctx.opts, rep_a: "1.0.0", rep_k: "1.0.0")
+
+      publish(ctx.fixture, [
+        {:rep_a, a.build},
+        {:rep_b, b.build},
+        {:rep_k, k.build},
+        {:rep_boom, boom}
+      ])
+
+      opts = present(ctx.opts, rep_a: "1.0.0", rep_b: "1.0.0", rep_k: "1.0.0")
+      for app <- [:rep_a, :rep_b], do: Application.put_env(app, :notify, self())
 
       out =
         capture_io(fn ->
           assert {:error, {:start_failed, :rep_boom, _}} =
                    Precompiled.install(
-                     [:rep_a, :rep_k, :rep_boom],
+                     [:rep_a, :rep_b, :rep_k, :rep_boom],
                      loud(opts) ++ [replace_existing_code: :stripped_only]
                    )
         end)
 
       assert out =~ ~r/rep_k 1\.0\.0 +KEEP  firmware copy already has what the build has/
       assert out =~ ~r/rep_a 1\.0\.0 +REPLACED/
-      assert Loader.replacement(:rep_a) == nil
-      assert from_firmware?(a)
-      assert started?(:rep_a)
+      assert out =~ ~r/rep_b 1\.0\.0 +REPLACED/
+
+      # Replaced in plan order, restored in reverse.
+      starts =
+        for _ <- 1..4 do
+          assert_receive {:started, app, at}
+          {at, app}
+        end
+
+      assert starts |> Enum.sort() |> Enum.map(&elem(&1, 1)) == [:rep_a, :rep_b, :rep_b, :rep_a]
+      refute_receive {:started, _, _}
+
+      for {app, r} <- [rep_a: a, rep_b: b] do
+        assert Loader.replacement(app) == nil
+        assert from_firmware?(r)
+        assert started?(app)
+      end
+
       assert from_firmware?(k)
       refute loaded?(:rep_boom)
       refute Loader.activated?(:rep_boom)
@@ -591,6 +725,14 @@ defmodule Precompiled.ReplaceInstallTest do
       source: source,
       mod: {mod, []}
     )
+  end
+
+  # A plain new app.
+  defp new_build(%{tmp_dir: dir, fixture: f}, app) do
+    mod = Module.concat(["New#{System.unique_integer([:positive])}"])
+    on_exit(fn -> drop(app, dir) end)
+    source = "defmodule #{inspect(mod)} do\n  def hello, do: :hello\nend\n"
+    publish_app(f, Path.join(dir, Atom.to_string(app)), app, "1.0.0", source: source)
   end
 
   defp wait_in(pid, mfa, tries \\ 100) do

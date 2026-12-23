@@ -1047,7 +1047,7 @@ defmodule Precompiled do
       for {app, fw} <- selection.replace, do: selected(memo, app, fw.vsn, mode, :replace)
 
       if selection.requests == [] do
-        all_kept(selection, env, config, opts, record)
+        all_kept(selection, env, config, opts, record, memo)
       else
         asked(selection, env, config, entries, active, memo, opts, record)
       end
@@ -1055,15 +1055,11 @@ defmodule Precompiled do
   end
 
   # Every request a firmware app with nothing to gain: the source is not asked.
-  defp all_kept(selection, env, config, opts, record) do
+  defp all_kept(selection, env, config, opts, record, memo) do
     if opts[:dry_run] do
       present = for app <- selection.kept, do: {app, env.present[app].vsn}
-
-      dry_run(
-        %Precompiled.Plan{present: present, transfer: Transfer.totals(config.transfer)},
-        env,
-        opts
-      )
+      plan = %Precompiled.Plan{present: present, transfer: Transfer.totals(config.transfer)}
+      dry_run(plan, env, opts, memo)
     else
       record.(%{lines: []})
       {:ok, []}
@@ -1121,6 +1117,9 @@ defmodule Precompiled do
   defp replacements(memo, requests) do
     for {app, _req} <- requests, [{_, r}] <- [:ets.lookup(memo, {:replacement, app})], do: r
   end
+
+  defp selected(memo),
+    do: for({_, r} <- :ets.match_object(memo, {{:replacement, :_}, :_}), do: r) |> Enum.sort()
 
   # The decision once the classes are known: :keep, :replace or :refused.
   defp decided(memo, app, verdict, classes) do
@@ -1180,9 +1179,9 @@ defmodule Precompiled do
       if opts[:dry_run] do
         kept = for app <- state.kept, do: {app, state.env.present[app].vsn}
         plan = %{plan | present: plan.present ++ kept, transfer: Transfer.totals(config.transfer)}
-        dry_run(plan, state.env, opts)
+        dry_run(plan, state.env, opts, state.memo)
       else
-        plan |> apply_plan(state) |> applied(plan, ctx.systems, record)
+        plan |> apply_plan(state) |> applied(plan, ctx.systems, record, state.memo)
       end
     else
       {:error, {:no_build, name, reason, version}} ->
@@ -1233,8 +1232,22 @@ defmodule Precompiled do
 
   defp refused(result, _requests, _record), do: result
 
-  defp applied(result, plan, systems, record) do
-    {lines, lock} = Outcome.applied(plan.installs, result)
+  # A kept or refused replacement has no line: its verdict is in replacements.
+  defp applied({:error, {:code_differs, _app, _mod}} = result, _plan, systems, record, _memo) do
+    record.(%{lines: [], systems: systems})
+    result
+  end
+
+  defp applied(result, plan, systems, record, memo) do
+    installs =
+      Enum.reject(plan.installs, fn i ->
+        match?(
+          [{_, %{verdict: v}}] when v in [:keep, :refused],
+          :ets.lookup(memo, {:replacement, i.app})
+        )
+      end)
+
+    {lines, lock} = Outcome.applied(installs, result)
     targets = for i <- plan.installs, is_binary(i.target), uniq: true, do: i.target
 
     # The planned builds' own dependencies are names the source lists too.
@@ -1312,14 +1325,14 @@ defmodule Precompiled do
 
   ## Dry run
 
-  defp dry_run(plan, env, opts) do
+  defp dry_run(plan, env, opts, memo) do
     case opts[:report] do
       nil -> {:ok, plan}
-      path -> with :ok <- write_report(path, plan, env), do: {:ok, plan}
+      path -> with :ok <- write_report(path, plan, env, memo), do: {:ok, plan}
     end
   end
 
-  defp write_report(path, plan, env) do
+  defp write_report(path, plan, env, memo) do
     report = %{
       "format" => 1,
       "env" => %{
@@ -1335,7 +1348,8 @@ defmodule Precompiled do
         "installs" => Enum.map(plan.installs, &install_json/1),
         "present" => Enum.map(plan.present, fn {app, vsn} -> [Atom.to_string(app), vsn] end),
         "warnings" => plan.warnings,
-        "bytes" => plan.bytes
+        "bytes" => plan.bytes,
+        "replacements" => Enum.map(selected(memo), &selected_json/1)
       }
     }
 
@@ -1343,6 +1357,16 @@ defmodule Precompiled do
       :ok -> :ok
       {:error, why} -> {:error, {:report, path, why}}
     end
+  end
+
+  # Each selected app's verdict before download: replace or keep.
+  defp selected_json(r) do
+    %{
+      "app" => Atom.to_string(r.app),
+      "version" => r.version,
+      "mode" => Atom.to_string(r.mode),
+      "verdict" => Atom.to_string(r.verdict)
+    }
   end
 
   defp system_json({name, vsn}), do: %{"name" => name, "version" => vsn}
@@ -1520,7 +1544,8 @@ defmodule Precompiled do
   end
 
   # Also decides each replacement from its verified beams: app =>
-  # {:replace, classes} or :keep. A kept build still commits, as cache.
+  # {:replace, classes, firmware_only} or :keep. A kept build still
+  # commits, as cache.
   defp verify_placed(placed, state) do
     Enum.reduce_while(placed, {:ok, %{}}, fn {install, {_kind, path}}, {:ok, decided} ->
       with :ok <- elf(install, path, state.env.cpu),
@@ -1557,7 +1582,8 @@ defmodule Precompiled do
       case Replace.verdict(state.opts[:replace_existing_code], app, classes, fw, beams) do
         :replace ->
           decided(state.memo, app, :replace, classes)
-          {:ok, Map.put(decided, app, {:replace, classes})}
+          fw_only = for {mod, :differs} <- classes, not List.keymember?(beams, mod, 0), do: mod
+          {:ok, Map.put(decided, app, {:replace, classes, Enum.sort(fw_only)})}
 
         :keep ->
           decided(state.memo, app, :keep, classes)
@@ -1747,7 +1773,7 @@ defmodule Precompiled do
 
   defp activate(%{role: :replacement} = install, path, from_cache?, decided, state) do
     files = (install.build["ebin"] || []) ++ (install.build["priv"] || [])
-    {:replace, classes} = decided[install.app]
+    {:replace, classes, fw_only} = decided[install.app]
     mode = state.opts[:replace_existing_code]
 
     with {:ok, app_items, all_items} <- app_compile_env(install, path),
@@ -1763,7 +1789,7 @@ defmodule Precompiled do
            ) do
       name_vsn = name_vsn(install)
       for w <- done.warnings, do: say(state.opts, Output.line(name_vsn, "WARN", w))
-      say(state.opts, Output.line(name_vsn, "REPLACED", "#{mode}: #{Replace.summary(classes)}"))
+      say(state.opts, Output.line(name_vsn, "REPLACED", replaced_detail(mode, classes, fw_only)))
 
       for w <- consequences(done, mode, classes),
           do: say(state.opts, Output.line(name_vsn, "WARN", w))
@@ -1811,6 +1837,13 @@ defmodule Precompiled do
     }
   end
 
+  # Spec 2.2: a firmware-only module (:yes) is dropped, and named.
+  defp replaced_detail(mode, classes, []), do: "#{mode}: #{Replace.summary(classes)}"
+
+  defp replaced_detail(mode, classes, fw_only),
+    do:
+      "#{replaced_detail(mode, classes, [])}; dropped #{Enum.map_join(fw_only, ", ", &inspect/1)}"
+
   # Spec 5: what a replace can break that the client cannot detect.
   defp consequences(done, mode, classes) do
     nif =
@@ -1823,7 +1856,7 @@ defmodule Precompiled do
 
     changed =
       if mode == :yes or Enum.any?(classes, &match?({_, :shaken}, &1)),
-        do: ["code changed (shaken or :yes): funs of the old code held elsewhere may fail"],
+        do: ["code changed: funs of the old code held elsewhere may fail"],
         else: []
 
     dependents =
