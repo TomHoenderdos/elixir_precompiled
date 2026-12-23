@@ -59,7 +59,8 @@ defmodule Precompiled.ReplaceInstallTest do
   end
 
   # The app's main module answers; its Sup starts it, and when the app env
-  # names :fail_start, removes that file and fails (a restore then fails).
+  # names :fail_start, removes that file and fails (a restore then fails);
+  # {:once, path} fails only while that file is there, removing it.
   # With :notify, each start sends {:started, app, monotonic integer}.
   defp sources(mod, app) do
     [
@@ -81,6 +82,11 @@ defmodule Precompiled.ReplaceInstallTest do
           case Application.get_env(#{inspect(app)}, :fail_start) do
             nil ->
               Supervisor.start_link([], strategy: :one_for_one)
+
+            {:once, path} ->
+              if File.exists?(path),
+                do: (File.rm!(path); {:error, :boom}),
+                else: Supervisor.start_link([], strategy: :one_for_one)
 
             path ->
               File.rm!(path)
@@ -557,6 +563,73 @@ defmodule Precompiled.ReplaceInstallTest do
       assert [%{"app" => "rep_a", "verdict" => "refused"}] = doc["replacements"]
     end
 
+    test "an in-use refusal records no line and blames no co-requested install", ctx do
+      a = firmware_app(ctx, :rep_a)
+      new = new_build(ctx, :rep_new)
+      publish(ctx.fixture, [{:rep_a, a.build}, {:rep_new, new}])
+      opts = present(ctx.opts, rep_a: "1.0.0")
+      mod = a.mod
+      pid = spawn(fn -> mod.loop() end)
+      wait_in(pid, {mod, :loop, 0})
+
+      assert {:error, {:in_use, ^mod, [^pid]}} =
+               Precompiled.install([:rep_new, :rep_a], opts ++ [replace_existing_code: :yes])
+
+      send(pid, :stop)
+      refute loaded?(:rep_new)
+      assert from_firmware?(a)
+      assert {:ok, doc} = Outcome.read(opts[:dir])
+      assert doc["lines"] == []
+
+      assert [%{"app" => "rep_a", "verdict" => "refused", "classes" => %{"stripped" => 2}}] =
+               doc["replacements"]
+    end
+
+    test "a firmware module with no file refuses before the swap: no line, verdict refused",
+         ctx do
+      a = firmware_app(ctx, :rep_a)
+      publish(ctx.fixture, [{:rep_a, a.build}])
+      opts = present(ctx.opts, rep_a: "1.0.0")
+      mod = a.mod
+      File.rm!(Path.join([a.pair.firmware, "ebin", "#{mod}.beam"]))
+
+      assert {:error, {:replace_failed, :rep_a, {:no_firmware_file, ^mod}}} =
+               Precompiled.install(:rep_a, opts ++ [replace_existing_code: :yes])
+
+      assert {:ok, doc} = Outcome.read(opts[:dir])
+      assert doc["lines"] == []
+      assert [%{"app" => "rep_a", "verdict" => "refused"}] = doc["replacements"]
+    end
+
+    test "a swap that fails blames only its app; the others read not installed", ctx do
+      a = firmware_app(ctx, :rep_a)
+      new = new_build(ctx, :rep_new)
+      publish(ctx.fixture, [{:rep_a, a.build}, {:rep_new, new}])
+      opts = present(ctx.opts, rep_a: "1.0.0")
+      once = Path.join(ctx.tmp_dir, "fail-once")
+      File.write!(once, "")
+      Application.put_env(:rep_a, :fail_start, {:once, once})
+
+      assert {:error, {:replace_failed, :rep_a, {:start_failed, :rep_a, _}}} =
+               Precompiled.install([:rep_new, :rep_a], opts ++ [replace_existing_code: :yes])
+
+      assert from_firmware?(a)
+      assert started?(:rep_a)
+      refute loaded?(:rep_new)
+      assert {:ok, doc} = Outcome.read(opts[:dir])
+
+      assert [
+               %{"name" => "rep_a", "status" => "fail", "reason_code" => "install_failed"},
+               %{
+                 "name" => "rep_new",
+                 "status" => "fail",
+                 "detail" => "not installed: rep_a failed"
+               }
+             ] = Enum.sort_by(doc["lines"], & &1["name"])
+
+      assert [%{"app" => "rep_a", "verdict" => "failed"}] = doc["replacements"]
+    end
+
     test "a dry run report names each selected app's verdict", ctx do
       a = firmware_app(ctx, :rep_a)
       k = firmware_app(ctx, :rep_k, firmware: :keep_docs)
@@ -652,6 +725,15 @@ defmodule Precompiled.ReplaceInstallTest do
       assert from_firmware?(k)
       refute loaded?(:rep_boom)
       refute Loader.activated?(:rep_boom)
+
+      # Restored with the rest: not replaced.
+      assert {:ok, doc} = Outcome.read(opts[:dir])
+
+      assert [
+               %{"app" => "rep_a", "verdict" => "failed"},
+               %{"app" => "rep_b", "verdict" => "failed"},
+               %{"app" => "rep_k", "verdict" => "keep"}
+             ] = doc["replacements"]
     end
 
     test "a replacement whose rollback restore fails returns the call's error and says reboot",
@@ -701,6 +783,13 @@ defmodule Precompiled.ReplaceInstallTest do
       lines = for l <- String.split(out, "\n"), l =~ "reboot to restore the firmware code", do: l
       assert [line] = lines
       assert line =~ "rep_a: restore failed ({:firmware_read, #{inspect(mod)}, :enoent})"
+
+      assert {:ok, doc} = Outcome.read(opts[:dir])
+
+      assert [%{"name" => "rep_a", "status" => "fail", "reason_code" => "install_failed"}] =
+               doc["lines"]
+
+      assert [%{"app" => "rep_a", "verdict" => "failed"}] = doc["replacements"]
     end
   end
 

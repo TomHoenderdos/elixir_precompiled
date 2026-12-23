@@ -1063,11 +1063,13 @@ defmodule Precompiled do
     mode = opts[:replace_existing_code]
 
     record = fn facts ->
+      {ok?, facts} = Map.pop(facts, :ok?, false)
+
       facts =
         Map.merge(facts, %{
           env: env,
           transfer: Transfer.totals(config.transfer),
-          replacements: replacements(memo, requests)
+          replacements: replacements(memo, requests, ok?)
         })
 
       record(config.dir, opts, facts)
@@ -1098,7 +1100,7 @@ defmodule Precompiled do
       plan = %Precompiled.Plan{present: present, transfer: Transfer.totals(config.transfer)}
       dry_run(plan, env, opts, memo)
     else
-      record.(%{lines: []})
+      record.(%{lines: [], ok?: true})
       {:ok, []}
     end
   end
@@ -1151,8 +1153,11 @@ defmodule Precompiled do
     :ets.insert(memo, {{:replacement, app}, r})
   end
 
-  defp replacements(memo, requests) do
-    for {app, _req} <- requests, [{_, r}] <- [:ets.lookup(memo, {:replacement, app})], do: r
+  # A replace verdict of a call that failed did not replace: restored, or never swapped.
+  defp replacements(memo, requests, ok?) do
+    for {app, _req} <- requests, [{_, r}] <- [:ets.lookup(memo, {:replacement, app})] do
+      if not ok? and r.verdict == :replace, do: %{r | verdict: :failed}, else: r
+    end
   end
 
   defp selected(memo),
@@ -1270,12 +1275,25 @@ defmodule Precompiled do
   defp refused(result, _requests, _record), do: result
 
   # A kept or refused replacement has no line: its verdict is in replacements.
-  defp applied({:error, {:code_differs, _app, _mod}} = result, _plan, systems, record, _memo) do
-    record.(%{lines: [], systems: systems})
+  defp applied({:error, why} = result, plan, systems, record, memo) do
+    if replace_refused?(why),
+      do: record.(%{lines: [], systems: systems}),
+      else: applied_lines(result, plan, systems, record, memo)
+
     result
   end
 
-  defp applied(result, plan, systems, record, memo) do
+  defp applied(result, plan, systems, record, memo),
+    do: applied_lines(result, plan, systems, record, memo)
+
+  # Refused before its swap changed anything, so no build was at fault.
+  defp replace_refused?({:code_differs, _app, _mod}), do: true
+  defp replace_refused?({:in_use, _mod, _pids}), do: true
+  defp replace_refused?({:replace_failed, _app, {:no_firmware_file, _mod}}), do: true
+  defp replace_refused?({:replace_failed, _app, {:kept_load_failed, _mod, _why}}), do: true
+  defp replace_refused?(_why), do: false
+
+  defp applied_lines(result, plan, systems, record, memo) do
     installs =
       Enum.reject(plan.installs, fn i ->
         match?(
@@ -1294,7 +1312,15 @@ defmodule Precompiled do
           name <- Map.keys(deps),
           do: name
 
-    record.(%{lines: lines, lock: lock, systems: systems, targets: targets, listed: deps})
+    record.(%{
+      lines: lines,
+      lock: lock,
+      systems: systems,
+      targets: targets,
+      listed: deps,
+      ok?: match?({:ok, _}, result)
+    })
+
     result
   end
 
@@ -1832,6 +1858,10 @@ defmodule Precompiled do
           do: say(state.opts, Output.line(name_vsn, "WARN", w))
 
       {:ok, installed_item(install, path, from_cache?, state)}
+    else
+      {:error, why} = error ->
+        if replace_refused?(why), do: decided(state.memo, install.app, :refused, classes)
+        error
     end
   end
 

@@ -30,7 +30,7 @@ defmodule Precompiled.Device.Outcome do
           app: atom(),
           version: String.t(),
           mode: Precompiled.Device.Replace.mode(),
-          verdict: :replace | :keep | :refused,
+          verdict: :replace | :keep | :refused | :failed,
           classes: %{String.t() => non_neg_integer()}
         }
   @type facts :: %{
@@ -103,7 +103,16 @@ defmodule Precompiled.Device.Outcome do
   defp culprit({kind, app, _why}) when kind in [:start_failed, :on_load_failed] and is_atom(app),
     do: {Atom.to_string(app), :fail, Reason.new(:install_failed, [], "#{kind}")}
 
+  defp culprit({kind, app, inner})
+       when kind in [:replace_failed, :restore_failed] and is_atom(app),
+       do:
+         {Atom.to_string(app), :fail, Reason.new(:install_failed, [], "#{kind}: #{head(inner)}")}
+
   defp culprit(why), do: {nil, :fail, Reason.new(:install_failed, [], inspect(why))}
+
+  defp head(inner) when is_atom(inner), do: Atom.to_string(inner)
+  defp head(inner) when is_tuple(inner) and is_atom(elem(inner, 0)), do: head(elem(inner, 0))
+  defp head(inner), do: inspect(inner)
 
   @doc false
   # The line of the package the plan could not find a build for.

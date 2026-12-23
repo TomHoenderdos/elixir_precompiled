@@ -80,6 +80,33 @@ defmodule Precompiled.Device.OutcomeTest do
       assert Enum.all?(lines, &(&1["status"] == "fail" and &1["reason_code"] == "install_failed"))
     end
 
+    test "a replace or restore that failed blames its app, naming the inner failure" do
+      a = install(:demo_a, "1.0.0")
+      r = install(:demo_rep, "1.0.0")
+
+      for tag <- [:replace_failed, :restore_failed] do
+        why = {tag, :demo_rep, {:start_failed, :demo_rep, :boom}}
+        {lines, _lock} = Outcome.applied([a, r], {:error, why})
+
+        assert [
+                 %{
+                   "name" => "demo_a",
+                   "status" => "fail",
+                   "reason_code" => "install_failed",
+                   "detail" => "not installed: demo_rep failed"
+                 },
+                 %{
+                   "name" => "demo_rep",
+                   "status" => "fail",
+                   "reason_code" => "install_failed",
+                   "detail" => detail
+                 }
+               ] = lines
+
+        assert detail == "#{tag}: start_failed"
+      end
+    end
+
     test "a miss names the version it tried; a refused batch only exact versions" do
       reason = Reason.new(:toolchain_otp, ["28", "29"])
 
