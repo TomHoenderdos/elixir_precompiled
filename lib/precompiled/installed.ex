@@ -10,8 +10,9 @@ defmodule Precompiled.Installed do
     * `:app`, `:version` - the app and its version;
     * `:target` - `"pure_elixir"` or the Nerves system it was built for;
     * `:path` - its directory in the store;
-    * `:role` - `:requested`, or `:dependency` when it came in for another
-      app's closure;
+    * `:role` - `:requested`, `:dependency` when it came in for another
+      app's closure, or `:replacement` when it replaced the firmware's own
+      copy of a requested app;
     * `:bytes` - its size on disk;
     * `:from_cache?` - whether it was loaded from the store with no
       download;
@@ -37,7 +38,7 @@ defmodule Precompiled.Installed do
           version: String.t(),
           target: String.t() | nil,
           path: Path.t(),
-          role: :requested | :dependency | nil,
+          role: :requested | :dependency | :replacement | nil,
           bytes: non_neg_integer(),
           from_cache?: boolean(),
           loaded?: boolean(),

@@ -23,7 +23,7 @@ defmodule Precompiled.Plan do
           version: String.t(),
           target: String.t(),
           build: map(),
-          role: :requested | :dependency,
+          role: :requested | :dependency | :replacement,
           bytes: non_neg_integer(),
           manifest: %{sha: String.t(), path: String.t()},
           deferred_env: [map()]

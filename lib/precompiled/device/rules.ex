@@ -55,6 +55,8 @@ defmodule Precompiled.Device.Rules do
           # The apps the call asked for (Plan.build/3 sets it): an optional
           # dependency among them is installed rather than skipped.
           optional(:requested) => [atom()],
+          # The requested firmware apps selected for replacement (Replace).
+          optional(:replace) => MapSet.t(atom()),
           # The batch's systems table (Fetch.systems/2), nil without one.
           optional(:systems) => map() | nil,
           optional(:loaded) => [{atom(), charlist(), charlist()}]
