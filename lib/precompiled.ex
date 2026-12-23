@@ -135,13 +135,16 @@ defmodule Precompiled do
       * `{:already_present, app, vsn}`, the firmware has it and the mode does
         not replace it (or the version asked for is not the firmware's);
       * `{:replace_protected, app, :otp | :elixir | :installer | :caller}`, an
-        app that is never replaced: OTP's, Elixir's, this library's, or the
-        one the call runs in;
+        app that is never replaced: OTP's, Elixir's, one this library runs
+        on or reads (itself, its runtime closure, `castore`, `nerves`,
+        `nerves_runtime`, `nerves_time`), or the one the call runs in or
+        whose code the calling process runs;
       * `{:code_differs, app, mod}`, a selective mode found a firmware
         module whose code differs without being a reduced copy of the
         build's (only `:yes` replaces it);
-      * `{:replace_failed, app, why}`, the swap failed and the firmware code
-        was restored;
+      * `{:replace_failed, app, why}`, the replace was refused before its
+        swap, or the swap failed and was undone: the firmware code is in
+        place;
       * `{:restore_failed, app, why}`, the restore failed too: reboot to
         restore the firmware code;
       * `{:module_loaded | :module_conflict, mod, path}`;
@@ -589,6 +592,8 @@ defmodule Precompiled do
   An app that replaced a firmware app is restored instead: its store
   modules are dropped and the firmware's code loads and starts again, with
   the start type it had, and `remove: true` then deletes the store entry.
+  Installed apps that need it are not in the way (the same version comes
+  back), so `cascade:` has no meaning there.
   Nothing restores it at boot: a reboot brings the firmware code back.
 
   "In use" means code: processes running the app's modules, as

@@ -62,8 +62,17 @@ defmodule Precompiled.InstallErrorTest do
     assert message({:code_differs, :recon, :recon_lib}) =~
              "the firmware's :recon_lib of recon differs from the build"
 
-    assert message({:replace_failed, :recon, :boom}) =~
-             "replacing recon failed (:boom); the firmware code was restored"
+    # Refused before the swap, or undone after it: the firmware code is in place either way.
+    for why <- [:boom, {:no_firmware_file, :recon_lib}] do
+      assert message({:replace_failed, :recon, why}) ==
+               "replacing recon failed (#{inspect(why)}); the firmware code is in place"
+    end
+
+    pid = self()
+
+    assert message({:in_use, :recon_lib, [pid]}) ==
+             ":recon_lib is running in other processes (#{inspect(pid)}): " <>
+               "stop those processes and call again"
 
     assert message({:restore_failed, :recon, :boom}) =~ "reboot to restore the firmware code"
 

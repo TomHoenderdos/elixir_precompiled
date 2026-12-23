@@ -41,7 +41,8 @@ defmodule Precompiled.InstallError do
       app `replace_existing_code` never replaces;
     * `{:code_differs, app, mod}`, a firmware module that differs from the
       build without being a reduced copy (only `:yes` replaces it);
-    * `{:replace_failed, app, why}`, a replace that failed and was undone;
+    * `{:replace_failed, app, why}`, a replace refused before its swap, or
+      failed and undone: the firmware code is in place;
     * `{:restore_failed, app, why}`, one whose undo failed too: reboot to
       restore the firmware code.
 
@@ -186,7 +187,7 @@ defmodule Precompiled.InstallError do
         :otp -> "an app of OTP"
         :elixir -> "an app of Elixir"
         :installer -> "an app this library runs on or reads"
-        :caller -> "the app this call runs in"
+        :caller -> "the app this call runs in, or whose code it runs"
       end
 
     "#{app} is #{why}, and is never replaced"
@@ -198,7 +199,12 @@ defmodule Precompiled.InstallError do
   end
 
   def text({:replace_failed, app, why}),
-    do: "replacing #{app} failed (#{inspect(why)}); the firmware code was restored"
+    do: "replacing #{app} failed (#{inspect(why)}); the firmware code is in place"
+
+  def text({:in_use, mod, pids}) when is_list(pids) do
+    "#{inspect(mod)} is running in other processes (#{Enum.map_join(pids, ", ", &inspect/1)}): " <>
+      "stop those processes and call again"
+  end
 
   def text({:restore_failed, app, why}),
     do:

@@ -520,12 +520,20 @@ Any other value is `{:error, {:bad_option, :replace_existing_code}}`.
   replaces it.
 - When a selective mode finds nothing to add, the app is kept and the call
   goes on: `recon 2.5.6  KEEP  firmware copy already has what the build has`.
-- Never replaced: OTP's apps, Elixir's apps, this library, and the app the
-  call runs in: `{:error, {:replace_protected, app, :otp | :elixir | :installer | :caller}}`.
+- Never replaced: OTP's apps, Elixir's apps, the apps this library runs
+  on or reads (itself, its runtime closure, `castore`, `nerves`,
+  `nerves_runtime`, `nerves_time`), and the app the call runs in or whose
+  code the calling process runs:
+  `{:error, {:replace_protected, app, :otp | :elixir | :installer | :caller}}`.
+  `mix_install/2` skips such a firmware dep, as without the option, but
+  for the `:caller` one, which it refuses too.
 - A call with `dry_run: true` shows what each app would do.
 - `force:` is not an option of `install/2`: an app whose code runs in a
-  process outside the app is `{:error, {:in_use, mod, pids}}`.
-  `mix_install/2` accepts Mix's `force:` and ignores it.
+  process outside the app is `{:error, {:in_use, mod, pids}}`. Stop those
+  processes and call again. `mix_install/2` accepts Mix's `force:` and
+  ignores it.
+- An Erlang package has no `Docs` chunk in any build, so a replace gives it
+  debug info only. `IEx.break!` works on Elixir modules only.
 
 A replace prints `REPLACED` and a `WARN` line for each consequence that
 applies:
@@ -540,6 +548,11 @@ applies:
   processes is lost.
 - **Running dependents.** Firmware apps that depend on it keep running and
   are named in a `WARN` line. They are not restarted.
+- **Dropped modules.** Under `:yes`, a firmware module the build does not
+  have is dropped and named on the `REPLACED` line. The firmware's ebin
+  stays on the code path, so in interactive mode the module loads again
+  from the firmware on its next use; in embedded mode a call to it raises
+  `UndefinedFunctionError`.
 
 The app restarts with the start type it had, and only if it ran.
 
@@ -550,7 +563,8 @@ result is `{:error, {:restore_failed, app, why}}` and the output says
 
 `Precompiled.uninstall(app)` of a replaced app restores the firmware code,
 with the same in-use check (and its `force:`); `remove: true` deletes the
-store entry. Nothing is restored at boot: a reboot brings back the firmware
+store entry. Installed apps that need it keep running: the restore brings
+back the same version, so `cascade:` has no meaning here. Nothing is restored at boot: a reboot brings back the firmware
 code, and the store keeps the build as a cache, so a second replace needs no
 download. Restarting the dependents is not offered.
 
