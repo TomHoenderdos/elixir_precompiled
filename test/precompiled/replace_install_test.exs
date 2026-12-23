@@ -5,10 +5,15 @@
 defmodule Precompiled.ReplaceInstallTest do
   # Installs load into this VM, so every test removes what it loaded on exit.
   use ExUnit.Case, async: false
+  import ExUnit.CaptureIO
   import Precompiled.DeviceFixture
+  alias Precompiled.Device.Loader
+  alias Precompiled.Device.Outcome
   alias Precompiled.Fixture
+  alias Precompiled.ReplaceFixture
 
   @moduletag :tmp_dir
+  @moduletag :capture_log
 
   setup %{tmp_dir: dir} do
     Application.put_env(:precompiled, :test_seams, true)
@@ -49,6 +54,133 @@ defmodule Precompiled.ReplaceInstallTest do
     on_exit(fn -> Application.delete_env(:precompiled, :device) end)
   end
 
+  defp files_requested() do
+    for %{path: "/precompiled/files/" <> sha} <- Fixture.requests(), do: sha
+  end
+
+  # The app's main module answers; its Sup starts it, and when the app env
+  # names :fail_start, removes that file and fails (a restore then fails).
+  defp sources(mod, app) do
+    [
+      """
+      defmodule #{inspect(mod)} do
+        @moduledoc "The app under replacement."
+        @doc "Answers."
+        def ping, do: :pong
+        def loop, do: receive(do: (:stop -> :ok))
+      end
+      """,
+      """
+      defmodule #{inspect(mod)}.Sup do
+        use Application
+        def start(_type, _args) do
+          case Application.get_env(#{inspect(app)}, :fail_start) do
+            nil ->
+              Supervisor.start_link([], strategy: :one_for_one)
+
+            path ->
+              File.rm!(path)
+              {:error, :boom}
+          end
+        end
+      end
+      """
+    ]
+  end
+
+  # A firmware copy of `app` 1.0.0 on this VM's code path, loaded and
+  # started, and its full build, ready to publish.
+  defp firmware_app(%{tmp_dir: dir, fixture: f}, app, opts \\ []) do
+    mod = Module.concat(["Rep#{System.unique_integer([:positive])}"])
+    root = Path.join(dir, Atom.to_string(app))
+
+    pair_opts =
+      case Keyword.get(opts, :firmware, :stripped) do
+        :extra_export -> [firmware: {:extra_export, mod, {:extra, 0}}]
+        firmware -> [firmware: firmware]
+      end
+
+    only = if src = opts[:firmware_only], do: [firmware_only: [src]], else: []
+
+    pair =
+      ReplaceFixture.pair(
+        root,
+        app,
+        "1.0.0",
+        sources(mod, app),
+        pair_opts ++ only ++ [mod: Module.concat(mod, Sup)]
+      )
+
+    true = :code.add_pathz(String.to_charlist(Path.join(pair.firmware, "ebin")))
+    on_exit(fn -> drop(app, dir) end)
+    :ok = Application.load(app)
+    {:ok, _} = Application.ensure_all_started(app)
+    %{app: app, mod: mod, pair: pair, build: publish_build(f, pair.build, app)}
+  end
+
+  # Whatever the test left of `app`: its record, the app, every path and
+  # module under the test's dir.
+  defp drop(app, dir) do
+    :persistent_term.erase({Loader, app})
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      _ = Application.stop(app)
+      _ = :application.unload(app)
+    end)
+
+    for p <- :code.get_path(), String.starts_with?(List.to_string(p), dir), do: :code.del_path(p)
+
+    for {mod, file} <- :code.all_loaded(),
+        is_list(file),
+        String.starts_with?(List.to_string(file), dir) do
+      :code.purge(mod)
+      :code.delete(mod)
+      :code.purge(mod)
+    end
+  end
+
+  defp publish_build(f, root, app) do
+    entries = for e <- files(root), do: %{e | "mode" => 420}
+    for e <- entries, do: Fixture.file(f, File.read!(Path.join(root, e["path"])))
+    {ebin, priv} = Enum.split_with(entries, &String.starts_with?(&1["path"], "ebin/"))
+
+    build(
+      elixir: System.version(),
+      otp: System.otp_release(),
+      checksum: "sum-#{app}",
+      run_id: "r-#{app}",
+      ebin: ebin,
+      priv: priv
+    )
+  end
+
+  defp publish(f, builds) do
+    Fixture.publish(
+      f,
+      Map.new(builds, fn {app, build} ->
+        {Atom.to_string(app), manifest(%{"1.0.0" => [build]})}
+      end)
+    )
+  end
+
+  # The device has `apps` (app => vsn) in its firmware.
+  defp present(opts, apps) do
+    env = opts[:env]
+    more = Map.new(apps, fn {app, vsn} -> {app, %{vsn: vsn, loaded?: true}} end)
+    Keyword.put(opts, :env, %{env | present: Map.merge(env.present, more)})
+  end
+
+  defp from_firmware?(%{mod: mod, pair: pair}),
+    do: String.starts_with?(to_string(:code.which(mod)), pair.firmware)
+
+  defp from_store?(%{mod: mod}, opts),
+    do: String.starts_with?(to_string(:code.which(mod)), opts[:dir])
+
+  defp started?(app), do: List.keymember?(Application.started_applications(), app, 0)
+  defp loaded?(app), do: List.keymember?(Application.loaded_applications(), app, 0)
+
+  defp loud(opts), do: Keyword.put(opts, :quiet, false)
+
   describe "the option" do
     test "bad values are refused from the call and from the config", %{opts: opts} do
       assert {:error, {:bad_option, :replace_existing_code}} =
@@ -72,6 +204,403 @@ defmodule Precompiled.ReplaceInstallTest do
                  Precompiled.install(:recon, opts ++ [dry_run: true, replace_existing_code: m])
                )
       end
+    end
+  end
+
+  describe "install/2" do
+    setup ctx do
+      a = firmware_app(ctx, :rep_a)
+      publish(ctx.fixture, [{:rep_a, a.build}])
+      %{a: a, opts: present(ctx.opts, rep_a: "1.0.0")}
+    end
+
+    test ":no keeps today's refusal", %{opts: opts} do
+      assert {:error, {:already_present, :rep_a, "1.0.0"}} = Precompiled.install(:rep_a, opts)
+    end
+
+    test ":stripped_only replaces a stripped app and returns role :replacement", %{
+      opts: opts,
+      a: a
+    } do
+      assert {:error, _} = Code.fetch_docs(a.mod)
+
+      out =
+        capture_io(fn ->
+          assert {:ok, [%Precompiled.Installed{app: :rep_a, role: :replacement}]} =
+                   Precompiled.install(
+                     :rep_a,
+                     loud(opts) ++ [replace_existing_code: :stripped_only]
+                   )
+        end)
+
+      assert {:docs_v1, _, _, _, _, _, _} = Code.fetch_docs(a.mod)
+      assert from_store?(a, opts)
+      assert started?(:rep_a)
+      assert a.mod.ping() == :pong
+      assert %{mode: :stripped_only, classes: %{}} = Loader.replacement(:rep_a)
+      assert out =~ ~r/rep_a 1\.0\.0 +REPLACED  stripped_only: stripped 2/
+      refute out =~ "code changed"
+    end
+
+    test "the config default applies and the call overrides it", %{opts: opts} do
+      put_device_env(replace_existing_code: :yes)
+
+      assert {:error, {:already_present, _, _}} =
+               Precompiled.install(:rep_a, opts ++ [replace_existing_code: :no])
+
+      assert {:ok, [%{role: :replacement}]} = Precompiled.install(:rep_a, opts)
+    end
+
+    test "another version is already_present even with :yes", %{opts: opts} do
+      assert {:error, {:already_present, :rep_a, "1.0.0"}} =
+               Precompiled.install({:rep_a, "2.0.0"}, opts ++ [replace_existing_code: :yes])
+
+      assert Fixture.requests() == []
+    end
+
+    test "a protected app is replace_protected", %{opts: opts} do
+      assert {:error, {:replace_protected, :logger, :elixir}} =
+               Precompiled.install(:logger, opts ++ [replace_existing_code: :yes])
+    end
+
+    # Review Focus 2: an evaluator whose group leader belongs to the app.
+    test "the caller's own app is replace_protected :caller", %{opts: opts, a: a} do
+      master = :application_controller.get_master(:rep_a)
+      proxy = spawn(fn -> receive(do: (:stop -> :ok)) end)
+      Process.group_leader(proxy, master)
+      test = self()
+
+      spawn(fn ->
+        Process.group_leader(self(), proxy)
+        result = Precompiled.install(:rep_a, opts ++ [replace_existing_code: :yes])
+        send(test, {:result, result})
+      end)
+
+      assert_receive {:result, {:error, {:replace_protected, :rep_a, :caller}}}, 10_000
+      send(proxy, :stop)
+      assert Fixture.requests() == []
+      assert Loader.replacement(:rep_a) == nil
+      assert from_firmware?(a)
+      assert started?(:rep_a)
+    end
+
+    test "the report document lists replacements", %{opts: opts} do
+      assert {:ok, [_]} = Precompiled.install(:rep_a, opts ++ [replace_existing_code: :yes])
+      assert {:ok, doc} = Outcome.read(opts[:dir])
+
+      assert doc["replacements"] == [
+               %{
+                 "app" => "rep_a",
+                 "version" => "1.0.0",
+                 "mode" => "yes",
+                 "verdict" => "replace",
+                 "classes" => %{"stripped" => 2}
+               }
+             ]
+    end
+
+    test "dry run reports role replacement and installs nothing", %{
+      opts: opts,
+      a: a,
+      tmp_dir: dir
+    } do
+      report = Path.join(dir, "report.json")
+      call = opts ++ [replace_existing_code: :stripped_only, dry_run: true, report: report]
+
+      assert {:ok, %Precompiled.Plan{installs: [%{app: :rep_a, role: :replacement}]}} =
+               Precompiled.install(:rep_a, call)
+
+      assert Loader.replacement(:rep_a) == nil
+      assert from_firmware?(a)
+
+      assert [%{"app" => "rep_a", "role" => "replacement", "verdict" => "replace"}] =
+               File.read!(report) |> :json.decode() |> get_in(["plan", "installs"])
+    end
+
+    test "a later reboot-equivalent leaves the store entry as cache: the second replace is from_cache?",
+         %{opts: opts, a: a} do
+      call = opts ++ [replace_existing_code: :stripped_only]
+      assert {:ok, [%{from_cache?: false}]} = Precompiled.install(:rep_a, call)
+      assert :ok = Precompiled.uninstall(:rep_a, store(opts))
+      assert from_firmware?(a)
+
+      assert {:ok, [%{role: :replacement, from_cache?: true}]} = Precompiled.install(:rep_a, call)
+      assert from_store?(a, opts)
+    end
+
+    # Review Focus 5.
+    test "asked twice: the second call is {:ok, []}; uninstall restores; list shows the state",
+         %{opts: opts, a: a} do
+      call = opts ++ [replace_existing_code: :stripped_only]
+      assert {:ok, [%{role: :replacement}]} = Precompiled.install(:rep_a, call)
+      assert {:ok, []} = Precompiled.install(:rep_a, call)
+      assert from_store?(a, opts)
+
+      out =
+        capture_io(fn ->
+          assert [%{app: :rep_a, role: :replacement, loaded?: true}] =
+                   Precompiled.list(loud(store(opts)))
+        end)
+
+      assert out =~ ~r/rep_a 1\.0\.0 +OK +.*replaced \(stripped_only\)/
+
+      assert :ok = Precompiled.uninstall(:rep_a, store(opts))
+      assert from_firmware?(a)
+      assert started?(:rep_a)
+      assert Loader.replacement(:rep_a) == nil
+
+      out =
+        capture_io(fn ->
+          assert [%{app: :rep_a, loaded?: false}] = Precompiled.list(loud(store(opts)))
+        end)
+
+      assert out =~ "cached"
+      refute out =~ "replaced"
+
+      # Nothing to do the second time; only remove: true lets go of the entry.
+      assert :ok = Precompiled.uninstall(:rep_a, store(opts))
+      assert from_firmware?(a)
+      assert started?(:rep_a)
+      assert :ok = Precompiled.uninstall(:rep_a, store(opts) ++ [remove: true])
+      assert {:error, {:not_installed, :rep_a}} = Precompiled.uninstall(:rep_a, store(opts))
+      assert from_firmware?(a)
+    end
+
+    test "uninstall with remove: true restores, then the app is not installed", %{
+      opts: opts,
+      a: a
+    } do
+      assert {:ok, [_]} = Precompiled.install(:rep_a, opts ++ [replace_existing_code: :yes])
+      assert :ok = Precompiled.uninstall(:rep_a, store(opts) ++ [remove: true])
+      assert from_firmware?(a)
+      assert {:error, {:not_installed, :rep_a}} = Precompiled.uninstall(:rep_a, store(opts))
+    end
+
+    test "uninstall of a replaced app in use refuses without force: and restores with it", %{
+      opts: opts,
+      a: a
+    } do
+      assert {:ok, [_]} = Precompiled.install(:rep_a, opts ++ [replace_existing_code: :yes])
+      mod = a.mod
+      pid = spawn(fn -> mod.loop() end)
+      wait_in(pid, {mod, :loop, 0})
+
+      out =
+        capture_io(fn ->
+          assert {:error, {:in_use, ^mod, [^pid]}} =
+                   Precompiled.uninstall(:rep_a, loud(store(opts)))
+        end)
+
+      assert out =~ "in use by other processes, unchanged; retry with force: true"
+      assert Loader.replacement(:rep_a) != nil
+      assert from_store?(a, opts)
+      assert started?(:rep_a)
+
+      assert :ok = Precompiled.uninstall(:rep_a, store(opts) ++ [force: true])
+      refute Process.alive?(pid)
+      assert from_firmware?(a)
+      assert started?(:rep_a)
+    end
+
+    test "an uninstall whose restore fails is restore_failed and says reboot", %{
+      opts: opts,
+      a: a
+    } do
+      assert {:ok, [_]} = Precompiled.install(:rep_a, opts ++ [replace_existing_code: :yes])
+      File.rm!(Path.join([a.pair.firmware, "ebin", "#{a.mod}.beam"]))
+      mod = a.mod
+
+      out =
+        capture_io(fn ->
+          assert {:error, {:restore_failed, :rep_a, {:firmware_read, ^mod, :enoent}}} =
+                   Precompiled.uninstall(:rep_a, loud(store(opts)))
+        end)
+
+      assert out =~ "rep_a: restore failed ({:firmware_read, #{inspect(mod)}, :enoent})"
+      assert out =~ "reboot to restore the firmware code"
+    end
+  end
+
+  describe "verdicts" do
+    test ":missing_docs on a firmware copy that has Docs keeps it without asking the source",
+         ctx do
+      firmware_app(ctx, :rep_a, firmware: :keep_docs)
+      opts = present(ctx.opts, rep_a: "1.0.0")
+
+      out =
+        capture_io(fn ->
+          assert {:ok, []} =
+                   Precompiled.install(
+                     :rep_a,
+                     loud(opts) ++ [replace_existing_code: :missing_docs]
+                   )
+        end)
+
+      assert Fixture.requests() == []
+      assert files_requested() == []
+      assert Loader.replacement(:rep_a) == nil
+
+      assert {:ok, %Precompiled.Plan{installs: [], present: [{:rep_a, "1.0.0"}]}} =
+               Precompiled.install(
+                 :rep_a,
+                 opts ++ [replace_existing_code: :missing_docs, dry_run: true]
+               )
+
+      assert Fixture.requests() == []
+      assert out =~ ~r/rep_a 1\.0\.0 +KEEP  firmware copy already has what the build has/
+    end
+
+    test "a :differs module under :stripped_only is code_differs; :yes replaces it", ctx do
+      a = firmware_app(ctx, :rep_a, firmware: :extra_export)
+      publish(ctx.fixture, [{:rep_a, a.build}])
+      opts = present(ctx.opts, rep_a: "1.0.0")
+      mod = a.mod
+
+      assert {:error, {:code_differs, :rep_a, ^mod}} =
+               Precompiled.install(:rep_a, opts ++ [replace_existing_code: :stripped_only])
+
+      assert Loader.replacement(:rep_a) == nil
+      assert from_firmware?(a)
+      assert {:ok, doc} = Outcome.read(opts[:dir])
+      assert [%{"app" => "rep_a", "verdict" => "refused"}] = doc["replacements"]
+
+      out =
+        capture_io(fn ->
+          assert {:ok, [%{role: :replacement}]} =
+                   Precompiled.install(:rep_a, loud(opts) ++ [replace_existing_code: :yes])
+        end)
+
+      assert from_store?(a, opts)
+      assert out =~ ~r/REPLACED  yes: /
+
+      assert out =~
+               "WARN  code changed (shaken or :yes): funs of the old code held elsewhere may fail"
+    end
+
+    test "a firmware-only module is code_differs before any download", ctx do
+      only = "defmodule FwOnly#{System.unique_integer([:positive])} do\n def x, do: 1\nend"
+      a = firmware_app(ctx, :rep_a, firmware: :full, firmware_only: only)
+      publish(ctx.fixture, [{:rep_a, a.build}])
+      opts = present(ctx.opts, rep_a: "1.0.0")
+
+      assert {:error, {:code_differs, :rep_a, _}} =
+               Precompiled.install(:rep_a, opts ++ [replace_existing_code: :stripped_only])
+
+      # Only the .app the plan reads, no beam.
+      app_sha = Enum.find(a.build["ebin"], &String.ends_with?(&1["path"], ".app"))["sha256"]
+      assert files_requested() == [app_sha]
+      assert from_firmware?(a)
+    end
+
+    # Review Focus 3.
+    test "a call mixing a replacement, a keep and a failing new install restores the replacement",
+         ctx do
+      a = firmware_app(ctx, :rep_a)
+      k = firmware_app(ctx, :rep_k, firmware: :full)
+      boom = boom_build(ctx, :rep_boom, nil)
+      publish(ctx.fixture, [{:rep_a, a.build}, {:rep_k, k.build}, {:rep_boom, boom}])
+      opts = present(ctx.opts, rep_a: "1.0.0", rep_k: "1.0.0")
+
+      out =
+        capture_io(fn ->
+          assert {:error, {:start_failed, :rep_boom, _}} =
+                   Precompiled.install(
+                     [:rep_a, :rep_k, :rep_boom],
+                     loud(opts) ++ [replace_existing_code: :stripped_only]
+                   )
+        end)
+
+      assert out =~ ~r/rep_k 1\.0\.0 +KEEP  firmware copy already has what the build has/
+      assert out =~ ~r/rep_a 1\.0\.0 +REPLACED/
+      assert Loader.replacement(:rep_a) == nil
+      assert from_firmware?(a)
+      assert started?(:rep_a)
+      assert from_firmware?(k)
+      refute loaded?(:rep_boom)
+      refute Loader.activated?(:rep_boom)
+    end
+
+    test "a replacement whose rollback restore fails returns the call's error and says reboot",
+         ctx do
+      a = firmware_app(ctx, :rep_a)
+      gone = Path.join([a.pair.firmware, "ebin", "#{a.mod}.beam"])
+      boom = boom_build(ctx, :rep_boom, gone)
+      publish(ctx.fixture, [{:rep_a, a.build}, {:rep_boom, boom}])
+      opts = present(ctx.opts, rep_a: "1.0.0")
+
+      out =
+        capture_io(fn ->
+          assert {:error, {:start_failed, :rep_boom, _}} =
+                   Precompiled.install(
+                     [:rep_a, :rep_boom],
+                     loud(opts) ++ [replace_existing_code: :stripped_only]
+                   )
+        end)
+
+      assert out =~ "rep_a: restore failed ({:firmware_read, #{inspect(a.mod)}, :enoent})"
+      assert out =~ "reboot to restore the firmware code"
+      refute loaded?(:rep_boom)
+    end
+
+    test "a replace whose own restore fails is restore_failed and says reboot once", ctx do
+      a = firmware_app(ctx, :rep_a)
+      publish(ctx.fixture, [{:rep_a, a.build}])
+      opts = present(ctx.opts, rep_a: "1.0.0")
+
+      Application.put_env(
+        :rep_a,
+        :fail_start,
+        Path.join([a.pair.firmware, "ebin", "#{a.mod}.beam"])
+      )
+
+      mod = a.mod
+
+      out =
+        capture_io(fn ->
+          assert {:error, {:restore_failed, :rep_a, {:firmware_read, ^mod, :enoent}}} =
+                   Precompiled.install(
+                     :rep_a,
+                     loud(opts) ++ [replace_existing_code: :stripped_only]
+                   )
+        end)
+
+      lines = for l <- String.split(out, "\n"), l =~ "reboot to restore the firmware code", do: l
+      assert [line] = lines
+      assert line =~ "rep_a: restore failed ({:firmware_read, #{inspect(mod)}, :enoent})"
+    end
+  end
+
+  # A new app whose start fails; with `gone`, it removes that file first.
+  defp boom_build(%{tmp_dir: dir, fixture: f}, app, gone) do
+    mod = Module.concat(["Boom#{System.unique_integer([:positive])}"])
+    rm = if gone, do: "File.rm!(#{inspect(gone)})", else: ":ok"
+
+    source = """
+    defmodule #{inspect(mod)} do
+      use Application
+      def start(_type, _args) do
+        #{rm}
+        {:error, :boom}
+      end
+    end
+    """
+
+    on_exit(fn -> drop(app, dir) end)
+
+    publish_app(f, Path.join(dir, Atom.to_string(app)), app, "1.0.0",
+      source: source,
+      mod: {mod, []}
+    )
+  end
+
+  defp wait_in(pid, mfa, tries \\ 100) do
+    case Process.info(pid, :current_function) do
+      {:current_function, ^mfa} ->
+        :ok
+
+      _ when tries > 0 ->
+        Process.sleep(5)
+        wait_in(pid, mfa, tries - 1)
     end
   end
 end
