@@ -180,6 +180,7 @@ defmodule Precompiled do
   alias Precompiled.Device.Outcome
   alias Precompiled.Device.Output
   alias Precompiled.Device.Plan
+  alias Precompiled.Device.Replace
   alias Precompiled.Device.Rules
   alias Precompiled.Device.Source
   alias Precompiled.Device.Store
@@ -897,8 +898,7 @@ defmodule Precompiled do
 
   defp ok?(key, v) when key in [:start, :closure, :dry_run, :quiet], do: is_boolean(v)
 
-  defp ok?(:replace_existing_code, v),
-    do: v in [:no, :yes, :stripped_only, :missing_docs, :missing_debug]
+  defp ok?(:replace_existing_code, v), do: v in Replace.modes()
 
   defp ok?(:dir, v), do: is_binary(v)
   defp ok?(:max_closure, v), do: is_integer(v) and v > 0
