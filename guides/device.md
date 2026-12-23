@@ -217,7 +217,7 @@ The shim's `Mix.install/2` takes the deps and options
 `Precompiled.InstallError`, whose message says why in words:
 
 ```
-** (Precompiled.InstallError) the firmware has kino 0.14.2, which does not match "~> 0.15"; a device does not replace an app its firmware has unless asked to: change the requirement (to "~> 0.14.2") or update the firmware
+** (Precompiled.InstallError) the firmware has kino 0.14.2, which does not match "~> 0.15"; a device does not replace an app its firmware has unless replace_existing_code asks for it, and then only at the firmware's version: change the requirement (to "~> 0.14.2") or update the firmware
 ```
 
 - **What the device has is skipped.** A dep the firmware has, or one this
