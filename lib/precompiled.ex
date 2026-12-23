@@ -343,8 +343,11 @@ defmodule Precompiled do
   raise. The firmware's `:device` config applies as for `install/2`, but
   for its `start` default: `start_applications:` decides, as in
   `Mix.install/2`. `replace_existing_code:` works as for `install/2`, from
-  the call or the config; `force:` is accepted and ignored. A call refused before it installs records that no
-  install ran, as `install/2` does, for `report/1`.
+  the call or the config, but a firmware dep of OTP or Elixir, or one this
+  library runs on or reads, stays skipped instead of refused; a replaced
+  dep keeps the run state and start type it had. `force:` is accepted and
+  ignored. A call refused before it installs records that no install ran,
+  as `install/2` does, for `report/1`.
   """
   @spec mix_install([term()], keyword()) :: :ok
   def mix_install(deps, opts \\ []) do
@@ -412,8 +415,13 @@ defmodule Precompiled do
       call_starts? = mix.start? and not_started == []
       opts = Keyword.put(merged, :start, call_starts?)
 
+      # A replacement keeps the run state and start type it had.
       with {:ok, installed} <- locked_absent(absent, config, opts) do
-        ours = if call_starts?, do: [], else: Enum.map(installed, & &1.app) -- not_started
+        ours =
+          if call_starts?,
+            do: [],
+            else: for(i <- installed, i.role != :replacement, do: i.app) -- not_started
+
         {:ok, ours ++ for({d, _vsn, _where} <- skipped, d.start?, do: d.app)}
       end
     else
@@ -422,10 +430,15 @@ defmodule Precompiled do
   end
 
   # A firmware dep the mode replaces is installed (pinned to the firmware's
-  # version) instead of skipped; install/2's own path then replaces it.
+  # version) instead of skipped; install/2's own path then replaces it. An
+  # app of OTP, Elixir or the installer stays skipped, as before the option.
   defp mix_replacing(absent, skipped, env, installed, merged) do
     mode = merged[:replace_existing_code]
-    firmware = for {dep, _vsn, :firmware} = s <- skipped, do: {s, {dep.app, dep.req}}
+
+    firmware =
+      for {dep, _vsn, :firmware} = s <- skipped,
+          mode == :no or Replace.protected(dep.app, self()) in [nil, :caller],
+          do: {s, {dep.app, dep.req}}
 
     case Replace.select(Enum.map(firmware, &elem(&1, 1)), env, installed, mode, self()) do
       {:ok, %{replace: replace}} ->

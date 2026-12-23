@@ -99,7 +99,7 @@ defmodule Precompiled.ReplaceInstallTest do
   end
 
   # A firmware copy of `app` 1.0.0 on this VM's code path, loaded and
-  # started, and its full build, ready to publish.
+  # started (unless start: false), and its full build, ready to publish.
   defp firmware_app(%{tmp_dir: dir, fixture: f}, app, opts \\ []) do
     mod = Module.concat(["Rep#{System.unique_integer([:positive])}"])
     root = Path.join(dir, Atom.to_string(app))
@@ -124,7 +124,7 @@ defmodule Precompiled.ReplaceInstallTest do
     true = :code.add_pathz(String.to_charlist(Path.join(pair.firmware, "ebin")))
     on_exit(fn -> drop(app, dir) end)
     :ok = Application.load(app)
-    {:ok, _} = Application.ensure_all_started(app)
+    if Keyword.get(opts, :start, true), do: {:ok, _} = Application.ensure_all_started(app)
     %{app: app, mod: mod, pair: pair, build: publish_build(f, pair.build, app)}
   end
 
@@ -831,6 +831,21 @@ defmodule Precompiled.ReplaceInstallTest do
       assert started?(:rep_a)
     end
 
+    test "under the config a protected firmware dep stays skipped", %{opts: opts, a: a} do
+      put_device_env(replace_existing_code: :stripped_only)
+      vsn = &to_string(Application.spec(&1, :vsn))
+      opts = present(opts, logger: vsn.(:logger), precompiled: vsn.(:precompiled))
+
+      assert :ok = Precompiled.mix_install([:logger, :precompiled, :rep_a], opts)
+      assert from_store?(a, opts)
+      assert Loader.replacement(:logger) == nil
+      assert Loader.replacement(:precompiled) == nil
+
+      # install/2 still refuses it.
+      assert {:error, {:replace_protected, :logger, :elixir}} =
+               Precompiled.install(:logger, opts)
+    end
+
     test "without the option the firmware dep is skipped as before", %{opts: opts, a: a} do
       assert :ok = Precompiled.mix_install([:rep_a], opts)
       assert Loader.replacement(:rep_a) == nil
@@ -895,6 +910,23 @@ defmodule Precompiled.ReplaceInstallTest do
       send(proxy, :stop)
       assert Loader.replacement(:rep_a) == nil
       assert from_firmware?(a)
+    end
+  end
+
+  describe "mix_install/2 and the run state" do
+    test "a replaced dep loaded but not started stays not started", ctx do
+      a = firmware_app(ctx, :rep_a, start: false)
+      new = new_build(ctx, :rep_new)
+      publish(ctx.fixture, [{:rep_a, a.build}, {:rep_new, new}])
+      opts = present(ctx.opts, rep_a: "1.0.0") ++ [replace_existing_code: :yes]
+
+      # runtime: false makes the call load only, and start the rest after.
+      assert :ok = Precompiled.mix_install([:rep_a, {:rep_new, runtime: false}], opts)
+      assert Loader.replacement(:rep_a) != nil
+      assert from_store?(a, opts)
+      assert loaded?(:rep_a)
+      refute started?(:rep_a)
+      refute started?(:rep_new)
     end
   end
 
