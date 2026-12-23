@@ -21,7 +21,7 @@ defmodule Precompiled.ReplaceFixture do
   is the build's.
   `opts[:firmware_only]` and `opts[:build_only]` are sources only that copy
   has. A source starting with `-module(` is Erlang. Each `.app` names its
-  own modules. `modules` are the build's.
+  own modules, and `opts[:mod]` as its callback module. `modules` are the build's.
   """
   @spec pair(Path.t(), atom(), String.t(), [String.t()], keyword()) ::
           %{firmware: Path.t(), build: Path.t(), modules: [module()]}
@@ -32,7 +32,7 @@ defmodule Precompiled.ReplaceFixture do
     debug_info? = Keyword.get(opts, :debug_info, true)
     build_mods = compile(Path.join(build, "ebin"), dir, app, vsn, sources, debug_info?)
     extra = compile(Path.join(build, "ebin"), dir, app, vsn, Keyword.get(opts, :build_only, []))
-    write_app(build, app, vsn, build_mods ++ extra)
+    write_app(build, app, vsn, build_mods ++ extra, opts[:mod])
 
     fw_ebin = Path.join(firmware, "ebin")
     File.mkdir_p!(fw_ebin)
@@ -66,7 +66,7 @@ defmodule Precompiled.ReplaceFixture do
       end
 
     only = compile(fw_ebin, dir, app, vsn, Keyword.get(opts, :firmware_only, []))
-    write_app(firmware, app, vsn, fw_mods ++ only)
+    write_app(firmware, app, vsn, fw_mods ++ only, opts[:mod])
 
     %{firmware: firmware, build: build, modules: build_mods}
   end
@@ -239,7 +239,7 @@ defmodule Precompiled.ReplaceFixture do
   defp module_name({:__aliases__, _, parts}), do: Module.concat(parts)
   defp module_name(atom) when is_atom(atom), do: atom
 
-  defp write_app(root, app, vsn, modules) do
+  defp write_app(root, app, vsn, modules, mod) do
     File.mkdir_p!(Path.join(root, "ebin"))
 
     props = [
@@ -249,6 +249,8 @@ defmodule Precompiled.ReplaceFixture do
       registered: [],
       applications: [:kernel, :stdlib, :elixir]
     ]
+
+    props = if mod, do: props ++ [mod: {mod, []}], else: props
 
     File.write!(
       Path.join([root, "ebin", "#{app}.app"]),
