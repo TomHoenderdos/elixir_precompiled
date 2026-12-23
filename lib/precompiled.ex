@@ -385,6 +385,7 @@ defmodule Precompiled do
     installed = installed_apps()
 
     with {:ok, absent, skipped} <- MixInstall.present(deps, installed, env.present),
+         {:ok, absent, skipped} <- mix_replacing(absent, skipped, env, installed, merged),
          :ok <- config_ok(mix.config, installed, env),
          {:ok, config} <- install_config(absent, merged) do
       if is_function(merged[:before_put], 0), do: merged[:before_put].()
@@ -403,6 +404,23 @@ defmodule Precompiled do
       end
     else
       {:error, _} = error -> {:refused, error}
+    end
+  end
+
+  # A firmware dep the mode replaces is installed (pinned to the firmware's
+  # version) instead of skipped; install/2's own path then replaces it.
+  defp mix_replacing(absent, skipped, env, installed, merged) do
+    mode = merged[:replace_existing_code]
+    firmware = for {dep, _vsn, :firmware} = s <- skipped, do: {s, {dep.app, dep.req}}
+
+    case Replace.select(Enum.map(firmware, &elem(&1, 1)), env, installed, mode, self()) do
+      {:ok, %{replace: replace}} ->
+        moved = for {{dep, _, _} = s, _} <- firmware, fw = replace[dep.app], do: {s, fw}
+        pinned = for {{dep, _, _}, fw} <- moved, do: %{dep | req: fw.vsn}
+        {:ok, absent ++ pinned, skipped -- Enum.map(moved, &elem(&1, 0))}
+
+      {:error, _} = error ->
+        error
     end
   end
 

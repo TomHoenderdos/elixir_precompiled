@@ -727,6 +727,88 @@ defmodule Precompiled.ReplaceInstallTest do
     )
   end
 
+  describe "mix_install/2" do
+    setup ctx do
+      a = firmware_app(ctx, :rep_a)
+      publish(ctx.fixture, [{:rep_a, a.build}])
+      %{a: a, opts: present(ctx.opts, rep_a: "1.0.0")}
+    end
+
+    test "a firmware dep under the config is replaced, not skipped", %{opts: opts, a: a} do
+      put_device_env(replace_existing_code: :stripped_only)
+      assert :ok = Precompiled.mix_install([:rep_a], opts)
+      assert Loader.replacement(:rep_a) != nil
+      assert from_store?(a, opts)
+      assert started?(:rep_a)
+    end
+
+    test "without the option the firmware dep is skipped as before", %{opts: opts, a: a} do
+      assert :ok = Precompiled.mix_install([:rep_a], opts)
+      assert Loader.replacement(:rep_a) == nil
+      assert from_firmware?(a)
+    end
+
+    test "the call option overrides the config", %{opts: opts} do
+      put_device_env(replace_existing_code: :yes)
+      assert :ok = Precompiled.mix_install([:rep_a], opts ++ [replace_existing_code: :no])
+      assert Loader.replacement(:rep_a) == nil
+
+      assert :ok = Precompiled.mix_install([:rep_a], opts)
+      assert Loader.replacement(:rep_a) != nil
+    end
+
+    test "a bad value is refused", %{opts: opts} do
+      assert_raise Precompiled.InstallError, fn ->
+        Precompiled.mix_install([:rep_a], opts ++ [replace_existing_code: :never])
+      end
+    end
+
+    test "an in-use firmware app is refused with in_use, even with force:", %{opts: opts, a: a} do
+      mod = a.mod
+      pid = spawn(fn -> mod.loop() end)
+      wait_in(pid, {mod, :loop, 0})
+
+      error =
+        assert_raise Precompiled.InstallError, fn ->
+          Precompiled.mix_install([:rep_a], opts ++ [replace_existing_code: :yes, force: true])
+        end
+
+      assert error.reason == {:in_use, mod, [pid]}
+      assert Loader.replacement(:rep_a) == nil
+      assert from_firmware?(a)
+      assert started?(:rep_a)
+      send(pid, :stop)
+    end
+
+    test "a notebook evaluator inside the app gets replace_protected :caller", %{
+      opts: opts,
+      a: a
+    } do
+      master = :application_controller.get_master(:rep_a)
+      proxy = spawn(fn -> receive(do: (:stop -> :ok)) end)
+      Process.group_leader(proxy, master)
+      test = self()
+
+      spawn(fn ->
+        Process.group_leader(self(), proxy)
+
+        result =
+          try do
+            Precompiled.mix_install([:rep_a], opts ++ [replace_existing_code: :yes])
+          rescue
+            e in Precompiled.InstallError -> {:error, e.reason}
+          end
+
+        send(test, {:result, result})
+      end)
+
+      assert_receive {:result, {:error, {:replace_protected, :rep_a, :caller}}}, 10_000
+      send(proxy, :stop)
+      assert Loader.replacement(:rep_a) == nil
+      assert from_firmware?(a)
+    end
+  end
+
   # A plain new app.
   defp new_build(%{tmp_dir: dir, fixture: f}, app) do
     mod = Module.concat(["New#{System.unique_integer([:positive])}"])

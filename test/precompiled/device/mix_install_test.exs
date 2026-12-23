@@ -112,6 +112,11 @@ defmodule Precompiled.Device.MixInstallTest do
                {:ok, @defaults, [dir: "/data/x", quiet: true, max_closure: 3]}
     end
 
+    test "replace_existing_code: is a call option" do
+      assert MixInstall.options([replace_existing_code: :yes], "1.20.3") ==
+               {:ok, @defaults, [replace_existing_code: :yes]}
+    end
+
     test "honours config:, start_applications: and verbose:" do
       config = [demo: [key: 1], other: []]
 

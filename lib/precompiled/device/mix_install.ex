@@ -231,7 +231,8 @@ defmodule Precompiled.Device.MixInstall do
   # requirement (any version when none is given), and the rest, to
   # install. An app this library loaded in this VM (`active`) is looked at
   # before the firmware's apps (Device.Env's `present`, which lists it too).
-  # A version that misses is an error: nothing present is ever replaced.
+  # A version that misses is an error; a firmware dep that replace_existing_code
+  # replaces is moved out of `skipped` by Precompiled, not here.
   # "Meets" is Version.match?/2, as Mix checks a dep it already has. OTP
   # writes x.y.0 as x.y and x.0.0 as x, so those read padded; any other
   # version Version cannot read (OTP's four parts, 11.7.8.1) is checked
