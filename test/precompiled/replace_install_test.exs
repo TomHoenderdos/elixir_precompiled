@@ -386,6 +386,24 @@ defmodule Precompiled.ReplaceInstallTest do
       assert {:error, {:not_installed, :rep_a}} = Precompiled.uninstall(:rep_a, store(opts))
     end
 
+    test "uninstall restores a replaced app that a store install needs, without cascade:",
+         %{opts: opts, a: a} = ctx do
+      user =
+        publish_app(ctx.fixture, Path.join(ctx.tmp_dir, "rep_user"), :rep_user, "1.0.0",
+          deps: [rep_a: a.build]
+        )
+
+      on_exit(fn -> drop(:rep_user, ctx.tmp_dir) end)
+      publish(ctx.fixture, [{:rep_a, a.build}, {:rep_user, user}])
+      assert {:ok, [_]} = Precompiled.install(:rep_a, opts ++ [replace_existing_code: :yes])
+      assert {:ok, [%{app: :rep_user}]} = Precompiled.install(:rep_user, opts)
+
+      assert :ok = Precompiled.uninstall(:rep_a, store(opts))
+      assert from_firmware?(a)
+      assert started?(:rep_a)
+      assert started?(:rep_user)
+    end
+
     test "uninstall of a replaced app in use refuses without force: and restores with it", %{
       opts: opts,
       a: a

@@ -1997,10 +1997,13 @@ defmodule Precompiled do
   end
 
   # Other installs, loaded here, whose loaded .app (verified bytes, in
-  # memory) needs `app`.
+  # memory) needs `app`. A restore brings back the same version: none.
   defp dependants(app, entries, dir, opts, seen) do
+    restore? = Loader.replacement(app) != nil
+
     users =
       for e <- entries,
+          not restore?,
           e.app != app,
           loaded?(e),
           app in needed_apps(e.app),
