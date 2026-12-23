@@ -9,6 +9,21 @@ jobs:
   qemu:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    # qemu: the install suite on a plain dev firmware. qemu_replace: the
+    # replace suite on a prod firmware with the apps it replaces and a
+    # tree-shaken CircularBuffer (integration/device/README.md).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: qemu
+            mix_env: dev
+            fixture: ""
+            shake: ""
+          - suite: qemu_replace
+            mix_env: prod
+            fixture: replace
+            shake: CircularBuffer.max_size/1
     steps:
       - uses: actions/checkout@v7
       - uses: erlef/setup-beam@v1
@@ -46,6 +61,9 @@ jobs:
         working-directory: integration/device/fixture
         env:
           MIX_TARGET: qemu_aarch64
+          MIX_ENV: ${{ matrix.mix_env }}
+          DEVICE_FIXTURE: ${{ matrix.fixture }}
+          DEVICE_SHAKE: ${{ matrix.shake }}
         run: |
           mix deps.get
           mix firmware
@@ -57,13 +75,15 @@ jobs:
         working-directory: integration/device
         env:
           DEVICE_TEST_SSH_WAIT_MS: "1800000"
+          DEVICE_TEST_MIX_ENV: ${{ matrix.mix_env }}
+          SUITE: ${{ matrix.suite }}
         run: |
           mix deps.get
-          mix test --only qemu
+          mix test --only "$SUITE"
       - name: qemu log
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: qemu-log
+          name: qemu-log-${{ matrix.suite }}
           path: integration/device/_qemu/qemu.log
           if-no-files-found: ignore
