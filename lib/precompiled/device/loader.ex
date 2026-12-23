@@ -18,7 +18,7 @@ defmodule Precompiled.Device.Loader do
   # in-use check sees the same name. The release's own code always wins a
   # lookup.
   #
-  # Conflicts (6.2). activate/5 never replaces: an app that is already
+  # Conflicts (6.2). activate/5 never replaces (replace/3 does): an app that is already
   # present, a module that is loaded, or a module the code path already
   # resolves is refused, both by conflicts/3 and again by activate/5.
   #

@@ -26,8 +26,9 @@ defmodule Precompiled do
   and the loaded apps as they were. The store is a cache and may change
   before a later step fails: least recently used entries can be evicted
   for room, and builds that verified and were committed stay in it,
-  unloaded, for a later call. Nothing is compiled, nothing unsigned is
-  loaded, and nothing already present is replaced.
+  unloaded, for a later call. Nothing is compiled and nothing unsigned is
+  loaded. An app the firmware has is replaced only when you ask for it with
+  `replace_existing_code`, and only by the build of the same version.
 
   It is available by default. Nothing runs on its own: only someone with a
   shell on the device calls it. The files stay in the store across reboots
@@ -66,6 +67,7 @@ defmodule Precompiled do
   | `:dir` | `/data/precompiled` | The store. Its trust state lives in `DIR/.trust`: a call with another `:dir` gets its own trust state (root chain and sequence floors), starting again from the shipped root. |
   | `:start` | `true` | Start the installed apps (`:temporary`) after loading them. |
   | `:closure` | `true` | Install absent runtime dependencies. An optional one (in the `.app`'s `optional_applications` or marked optional in the build's `declared`) is installed only when it is in the request, as in `install([:axon, :kino])`; otherwise the build installs without it and a line names it, and a build locked without it is preferred. `false` refuses with `{:needs, [...]}` instead. |
+  | `:replace_existing_code` | `:no` | Replace a requested app the firmware has with the portal build of the same version: `:no`, `:yes`, `:stripped_only`, `:missing_docs` or `:missing_debug` (see "Replacing a firmware app" in the device guide). A call value wins over the firmware's config. Any other value is `{:bad_option, :replace_existing_code}`. |
   | `:max_closure`, `:max_bytes` | 25, 64 MB | Bounds on the apps of one call and on the store's size. |
   | `:max_document_bytes` | 32 MB | Bound on the store's document cache (see Cache), counted apart from `:max_bytes`, so the store can take both; `0` keeps no documents. |
   | `:dry_run` | `false` | Select and plan, verify the trust chain, fetch the manifests and `.app` files only. Returns the plan, whose `transfer` says what it fetched and reused. It writes no entry, staging dir, document or eviction: only the trust state in `DIR/.trust`, and the store dir and its marker when they do not exist yet. |
@@ -97,8 +99,8 @@ defmodule Precompiled do
   Both are read from the firmware's config only: a call can neither pass,
   widen nor clear them. The same config may set the defaults of `source`,
   `content`, `root`, `cacerts_path`, `deadline_seconds`, `dir`,
-  `max_bytes`, `max_document_bytes`, `max_closure`, `start`, `closure` and
-  `quiet`; any other key there is ignored.
+  `max_bytes`, `max_document_bytes`, `max_closure`, `start`, `closure`,
+  `replace_existing_code` and `quiet`; any other key there is ignored.
 
   An online call does not wait for NTP: it goes ahead with the clock as it
   is, and the batch's own time checks (expiry, a future issue time, a
@@ -130,7 +132,18 @@ defmodule Precompiled do
         got furthest;
       * `{:needs, [{app, vsn}]}`, with `closure: false`;
       * `{:not_allowed, app}`;
-      * `{:already_present, app, vsn}`;
+      * `{:already_present, app, vsn}`, the firmware has it and the mode does
+        not replace it (or the version asked for is not the firmware's);
+      * `{:replace_protected, app, :otp | :elixir | :installer | :caller}`, an
+        app that is never replaced: OTP's, Elixir's, this library's, or the
+        one the call runs in;
+      * `{:code_differs, app, mod}`, a selective mode found a firmware
+        module whose code differs without being a reduced copy of the
+        build's (only `:yes` replaces it);
+      * `{:replace_failed, app, why}`, the swap failed and the firmware code
+        was restored;
+      * `{:restore_failed, app, why}`, the restore failed too: reboot to
+        restore the firmware code;
       * `{:module_loaded | :module_conflict, mod, path}`;
       * `{:noexec, mount}`;
       * `{:conflict, app, [vsn]}`, two versions of one app in one call;
@@ -290,8 +303,8 @@ defmodule Precompiled do
 
     * A dep the device has, in its firmware or installed earlier in this
       VM, is skipped when its version meets the requirement (any version
-      when none is given). Another version raises: nothing present is
-      replaced. OTP's versions read as OTP shortens them (`10.4` is
+      when none is given). Another version raises, unless
+      `replace_existing_code` replaces the dep at the firmware's version. OTP's versions read as OTP shortens them (`10.4` is
       `10.4.0`); a four-part one (`11.7.8.1`) is checked against no
       requirement.
     * Everything else installs in one `install/2` call, so its closure,
@@ -329,7 +342,8 @@ defmodule Precompiled do
   `:dir`, `:quiet`, ...), except `:dry_run`, `:report` and `:start`, which
   raise. The firmware's `:device` config applies as for `install/2`, but
   for its `start` default: `start_applications:` decides, as in
-  `Mix.install/2`. A call refused before it installs records that no
+  `Mix.install/2`. `replace_existing_code:` works as for `install/2`, from
+  the call or the config; `force:` is accepted and ignored. A call refused before it installs records that no
   install ran, as `install/2` does, for `report/1`.
   """
   @spec mix_install([term()], keyword()) :: :ok
@@ -558,6 +572,11 @@ defmodule Precompiled do
   need it, unless `cascade: true` (which unloads them first). Refuses
   `{:in_use, mod, pids}` while other processes run its code, unless
   `force: true`.
+
+  An app that replaced a firmware app is restored instead: its store
+  modules are dropped and the firmware's code loads and starts again, with
+  the start type it had, and `remove: true` then deletes the store entry.
+  Nothing restores it at boot: a reboot brings the firmware code back.
 
   "In use" means code: processes running the app's modules, as
   `:code.soft_purge/1` sees them. Data is not detected: an open NIF

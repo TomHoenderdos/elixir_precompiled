@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* `replace_existing_code: :no | :yes | :stripped_only | :missing_docs | :missing_debug` (default `:no`), in `config :precompiled, :device` or as an option of `install/2` and `mix_install/2`, replaces a firmware app with the portal build of the same version, so a stripped or tree-shaken firmware copy gets its docs, debug info or functions back; `uninstall/2` restores the firmware code and a reboot always does. New reasons: `{:replace_protected, app, why}`, `{:code_differs, app, mod}`, `{:replace_failed, app, why}`, `{:restore_failed, app, why}`; `Precompiled.Installed` has role `:replacement`. `install/2` has no `force:`; `mix_install/2` ignores Mix's.
+
 ## v0.10.6 - 2026-11-30
 
 * `Precompiled.MixShim.define/0` defines the `Mix` module a runtime with no Mix, such as Nerves
