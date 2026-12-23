@@ -38,6 +38,30 @@ defmodule Precompiled.Device.LoaderReplaceTest do
   end
   """
 
+  @proto """
+  defprotocol RepApp.Proto do
+    def go(x)
+  end
+
+  defimpl RepApp.Proto, for: Atom do
+    def go(_), do: :went
+  end
+  """
+
+  # RepApp.Proto consolidated for `types` from the build's beam (it has
+  # the debug info consolidation reads), in a consolidated dir ahead of
+  # everything on the peer's path, as a release has it.
+  defp consolidate(peer, dir, pair, types) do
+    consolidated = Path.join([dir, "rel", "consolidated"])
+    File.mkdir_p!(consolidated)
+    true = rpc(peer, :code, :add_patha, [ebin(pair.build)])
+    {:ok, bin} = rpc(peer, Protocol, :consolidate, [RepApp.Proto, types])
+    true = rpc(peer, :code, :del_path, [ebin(pair.build)])
+    File.write!(Path.join(consolidated, "Elixir.RepApp.Proto.beam"), bin)
+    true = rpc(peer, :code, :add_patha, [String.to_charlist(consolidated)])
+    consolidated
+  end
+
   setup ctx do
     {peer, _node} =
       if ctx[:peer_mode] == :interactive,
@@ -398,6 +422,70 @@ defmodule Precompiled.Device.LoaderReplaceTest do
         assert {:ok, _} = call(peer, :replace, [:rep_app, pair.build, opts])
         assert rpc(peer, RepApp.Proto, :go, [:a]) == :went
         assert loaded_from(peer, RepApp.Proto) == Path.join(consolidated, beam)
+      end
+
+      test "an impl the consolidated protocol lists gives no dispatch warning", %{
+        peer: peer,
+        tmp_dir: dir
+      } do
+        pair = ReplaceFixture.pair(dir, :rep_app, "1.0.0", [@main, @proto], firmware: :stripped)
+        consolidate(peer, dir, pair, [Atom])
+        :ok = boot(peer, pair, :rep_app)
+        assert rpc(peer, Protocol, :consolidated?, [RepApp.Proto])
+
+        opts = replace_opts(peer, :rep_app, pair)
+        assert opts[:firmware].kept == [RepApp.Proto]
+        assert {:ok, %{warnings: []}} = call(peer, :replace, [:rep_app, pair.build, opts])
+        assert rpc(peer, RepApp.Proto, :go, [:a]) == :went
+      end
+
+      test "an impl the consolidated protocol does not list gives the dispatch warning", %{
+        peer: peer,
+        tmp_dir: dir
+      } do
+        pair = ReplaceFixture.pair(dir, :rep_app, "1.0.0", [@main, @proto], firmware: :stripped)
+        consolidate(peer, dir, pair, [])
+        :ok = boot(peer, pair, :rep_app)
+
+        opts = replace_opts(peer, :rep_app, pair)
+
+        assert {:ok, %{warnings: warnings}} =
+                 call(peer, :replace, [:rep_app, pair.build, opts])
+
+        assert warnings == [
+                 "RepApp.Proto impl for Atom is not dispatched: " <>
+                   "protocols are consolidated in this release"
+               ]
+      end
+
+      test "a kept protocol that cannot load refuses the replace before anything changes", %{
+        peer: peer,
+        tmp_dir: dir
+      } do
+        pair =
+          ReplaceFixture.pair(dir, :rep_app, "1.0.0", [@main, @helper, @sup, @proto],
+            firmware: :stripped,
+            mod: RepApp.Sup
+          )
+
+        consolidated = consolidate(peer, dir, pair, [Atom])
+        :ok = boot(peer, pair, :rep_app)
+        master = rpc(peer, :application_controller, :get_master, [:rep_app])
+        assert is_pid(master)
+        rpc(peer, :code, :purge, [RepApp.Proto])
+        true = rpc(peer, :code, :delete, [RepApp.Proto])
+        rpc(peer, :code, :purge, [RepApp.Proto])
+
+        opts = replace_opts(peer, :rep_app, pair)
+        File.rm!(Path.join(consolidated, "Elixir.RepApp.Proto.beam"))
+
+        assert {:error, {:replace_failed, :rep_app, {:kept_load_failed, RepApp.Proto, :enoent}}} =
+                 call(peer, :replace, [:rep_app, pair.build, opts])
+
+        # Never stopped: the same application master.
+        assert rpc(peer, :application_controller, :get_master, [:rep_app]) == master
+        assert loaded_from(peer, RepApp) =~ pair.firmware
+        refute code_path?(peer, pair.build)
       end
 
       test "a :permanent app stays :permanent; a loaded-not-started app stays not started", %{

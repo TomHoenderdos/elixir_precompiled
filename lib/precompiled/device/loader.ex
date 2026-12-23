@@ -504,14 +504,23 @@ defmodule Precompiled.Device.Loader do
   defp protocol_warnings(modules) do
     for mod <- modules,
         Code.ensure_loaded?(mod) and function_exported?(mod, :__impl__, 1),
-        proto <- [mod.__impl__(:protocol)],
-        consolidated?(proto) do
-      "#{inspect(proto)} impl for #{inspect(mod.__impl__(:for))} is not dispatched: " <>
+        proto = mod.__impl__(:protocol),
+        type = mod.__impl__(:for),
+        consolidated?(proto) and not listed?(proto, type) do
+      "#{inspect(proto)} impl for #{inspect(type)} is not dispatched: " <>
         "protocols are consolidated in this release"
     end
   end
 
   defp consolidated?(proto), do: Code.ensure_loaded?(proto) and Protocol.consolidated?(proto)
+
+  # A type the consolidation listed dispatches to its impl module by name.
+  defp listed?(proto, type) do
+    case proto.__protocol__(:impls) do
+      {:consolidated, types} -> type in types
+      _ -> false
+    end
+  end
 
   ## Replacement
 
@@ -582,7 +591,8 @@ defmodule Precompiled.Device.Loader do
     with :ok <- firmware_files(app, fw, dropped),
          :ok <- foreign(props[:modules], fw.modules, ebin),
          :ok <- path_free(ebin),
-         :ok <- in_use(app, Enum.uniq(dropped ++ loads)) do
+         :ok <- in_use(app, Enum.uniq(dropped ++ loads)),
+         :ok <- load_kept(app, fw) do
       {:ok,
        %{
          kind: :replacement,
@@ -609,6 +619,22 @@ defmodule Precompiled.Device.Loader do
       nil -> :ok
       mod -> {:error, {:replace_failed, app, {:no_firmware_file, mod}}}
     end
+  end
+
+  # An unloaded kept protocol would otherwise autoload from the store's ebin.
+  defp load_kept(app, fw) do
+    Enum.reduce_while(fw.kept, :ok, fn mod, :ok ->
+      file = fw.files[mod]
+
+      with false <- :code.is_loaded(mod),
+           {:ok, bin} <- File.read(file),
+           {:module, ^mod} <- :code.load_binary(mod, file, bin) do
+        {:cont, :ok}
+      else
+        {:file, _} -> {:cont, :ok}
+        {:error, why} -> {:halt, {:error, {:replace_failed, app, {:kept_load_failed, mod, why}}}}
+      end
+    end)
   end
 
   defp path_free(ebin) do
@@ -662,7 +688,6 @@ defmodule Precompiled.Device.Loader do
 
     with :ok <- stop_app(app),
          :ok <- stage(opts, :stopped),
-         :ok <- load_kept(rec.firmware, rec.kept),
          :ok <- add_patha(rec.ebin),
          :ok <- stage(opts, :path_added),
          :ok <- Enum.each(rec.dropped, &drop/1),
@@ -720,22 +745,6 @@ defmodule Precompiled.Device.Loader do
       {:error, {:not_loaded, ^app}} -> :ok
       {:error, why} -> {:error, {:stop_failed, app, why}}
     end
-  end
-
-  # An unloaded kept protocol would otherwise autoload from the store's ebin.
-  defp load_kept(fw, kept) do
-    Enum.reduce_while(kept, :ok, fn mod, :ok ->
-      file = fw.files[mod]
-
-      with false <- :code.is_loaded(mod),
-           {:ok, bin} <- File.read(file),
-           {:module, ^mod} <- :code.load_binary(mod, file, bin) do
-        {:cont, :ok}
-      else
-        {:file, _} -> {:cont, :ok}
-        {:error, why} -> {:halt, {:error, {:kept_load_failed, mod, why}}}
-      end
-    end)
   end
 
   defp add_patha(ebin) do

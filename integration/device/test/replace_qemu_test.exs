@@ -76,6 +76,8 @@ defmodule DeviceQemuReplaceTest do
     assert v =~ "{:ok, [%Precompiled.Installed{app: :circular_buffer"
     assert v =~ "role: :replacement"
     assert out =~ line("circular_buffer 1.1.0", "REPLACED", "stripped_only: stripped 3, shaken 1")
+    # The release consolidated these impls: they are dispatched.
+    refute out =~ "is not dispatched"
 
     assert value(":code.which(CircularBuffer)") ==
              ~s|~c"#{@store}/circular_buffer-1.1.0/ebin/Elixir.CircularBuffer.beam"|
@@ -134,6 +136,7 @@ defmodule DeviceQemuReplaceTest do
 
     assert v =~ "{:ok, [%Precompiled.Installed{app: :circuits_gpio"
     assert out =~ line("circuits_gpio 2.3.1", "REPLACED", "yes: ")
+    refute out =~ "is not dispatched"
 
     assert out =~
              line(
