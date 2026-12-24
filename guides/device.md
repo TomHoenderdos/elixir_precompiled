@@ -528,7 +528,7 @@ Any other value is `{:error, {:bad_option, :replace_existing_code}}`.
 - When a selective mode finds nothing to add, the app is kept and the call
   goes on: `recon 2.5.6  KEEP  firmware copy already has what the build has`.
 - Never replaced: OTP's apps, Elixir's apps, the apps this library runs
-  on or reads (itself, its runtime closure, `castore`, `nerves`,
+  on or reads (itself, its runtime closure, `castore`,
   `nerves_runtime`, `nerves_time`), and the app the call runs in or whose
   code the calling process runs:
   `{:error, {:replace_protected, app, :otp | :elixir | :installer | :caller}}`.

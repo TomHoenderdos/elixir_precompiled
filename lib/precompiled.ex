@@ -135,7 +135,7 @@ defmodule Precompiled do
         not replace it (or the version asked for is not the firmware's);
       * `{:replace_protected, app, :otp | :elixir | :installer | :caller}`, an
         app that is never replaced: OTP's, Elixir's, one this library runs
-        on or reads (itself, its runtime closure, `castore`, `nerves`,
+        on or reads (itself, its runtime closure, `castore`,
         `nerves_runtime`, `nerves_time`), or the one the call runs in or
         whose code the calling process runs;
       * `{:code_differs, app, mod}`, a selective mode found a firmware
