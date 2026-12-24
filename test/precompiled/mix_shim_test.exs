@@ -99,16 +99,8 @@ defmodule Precompiled.MixShimTest do
       :ok = rpc(peer, System, :put_env, ["PRECOMPILED_HOME", ""])
       assert rpc(peer, Mix, :install_project_dir, []) == "/data/precompiled"
 
-      # A config the cache home cannot be read from: with no :precompiled
-      # env, the old `config :nerves, :precompiled` is read, and this one
-      # makes Precompiled.Config raise.
-      :ok = rpc(peer, Application, :put_env, [:nerves, :precompiled, :bad])
-      assert catch_error(rpc(peer, Precompiled.Config, :configured_home, []))
-      assert rpc(peer, Mix, :install_project_dir, []) == "/data/precompiled"
-      :ok = rpc(peer, Application, :delete_env, [:nerves, :precompiled])
-
       # No home at all: no home variable, no user cache dir.
-      for var <- ["PRECOMPILED_HOME", "NERVES_PRECOMPILED_HOME", "HOME", "XDG_CACHE_HOME"],
+      for var <- ["PRECOMPILED_HOME", "HOME", "XDG_CACHE_HOME"],
           do: :ok = rpc(peer, System, :delete_env, [var])
 
       assert rpc(peer, Precompiled.Config, :configured_home, []) == nil

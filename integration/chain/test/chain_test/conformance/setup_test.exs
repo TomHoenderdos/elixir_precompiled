@@ -40,7 +40,7 @@ defmodule ChainTest.Conformance.SetupTest do
     assert why =~ "boom"
   end
 
-  test "state_dir/3 names the client's state dir: source and the root's first root key",
+  test "state_dir/3 names the client's state dir: source and the root's one root key",
        %{tmp_dir: tmp} do
     key = Signed.key()
     root = Path.join(tmp, "root.json")
@@ -55,5 +55,35 @@ defmodule ChainTest.Conformance.SetupTest do
     # The client trims a trailing slash off its source.
     assert Setup.state_dir(tmp, "http://127.0.0.1:9/", root) == {:ok, expected}
     assert {:error, _} = Setup.state_dir(tmp, "http://127.0.0.1:9", Path.join(tmp, "absent"))
+  end
+
+  test "state_dir/3 takes the smallest root key id, whatever the listed order", %{tmp_dir: tmp} do
+    [small, big] = Enum.sort_by([Signed.key(), Signed.key()], &Signed.keyid/1)
+
+    entry = fn {pub, _} = k ->
+      {Signed.keyid(k),
+       %{"type" => "ed25519", "public" => Base.url_encode64(pub, padding: false)}}
+    end
+
+    payload =
+      JSON.encode!(%{
+        "version" => 1,
+        "expires" => DateTime.to_iso8601(DateTime.add(DateTime.utc_now(), 365, :day)),
+        "keys" => Map.new([small, big], entry),
+        "roles" => %{
+          "root" => %{"keyids" => [Signed.keyid(big), Signed.keyid(small)], "threshold" => 1},
+          "batch" => %{"keyids" => [Signed.keyid(small)], "threshold" => 1}
+        }
+      })
+
+    root = Path.join(tmp, "root.json")
+    File.write!(root, Signed.envelope(payload, [big]))
+
+    hash =
+      :crypto.hash(:sha256, "http://127.0.0.1:9|" <> Signed.keyid(small))
+      |> Base.encode16(case: :lower)
+
+    assert Setup.state_dir(tmp, "http://127.0.0.1:9", root) ==
+             {:ok, Path.join(tmp, binary_part(hash, 0, 16))}
   end
 end

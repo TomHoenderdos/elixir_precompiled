@@ -31,6 +31,7 @@ defmodule Precompiled.ClosestBuildTest do
         system: {"nerves_system_rpi4", "1.31.0"},
         elixir: "1.20.3",
         otp: "29",
+        otp_full: "29.0",
         dep_env: "prod",
         config: fn _app, _path -> :error end,
         env_closure: [:decimal, :spark]
@@ -45,6 +46,7 @@ defmodule Precompiled.ClosestBuildTest do
       %{
         "elixir" => "1.20.3",
         "otp" => "29",
+        "otp_compiler" => "29.0",
         "dep_env" => "prod",
         "system_version" => nil,
         "run_id" => "r",
@@ -77,8 +79,10 @@ defmodule Precompiled.ClosestBuildTest do
 
   defp doc(builds, closure \\ []),
     do: %{
-      "format" => 2,
-      "versions" => %{"3.5.2" => %{"builds" => builds, "builds_closure" => closure}}
+      "format" => 3,
+      "versions" => %{
+        "3.5.2" => %{"builds" => builds ++ Enum.map(closure, &Map.put(&1, "closure_only", true))}
+      }
     }
 
   describe "a miss names the closest build" do
@@ -142,12 +146,15 @@ defmodule Precompiled.ClosestBuildTest do
       assert r.closest == "#{short(e)}: Elixir 1.20.3/OTP 28"
     end
 
-    test "with no env closure the lock decides the difference" do
+    # The lock cannot stand in for an unknown closure, so the label names no
+    # closure difference: the build lacks decimal, which the lock declares.
+    test "with no env closure every build misses; its label names no closure" do
       e = pe(build(%{"deps" => @spark_dep}))
       {:miss, r} = Match.select_reason(doc([e]), ctx(env_closure: nil))
 
-      assert r.code == :closure_without
-      assert r.closest =~ "closure -decimal"
+      assert r.code == :closure_unknown
+      assert String.starts_with?(r.closest, short(e) <> ":")
+      refute r.closest =~ "closure"
     end
 
     test "no build for this version or system names none" do

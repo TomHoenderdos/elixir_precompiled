@@ -82,26 +82,30 @@ defmodule ChainTest.Conformance.Setup do
   @doc """
   The client's state dir for `source` and the shipped root at `root_path`
   under `home`, named as the client names it (`Precompiled.Trust.state_dir/2`):
-  the first 16 hex digits of sha256 of `"<source>|<first root-role key id>"`,
+  the first 16 hex digits of sha256 of `"<source>|<smallest root-role key id>"`,
   the source without a trailing `/`.
   """
   @spec state_dir(Path.t(), String.t(), Path.t()) :: {:ok, Path.t()} | {:error, String.t()}
   def state_dir(home, source, root_path) do
-    with {:ok, keyid} <- first_root_keyid(root_path) do
+    with {:ok, keyid} <- smallest_root_keyid(root_path) do
       hash = :crypto.hash(:sha256, String.trim_trailing(source, "/") <> "|" <> keyid)
       {:ok, Path.join(home, binary_part(Base.encode16(hash, case: :lower), 0, 16))}
     end
   end
 
-  # As the client: a root whose payload names no root key gives "".
-  defp first_root_keyid(root_path) do
+  # As the client: the smallest root-role key id; a root whose payload
+  # names no root key gives "".
+  defp smallest_root_keyid(root_path) do
     with {:ok, body} <- File.read(root_path),
          {:ok, %{"payload" => p}} when is_binary(p) <- JSON.decode(body),
          {:ok, payload} <- Base.url_decode64(p, padding: false),
          {:ok, root} <- JSON.decode(payload) do
       case root do
-        %{"roles" => %{"root" => %{"keyids" => [id | _]}}} when is_binary(id) -> {:ok, id}
-        _ -> {:ok, ""}
+        %{"roles" => %{"root" => %{"keyids" => ids}}} when is_list(ids) ->
+          {:ok, ids |> Enum.filter(&is_binary/1) |> Enum.min(fn -> "" end)}
+
+        _ ->
+          {:ok, ""}
       end
     else
       {:error, why} when is_atom(why) -> {:error, "#{root_path}: #{:file.format_error(why)}"}

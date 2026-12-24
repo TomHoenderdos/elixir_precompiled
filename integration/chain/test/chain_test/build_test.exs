@@ -136,6 +136,24 @@ defmodule ChainTest.BuildTest do
   end
 
   describe "client_config" do
+    # The client reads clock_offset_seconds only when it is built in its own
+    # test env; built in :prod, a case's clock offset would be 0.
+    test "the fixture builds the client with env: :test, so a clock offset takes effect" do
+      mix_exs = Path.join(ChainTest.CLI.root(), "fixture/mix.exs")
+      {:ok, ast} = mix_exs |> File.read!() |> Code.string_to_quoted()
+
+      {_, found} =
+        Macro.prewalk(ast, [], fn
+          {:{}, _, [:precompiled | _]} = node, acc -> {node, [node | acc]}
+          {:precompiled, opts} = node, acc when is_list(opts) -> {node, [opts | acc]}
+          node, acc -> {node, acc}
+        end)
+
+      assert [opts] = found
+      assert opts[:path] == "../../.."
+      assert opts[:env] == :test
+    end
+
     defp client_run(ctx, extra) do
       copy = Path.join(ctx.tmp, "client.exs")
       grab = "[ -n \"$CHAIN_CLIENT_CONFIG\" ] && cp \"$CHAIN_CLIENT_CONFIG\" '#{copy}'\n"
@@ -336,7 +354,6 @@ defmodule ChainTest.BuildTest do
       env_in = %{"PRECOMPILED_ROOT" => "/a/root.json"}
       {env, _} = client_run(ctx, %{client_env: env_in})
       assert env =~ ~r/^PRECOMPILED_ROOT=\/a\/root.json$/m
-      refute env =~ ~r/^NERVES_PRECOMPILED_ROOT=/m
     end
 
     test "every allowed name not given is unset, even when the caller has it", ctx do
@@ -366,8 +383,8 @@ defmodule ChainTest.BuildTest do
       end
     end
 
-    test "the allowed names are the two root-path ones only" do
-      assert Build.client_env_names() == ["PRECOMPILED_ROOT", "NERVES_PRECOMPILED_ROOT"]
+    test "the allowed name is the root-path one only" do
+      assert Build.client_env_names() == ["PRECOMPILED_ROOT"]
     end
   end
 

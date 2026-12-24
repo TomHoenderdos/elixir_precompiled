@@ -3,44 +3,49 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 defmodule Precompiled.Config do
-  @moduledoc """
-  The client's configuration. The source defaults to the official API,
-  `https://compatibility.nerves-project.org/api/precompiled`, checked
-  against the root this library ships; `config :precompiled, source: url`
-  and `root: path` replace them, and `content: [url]` adds mirrors, in the
-  project's config only: no option, call or environment variable can,
-  since a source or mirror learns which dependencies a project has and a
-  root decides whose builds it runs.
-  `except: [dep, ...]` skips dependencies; `Precompiled.Host.install/2`
-  takes `:except` and `:home` as options.
-
-  Environment variables: `PRECOMPILED=0` disables a run;
-  `PRECOMPILED_HOME` moves the cache; `PRECOMPILED_OFFLINE=1`
-  is offline mode (below); `PRECOMPILED_CACERTS_PATH` (else
-  `HEX_CACERTS_PATH`) names a CA bundle that replaces the OS store;
-  `PRECOMPILED_DEBUG=1` prints why each dependency was not a
-  candidate.
-
-  Also: `deadline_seconds:` (default 300) bounds a whole run, after which
-  every dependency still waiting compiles from source; `root_check_seconds:`
-  (default 3600) is how often the served root is fetched; `content: [url]`
-  names CDN or mirror origins the files may come from (https only);
-  `cache_max_mb:` (default 4096) bounds the download cache, least recently
-  used entries going first (checked at most once a day);
-  `fetch_retry_waits_ms:` (default `[500, 2000]`) are the waits before each
-  retry of a request that failed transiently (a 500, 502, 503 or 504, a
-  refused, closed or timed-out connection), `[]` never retrying.
-  `PRECOMPILED_OFFLINE=1` makes no request: the last verified batch
-  and the cache only, and only while that batch is still fresh.
-
-  `host_native: true` (default false) opts the project in to host-native
-  builds: on a Linux glibc host (x86_64 or aarch64) that is not a Nerves
-  target, a dependency with native code no other build serves may install
-  a build made for this machine's triple, beams and `priv` libraries
-  together. Such a build is ABI-compatible with this machine, not the
-  bytes Mix would compile here, hence the opt-in. Under `Mix.install/2`:
-  `config: [precompiled: [host_native: true]]`.
-  """
+  @moduledoc false
+  # The client's configuration. The source defaults to the official API,
+  # `https://compatibility.nerves-project.org/api/precompiled`, checked
+  # against the root this library ships; `config :precompiled, source: url`
+  # and `root: path` replace them, and `content: [url]` adds mirrors, in the
+  # project's config only: no option, call or environment variable can,
+  # since a source or mirror learns which dependencies a project has and a
+  # root decides whose builds it runs.
+  # `except: [dep, ...]` skips dependencies; `Precompiled.Host.install/2`
+  # takes `:except` and `:home` as options.
+  #
+  # Environment variables: `PRECOMPILED=0` disables a run;
+  # `PRECOMPILED_HOME` moves the cache; `PRECOMPILED_OFFLINE=1`
+  # is offline mode (below); `PRECOMPILED_CACERTS_PATH` (else
+  # `HEX_CACERTS_PATH`) names a CA bundle that replaces the OS store;
+  # `PRECOMPILED_DEBUG=1` prints why each dependency was not a
+  # candidate.
+  #
+  # Also: `deadline_seconds:` (default 300) bounds a whole run, after which
+  # every dependency still waiting compiles from source; `root_check_seconds:`
+  # (default 3600) is how often the served root is fetched; `content: [url]`
+  # names CDN or mirror origins the files may come from (https only);
+  # `cache_max_mb:` (default 4096) bounds the download cache, least recently
+  # used entries going first (checked at most once a day);
+  # `fetch_retry_waits_ms:` (default `[500, 2000]`) are the waits before each
+  # retry of a request that failed transiently (a 500, 502, 503 or 504, a
+  # refused, closed or timed-out connection), `[]` never retrying.
+  # `PRECOMPILED_OFFLINE=1` makes no request: the last verified batch
+  # and the cache only, and only while that batch is still fresh.
+  #
+  # Host-native builds: on a Linux glibc host (x86_64 or aarch64) that is not
+  # a Nerves target, a dependency whose NIF the package downloads at compile
+  # time (rustler_precompiled, elixir_make's cc_precompiler) and no other
+  # build serves may install a build made for this machine's triple, beams
+  # and `priv` libraries together. By default (1.0.0) only exact-origin
+  # builds: their downloader's inputs (the raw system architecture and NIF
+  # version, the `TARGET_*` and force-build variables and config) equal this
+  # machine's and project's, and the archive they unpacked is the one this
+  # project's own checksum file pins, so the files are the bytes the
+  # project's own compile would extract. `host_native: true` also takes the
+  # other host-native builds, which are ABI-compatible with this machine, not
+  # those bytes; `host_native: false` takes none. Under `Mix.install/2`:
+  # `config: [precompiled: [host_native: false]]`.
 
   @type t :: %{
           source: String.t(),
@@ -55,7 +60,7 @@ defmodule Precompiled.Config do
           root_check_seconds: non_neg_integer(),
           cache_max_bytes: non_neg_integer(),
           content_override: [String.t()] | nil,
-          host_native: boolean(),
+          host_native: boolean() | nil,
           fetch_retry_waits_ms: [non_neg_integer()] | nil
         }
 
@@ -130,12 +135,14 @@ defmodule Precompiled.Config do
   def with_host_native(config),
     do: Map.put(config, :host_native, host_native(Keyword.get(app_env(), :host_native)))
 
-  defp host_native(nil), do: false
+  # nil (unset) is the default: exact-origin builds only.
+  defp host_native(nil), do: nil
   defp host_native(b) when is_boolean(b), do: b
 
+  # Fail closed: a value that is no boolean takes no host-native build.
   defp host_native(other) do
     Precompiled.Output.warning(
-      "precompiled: ignoring host_native, not a boolean: #{inspect(other)}"
+      "precompiled: host_native is not a boolean (#{inspect(other)}), so no host-native build"
     )
 
     false
@@ -156,13 +163,18 @@ defmodule Precompiled.Config do
     end
   end
 
-  # Test-only clock skew for the freshness checks. Project config only, never
-  # an environment variable: whoever can edit the project config can already
-  # replace the root, so this adds no new way in.
-  defp clock_offset(n) when is_integer(n), do: n
-  defp clock_offset(_), do: 0
+  # Test-only clock skew for the freshness checks: read from the project
+  # config only when this library is built in its own test env (as
+  # Relocate's relocation_prefix). Built as a dependency, as every project
+  # builds it, it is 0 and no config changes it.
+  if Mix.env() == :test do
+    defp clock_offset(n) when is_integer(n), do: n
+    defp clock_offset(_), do: 0
+  else
+    defp clock_offset(_), do: 0
+  end
 
-  @doc "True when `PRECOMPILED=0`, `PRECOMPILED=false` or `PRECOMPILED=no` (the old `NERVES_PRECOMPILED` works the same)."
+  @doc "True when `PRECOMPILED=0`, `PRECOMPILED=false` or `PRECOMPILED=no`."
   @spec disabled?() :: boolean()
   def disabled?(), do: env_var("") in ["0", "false", "no"]
 
@@ -210,31 +222,13 @@ defmodule Precompiled.Config do
     nil
   end
 
-  @doc "True when `PRECOMPILED_DEBUG` (or the old `NERVES_PRECOMPILED_DEBUG`) is `1`."
+  @doc "True when `PRECOMPILED_DEBUG` is `1`."
   @spec debug?() :: boolean()
   def debug?(), do: env_var("_DEBUG") == "1"
 
-  # The library's own key first; the two names it had before (nerves PR
-  # #1220 and the nerves_precompiled extraction) for one release.
-  defp app_env() do
-    case Application.get_all_env(:precompiled) do
-      [] ->
-        case Application.get_all_env(:nerves_precompiled) do
-          [] -> Application.get_env(:nerves, :precompiled, [])
-          env -> env
-        end
+  defp app_env(), do: Application.get_all_env(:precompiled)
 
-      env ->
-        env
-    end
-  end
-
-  # PRECOMPILED* wins; the NERVES_PRECOMPILED* names are read when
-  # the new one is unset, for one release.
-  defp env_var(suffix) do
-    System.get_env("PRECOMPILED" <> suffix) ||
-      System.get_env("NERVES_PRECOMPILED" <> suffix)
-  end
+  defp env_var(suffix), do: System.get_env("PRECOMPILED" <> suffix)
 
   @doc "The cache home a run would use: `:home`, `PRECOMPILED_HOME`, else the user cache dir; nil when the OS has none."
   @spec home_dir(keyword()) :: Path.t() | nil
@@ -242,7 +236,7 @@ defmodule Precompiled.Config do
 
   @doc false
   # The home a run in this project starts from, with the precedence load/1
-  # uses: `config :precompiled, home:` (or an old config key), then
+  # uses: `config :precompiled, home:`, then
   # `PRECOMPILED_HOME`, then the user cache dir.
   @spec configured_home() :: Path.t() | nil
   def configured_home(), do: home_dir(app_env())

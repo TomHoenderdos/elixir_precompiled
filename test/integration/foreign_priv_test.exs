@@ -5,8 +5,8 @@
 defmodule Precompiled.Integration.ForeignPrivTest do
   # 0.8.0 against a local signed source: kino 0.19.1 and kino_vega_lite
   # 0.1.13 built from source here, published as the portal publishes them
-  # (kino under `foreign_priv` with `foreign_priv_target`, the writer under
-  # `foreign_priv` with its archives), then installed precompiled in fresh
+  # (kino's entry with `foreign_priv_target`, the writer's with its archives
+  # in `foreign_priv`), then installed precompiled in fresh
   # projects and in Mix.install, and taken through kino's lifecycle (spec 7,
   # item 5).
   #
@@ -232,10 +232,7 @@ defmodule Precompiled.Integration.ForeignPrivTest do
         do: %{
           "kino_vega_lite" => %{
             "versions" => %{
-              "0.1.13" => %{
-                "builds" => [],
-                "foreign_priv" => %{"builds" => [], "builds_with_inputs" => [writer]}
-              }
+              "0.1.13" => %{"builds" => [writer]}
             }
           }
         },
@@ -247,7 +244,7 @@ defmodule Precompiled.Integration.ForeignPrivTest do
         %{
           "kino" => %{
             "versions" => %{
-              "0.19.1" => %{"builds" => [], "foreign_priv" => %{"builds" => [kino]}}
+              "0.19.1" => %{"builds" => [kino]}
             }
           }
         },

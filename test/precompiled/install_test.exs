@@ -434,10 +434,13 @@ defmodule Precompiled.InstallTest do
     end
 
     run.([])
-    assert_received {:host_native, false}
+    assert_received {:host_native, nil}
 
     run.(config: [precompiled: [host_native: true]])
     assert_received {:host_native, true}
+
+    run.(config: [precompiled: [host_native: false]])
+    assert_received {:host_native, false}
   end
 
   test "deps that do not load make build methods unknown, with the cause", %{tmp_dir: dir} do

@@ -96,7 +96,11 @@ defmodule Precompiled.Reason do
     closure_source: "built against {0} {1} from Hex, not the {0} Mix loads here",
     probe_definer: "built where {0} is absent; {1} can supply it here",
     probe_otp_app: "built where OTP application {0} is absent; it is installed here",
-    probe_unknown: "built where {0} is absent; cannot tell whether this project supplies it"
+    probe_unknown: "built where {0} is absent; cannot tell whether this project supplies it",
+    system_info_differs: "built where {0} is {1}, this VM has {2}",
+    nif_version_differs: "built for NIF {0}, this VM has {1}",
+    closure_unknown: "the dependency tree Mix loads here is unknown; no closure to compare",
+    toolchain_otp_compiler: "built on OTP {0}, {1} the compiler fix in {2}; running {3}, {4} it"
   ]
 
   # A device has no project, only the firmware it runs: where a template
@@ -179,7 +183,7 @@ defmodule Precompiled.Reason do
     new(code, [], why <> suffix)
   end
 
-  # Fetch.manifest/4: a 404 or a network error is a download that failed; a
+  # Fetch.manifest/3: a 404 or a network error is a download that failed; a
   # local cache refusing its own file is an install error; anything else it
   # refuses is the manifest failing a check.
   @spec of_manifest(term()) :: term()

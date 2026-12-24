@@ -13,6 +13,7 @@ defmodule Precompiled.Rebar3ConfigTest do
   @build %{
     "elixir" => "1.20.3",
     "otp" => "29",
+    "otp_compiler" => "29.0",
     "dep_env" => "prod",
     "system_version" => nil,
     "deps" => %{},
@@ -22,7 +23,7 @@ defmodule Precompiled.Rebar3ConfigTest do
 
   defp doc(build),
     do: %{
-      "format" => 2,
+      "format" => 3,
       "versions" => %{
         "3.5.2" => %{
           "builds" => [%{"target" => "pure_elixir", "ebin" => [], "priv" => [], "build" => build}]
@@ -40,6 +41,7 @@ defmodule Precompiled.Rebar3ConfigTest do
         system: {"host", ""},
         elixir: "1.20.3",
         otp: "29",
+        otp_full: "29.0",
         dep_env: "prod",
         config: fn _app, _path -> :error end,
         prefer: nil,

@@ -96,6 +96,7 @@ defmodule Precompiled.EnvDepsTest do
       system: {"host", ""},
       elixir: "1.20.3",
       otp: "29",
+      otp_full: "29.0",
       dep_env: "prod",
       config: fn _app, _path -> :error end
     }
@@ -104,6 +105,7 @@ defmodule Precompiled.EnvDepsTest do
       build = %{
         "elixir" => "1.20.3",
         "otp" => "29",
+        "otp_compiler" => "29.0",
         "dep_env" => "prod",
         "system_version" => nil,
         "run_id" => "r",
@@ -159,9 +161,10 @@ defmodule Precompiled.EnvDepsTest do
     assert decide(:parent, client.parent) == %{with: :ok, without: :miss}
     assert decide(:top, client.top) == %{with: :ok, without: :miss}
 
-    # The lock alone, in either env: the direct optional dep wants the
-    # build with opt; the one two levels down it cannot see.
-    assert decide(:parent, nil) == %{with: :ok, without: :miss}
-    assert decide(:top, nil) == %{with: :ok, without: :ok}
+    # The lock alone cannot tell the two apart (the direct optional dep
+    # would want the build with opt; the one two levels down it cannot see):
+    # with no closure every build misses.
+    assert decide(:parent, nil) == %{with: :miss, without: :miss}
+    assert decide(:top, nil) == %{with: :miss, without: :miss}
   end
 end

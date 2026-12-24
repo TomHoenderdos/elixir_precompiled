@@ -9,7 +9,7 @@ defmodule ChainTest.SnapshotLayer1Test do
 
   @moduletag :tmp_dir
 
-  defp info(v2), do: %{manifests: %{}, manifests_v2: v2}
+  defp info(manifests), do: %{manifests: manifests}
   defp sha(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
 
   defp snap(dir, previous, old \\ {:missing, "none kept"}) do
@@ -18,17 +18,19 @@ defmodule ChainTest.SnapshotLayer1Test do
       sequence: 9,
       info: info(%{"jason" => "j9", "ash" => "a9", "plug" => "p9"}),
       deps: %{
-        "jason" => %{builds: 1, manifest: "v2/manifests/jason.json"},
-        "ash" => %{builds: 1, manifest: "v2/manifests/ash.json"},
-        "plug" => %{builds: 0, manifest: "v2/manifests/plug.json"}
+        "jason" => %{builds: 1, manifest: "manifests/jason.json"},
+        "ash" => %{builds: 1, manifest: "manifests/ash.json"},
+        "plug" => %{builds: 0, manifest: "manifests/plug.json"}
       },
       previous: previous,
       old: old
     }
   end
 
-  defp older(seq, v2, manifests \\ %{}),
-    do: {:ok, %{sequence: seq, path: "batches/#{seq}.json", info: info(v2), manifests: manifests}}
+  defp older(seq, named, manifests \\ %{}),
+    do:
+      {:ok,
+       %{sequence: seq, path: "batches/#{seq}.json", info: info(named), manifests: manifests}}
 
   describe "recheck/1 and :previous_differs (R16)" do
     test "a held dep N-1 names another manifest for differs, one it names none for is unnamed",
@@ -60,7 +62,7 @@ defmodule ChainTest.SnapshotLayer1Test do
   describe ":older_manifest_bytes (M3)" do
     test "an older batch's other manifest without its bytes is missing, naming it",
          %{tmp_dir: dir} do
-      s = snap(dir, older(8, %{}, %{"jason" => %{dir: "v2/manifests", sha256: sha("old")}}))
+      s = snap(dir, older(8, %{}, %{"jason" => %{dir: "manifests", sha256: sha("old")}}))
       assert Snapshot.older_manifests(s) == []
       assert {:missing, why} = Snapshot.available(s, :older_manifest_bytes)
       assert why =~ "jason (batch 8)"
@@ -79,8 +81,8 @@ defmodule ChainTest.SnapshotLayer1Test do
       File.write!(Path.join(dir, "older_manifests/#{sha("bad")}.json"), "not bad")
 
       manifests = %{
-        "jason" => %{dir: "v2/manifests", sha256: sha("old")},
-        "ash" => %{dir: "v2/manifests", sha256: sha("bad")}
+        "jason" => %{dir: "manifests", sha256: sha("old")},
+        "ash" => %{dir: "manifests", sha256: sha("bad")}
       }
 
       s = snap(dir, older(8, %{}, manifests))

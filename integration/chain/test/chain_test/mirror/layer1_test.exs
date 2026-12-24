@@ -98,7 +98,7 @@ defmodule ChainTest.Mirror.Layer1Test do
     test "serves the older batch's stored bytes as batch.json", ctx do
       assert older("batch.json", %{batch: :previous}, ctx.snap) == {200, "six"}
       assert older("batch.json", %{batch: :old}, ctx.snap) == {200, "three"}
-      assert older("v2/manifests/jason.json", %{batch: :old}, ctx.snap) == {200, "seven"}
+      assert older("manifests/jason.json", %{batch: :old}, ctx.snap) == {200, "seven"}
     end
 
     test "the second mirror of a two-mirror case serves unchanged", ctx do

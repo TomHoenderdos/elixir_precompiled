@@ -21,7 +21,7 @@ the library ships in the firmware, and `castore` when the system has no
 CA certificates of its own (see [CA certificates](trust.md#ca-certificates)):
 
 ```elixir
-{:precompiled, "~> 0.10.0", targets: @all_targets},
+{:precompiled, "~> 1.0", targets: @all_targets},
 {:castore, "~> 1.0", targets: @all_targets}
 ```
 
@@ -194,9 +194,9 @@ own. The `Mix` it defines has three functions:
 - `install/2`, which is `Precompiled.mix_install/2`;
 - `install_project_dir/0`, which always returns a path, where Elixir's
   returns `nil` until `Mix.install/2` has run, so code that joins onto it
-  works: the cache home `Precompiled.Config` names
-  (`config :precompiled, home:`, `PRECOMPILED_HOME`, else the user cache
-  dir), or `/data/precompiled` when there is none. It never raises. Livebook's runtime calls it after an evaluation while a `Mix`
+  works: the cache home (`config :precompiled, home:`,
+  `PRECOMPILED_HOME`, else the user cache dir; see
+  [Configuration](configuration.md)), or `/data/precompiled` when there is none. It never raises. Livebook's runtime calls it after an evaluation while a `Mix`
   module is loaded and keeps it for a later runtime, where only Elixir's
   Mix reads it;
 - `installed?/0`, which says whether a `Precompiled.mix_install/2` call
@@ -457,8 +457,11 @@ It plans on the host as the device would, from the device's facts: the
 flags (`--pure` for a device with no Nerves system, `--cpu` for another
 CPU than `aarch64-unknown-linux-gnu`), or the JSON a dry run wrote on the
 device itself (`Precompiled.install(:recon, dry_run: true, report:
-"/data/report.json")`, then `--device-report report.json`). Every byte is
-checked against its signed hash before it is written. `mix help
+"/data/report.json")`, then `--device-report report.json`). `--otp` is the
+device's full OTP release (`--otp 29.2`): which builds a device takes
+depends on its side of a compiler fix
+([What matches](matching.md#the-fine-print), rule 3). Every byte
+is checked against its signed hash before it is written. `mix help
 precompiled.bundle` has the details.
 
 Copy the directory to the device (a USB stick, or `sftp` to `/data`) and
@@ -479,9 +482,13 @@ issue. An offline document has no expiry and needs no clock. The device
 honours it only from a `file://` source, only when its root has an
 `offline` role (a device can adopt a newer root from the bundle's
 `root.json`, when that root chains from the one it trusts), and never with
-a sequence below the highest it has seen. The root this library ships has
-no `offline` role yet, so for now a bundle is valid for its batch's 24
-hours.
+a sequence below the highest it has seen. An `offline.json` that a portal
+release before the single manifest format signed is refused (`offline
+document is from a signer before the single manifest format`): build a new
+bundle with this client from the current portal and sign that one; the
+signer refuses the old bundle (its batch is of the retired shape, and it
+already holds an `offline.json`). The root this library ships (version 2) has
+an `offline` role.
 
 ## Replacing a firmware app
 

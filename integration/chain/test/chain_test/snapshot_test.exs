@@ -12,7 +12,7 @@ defmodule ChainTest.SnapshotTest do
   @outer String.duplicate("a", 64)
   @files %{"ebin/Elixir.Jason.beam" => "jason beam", "ebin/jason.app" => "jason app"}
 
-  # A served "portal": a test root, a batch naming jason's v2 manifest, the
+  # A served "portal": a test root, a batch naming jason's manifest, the
   # manifest with one pure build, and its files. The fixture lock pins jason
   # and the rpi4 system (for which the batch names no manifest).
   setup %{tmp_dir: tmp} do
@@ -23,7 +23,7 @@ defmodule ChainTest.SnapshotTest do
 
     served = Path.join(tmp, "served")
     manifest = Synthetic.manifest("1.4.5", [Synthetic.build(@files, outer: @outer)])
-    Synthetic.serve_manifest(served, "v2/manifests", "jason", manifest)
+    Synthetic.serve_manifest(served, "manifests", "jason", manifest)
 
     for {_path, bytes} <- @files do
       File.mkdir_p!(Path.join(served, "files"))
@@ -35,7 +35,7 @@ defmodule ChainTest.SnapshotTest do
     batch = fn opts ->
       opts =
         Keyword.merge(
-          [manifests: %{}, manifests_v2: %{"jason" => Synthetic.sha(manifest)}],
+          [manifests: %{"jason" => Synthetic.sha(manifest)}],
           opts
         )
 
@@ -64,13 +64,13 @@ defmodule ChainTest.SnapshotTest do
   # Serves `files` as jason's only build and returns the new manifest bytes.
   defp serve_build(ctx, files) do
     manifest = Synthetic.manifest("1.4.5", [Synthetic.build(files, outer: @outer)])
-    Synthetic.serve_manifest(ctx.served, "v2/manifests", "jason", manifest)
+    Synthetic.serve_manifest(ctx.served, "manifests", "jason", manifest)
 
     for {_path, bytes} <- files do
       File.write!(Path.join([ctx.served, "files", Synthetic.sha(bytes)]), bytes)
     end
 
-    ctx.batch.(manifests_v2: %{"jason" => Synthetic.sha(manifest)})
+    ctx.batch.(manifests: %{"jason" => Synthetic.sha(manifest)})
     manifest
   end
 
@@ -90,13 +90,13 @@ defmodule ChainTest.SnapshotTest do
     assert File.read!(Path.join(dir, "batches/7.json")) ==
              File.read!(Path.join(dir, "batch.json"))
 
-    assert File.read!(Path.join(dir, "v2/manifests/jason.json")) == manifest
+    assert File.read!(Path.join(dir, "manifests/jason.json")) == manifest
 
     for {_path, bytes} <- @files do
       assert File.read!(Path.join([dir, "files", Synthetic.sha(bytes)])) == bytes
     end
 
-    assert %{version: "1.4.5", manifest: "v2/manifests/jason.json", builds: 1, files: 2} =
+    assert %{version: "1.4.5", manifest: "manifests/jason.json", builds: 1, files: 2} =
              snap.deps["jason"]
 
     assert %{manifest: nil, builds: 0} = snap.deps["nerves_system_rpi4"]
@@ -151,7 +151,7 @@ defmodule ChainTest.SnapshotTest do
   end
 
   test "a manifest that no longer hashes to the batch means production moved", ctx do
-    Synthetic.serve_manifest(ctx.served, "v2/manifests", "jason", ctx.manifest <> " ")
+    Synthetic.serve_manifest(ctx.served, "manifests", "jason", ctx.manifest <> " ")
 
     assert {:error, why} = Snapshot.take(ctx.input)
     assert why =~ "production moved"
@@ -159,7 +159,7 @@ defmodule ChainTest.SnapshotTest do
   end
 
   test "a failed take leaves nothing behind, not even a partial directory", ctx do
-    Synthetic.serve_manifest(ctx.served, "v2/manifests", "jason", ctx.manifest <> " ")
+    Synthetic.serve_manifest(ctx.served, "manifests", "jason", ctx.manifest <> " ")
 
     assert {:error, _} = Snapshot.take(ctx.input)
     refute File.exists?(ctx.input.dir)
@@ -366,10 +366,10 @@ defmodule ChainTest.SnapshotTest do
 
   describe "older batches" do
     # Serves batches/<n>.json for each `{n, hours_ago}`, signed by `key`
-    # (the root's batch key unless given), naming `manifests_v2`.
+    # (the root's batch key unless given), naming `manifests`.
     defp serve_older(ctx, batches, opts \\ []) do
       key = Keyword.get(opts, :key, ctx.key)
-      v2 = Keyword.get(opts, :manifests_v2, %{"jason" => Synthetic.sha(ctx.manifest)})
+      manifests = Keyword.get(opts, :manifests, %{"jason" => Synthetic.sha(ctx.manifest)})
       File.mkdir_p!(Path.join(ctx.served, "batches"))
 
       for {n, hours} <- batches do
@@ -377,7 +377,7 @@ defmodule ChainTest.SnapshotTest do
 
         File.write!(
           Path.join(ctx.served, "batches/#{n}.json"),
-          Signed.batch(key, sequence: n, issued: issued, manifests: %{}, manifests_v2: v2)
+          Signed.batch(key, sequence: n, issued: issued, manifests: manifests)
         )
       end
     end
@@ -406,11 +406,11 @@ defmodule ChainTest.SnapshotTest do
     test "an older batch naming another manifest for a fixture dep records it", ctx do
       other = String.duplicate("c", 64)
       serve_older(ctx, @history)
-      serve_older(ctx, [{3, 25.5}], manifests_v2: %{"jason" => other})
+      serve_older(ctx, [{3, 25.5}], manifests: %{"jason" => other})
 
       assert {:ok, snap} = Snapshot.take(ctx.input)
 
-      assert {:ok, %{manifests: %{"jason" => %{dir: "v2/manifests", sha256: ^other}}}} =
+      assert {:ok, %{manifests: %{"jason" => %{dir: "manifests", sha256: ^other}}}} =
                snap.old
 
       assert {:ok, %{manifests: %{}}} = snap.previous
@@ -588,7 +588,7 @@ defmodule ChainTest.SnapshotTest do
         sequence: 7,
         info: Synthetic.info(7, %{"jason" => sha}),
         deps: %{
-          "jason" => %{version: "1.4.5", manifest: "v2/manifests/jason.json", builds: 1},
+          "jason" => %{version: "1.4.5", manifest: "manifests/jason.json", builds: 1},
           "nobuild" => %{version: "0.1.0", manifest: nil, builds: 0}
         },
         previous:

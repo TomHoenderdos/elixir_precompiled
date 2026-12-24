@@ -1,8 +1,126 @@
 # Changelog
 
-## Unreleased
+## v1.0.0 - unreleased
 
-* `replace_existing_code: :no | :yes | :stripped_only | :missing_docs | :missing_debug` (default `:no`), in `config :precompiled, :device` or as an option of `install/2` and `mix_install/2`, replaces a firmware app with the portal build of the same version, so a stripped or tree-shaken firmware copy gets its docs, debug info or functions back; `uninstall/2` restores the firmware code and a reboot always does. New reasons: `{:replace_protected, app, why}`, `{:code_differs, app, mod}`, `{:replace_failed, app, why}`, `{:restore_failed, app, why}`; `Precompiled.Installed` has role `:replacement`. `install/2` has no `force:`; `mix_install/2` ignores Mix's.
+* The compiler fix (OTP security release of 2026-12-09, CVE-2026-133560: 27.3.4.21, 28.5.0.10,
+  29.2): a build is used only when the OTP that compiled it (`build.otp_compiler`, or a
+  host-native build's `otp_full`) is on the same side of the fix as the running `compiler`
+  application (else the full OTP release), both ways, in OTP's version-tree order (a release
+  on another branch is unknown); else, or when either side is unknown, it misses with
+  `toolchain_otp_compiler`, in every kind of build and on a device (an unknown side reads "not
+  known whether with or before" on the line, `?` in a report's args). Installed builds are held
+  to it with no batch too. A batch's signed `otp_compiler_floors` adds boundaries (a release,
+  or `{"otp", "compiler"}`), never removes one. `mix precompiled.bundle --otp` takes the full
+  release. The rule that a build's OTP is no newer than yours (host-native builds, another
+  release of a Nerves system) follows OTP's version tree too: a build from another branch
+  misses.
+* A new root of trust. This release ships root version 2: two offline root keys (either one
+  signs a new root) and one online batch key, where 0.x shipped version 1, whose single key
+  was both. The trust state moves to a new directory under `PRECOMPILED_HOME` on the first
+  run (it is named by the smallest root keyid), with a fresh batch sequence; the old one can
+  be deleted.
+* Roots are followed across key changes: when the source serves a root more than one version
+  ahead, the client walks `roots/{N}.json` up to it (at most 64 steps), and reports a missing
+  step in one line. Only the root it ends on must be unexpired; an expired root in use is
+  never a dead end while the source serves its signed successor.
+* Root dates: every root after version 1 must carry `issued` and live at most 400 days, and is
+  refused when issued more than 5 minutes ahead of the clock (the shipped root with "clock:
+  root issued at ..."; a served one is not adopted).
+  Root expiry uses the same clock as batch checks.
+* The batch sequence floor belongs to the batch role that set it: after a batch key is
+  replaced, a sequence a revoked key pushed up no longer refuses honest batches.
+* Offline bundles no longer last 24 hours only: root version 2 has an `offline` role, so a
+  bundle whose `offline.json` the portal's offline key signed installs with no expiry and no
+  clock (from a `file://` source only). Firmware built with 0.10.x refuses these documents.
+* Releases before 1.0 refuse every format-3 manifest the portal serves, so they compile every
+  dependency from source. Upgrade.
+* One manifest format: the batch and an offline document name manifests in `manifests` only,
+  served at `manifests/<package>.json` and `manifests/by-sha/<sha>.json` with `"format": 3`; a
+  batch or offline document that carries `manifests_v2`, or a manifest without that `format`, is
+  refused, and 0.10.x clients must upgrade to read the portal's offline documents.
+* Manifest format 3: a version lists all its builds in one `builds` list, and each entry's own
+  fields give its kind: `target: "host_native"` a host-native build, a non-empty `foreign_priv`
+  list or a `build.foreign_priv_target` a foreign one, a `relocation` object a relocated one, none
+  of these a regular one. `build.erl_compiler_options` marks a deterministic sibling, and
+  `"closure_only": true` a build taken only where the client compares the whole dependency tree.
+  Format 2's other lists (`builds_with_inputs`, `builds_closure`, `builds_host_native`, and the
+  `deterministic`, `foreign_priv` and `relocated` objects) are gone. A format-2 manifest is refused
+  whole (`manifest format 2 not supported`), as 0.x clients refuse format 3, so client and portal
+  upgrade together.
+* The kinds are read as the lists were: regular, then host-native, foreign and relocated, each
+  only when every earlier one missed, and the pick inside a kind is unchanged, so the same build
+  is chosen. An entry that names two kinds, carries a marker of the wrong type or has
+  `target: "host"` (a host project's own system, for which no build is made) is a malformed entry,
+  never taken. A device reads only regular builds that are neither closure-only nor deterministic
+  siblings. The What matches guide describes the kinds, the order and the pick.
+* No build is taken on the lock alone. Where the client could not read the dependency tree Mix
+  loads (Mix's deps loaded in a shape it does not read), the lock decided the closure rule at
+  depth 1 and could not see an `only: :test` or path dependency further down. Now every build
+  misses there with the new reason code `closure_unknown`, "the dependency tree Mix loads here is
+  unknown; no closure to compare", and closure-only builds are not considered.
+* Exact-origin host-native builds are read by default. On a Linux glibc host (x86_64 or aarch64)
+  that is no Nerves target, a version's host-native builds with `exact: true` are
+  considered without `config :precompiled, host_native: true`. Such a build is of a package that
+  downloads its `.so` at compile time (rustler_precompiled, elixir_make's cc_precompiler) and
+  records what the downloader picked the archive by: it installs only when the raw
+  `:erlang.system_info(:system_architecture)` and NIF version the downloader read on the builder
+  equal this VM's, byte for byte (new `system_info` compile-input items; new reason codes
+  `system_info_differs`, "built where {0} is {1}, this VM has {2}", and `nif_version_differs`,
+  "built for NIF {0}, this VM has {1}"), every `TARGET_*`, force-build, legacy-CPU and mirror
+  variable it read is as unset here as there (the downloader's own `TARGET_*` items must be in
+  the record: all four for rustler_precompiled, `TARGET_ARCH`, `TARGET_OS` and `TARGET_ABI` for
+  elixir_make) and its force-build and variant config is this project's, its `selection` names
+  the one archive every origin names, and this project's own `deps/<package>` checksum file pins
+  that archive's sha256, besides every rule a host-native build already had (lock closure,
+  package checksum, the Elixir rule of every host build: the same major.minor with a running
+  patch no older than the build's, OTP major, libraries). Your own compile then selects the same
+  archive and extracts the same bytes. An exact build without its whole record is a malformed
+  entry.
+* `host_native` is now `nil` (unset, the default: exact-origin builds only), `true` (also the
+  host-native builds without that record, ABI-compatible rather than identical, as before) or
+  `false` (none). Any other value is `false`, with a warning: a typo takes nothing. A project
+  that set `host_native: true` keeps everything it had; one that wants no host-native build sets
+  `host_native: false`. A host that is not Linux glibc x86_64 or aarch64 reads no host-native
+  build unless it opted in, so its miss lines are unchanged.
+* The raw-architecture rule replaces the client's own triple normalisation for exact builds: a
+  host whose `system_architecture` the downloader would map to another target
+  (`x86_64-amazon-linux-gnu` against `x86_64-pc-linux-gnu`) now misses instead of installing a
+  library its own compile would not have downloaded.
+* A `system_info` item on a device is a miss; a device never reads host-native builds.
+* `ldconfig -p` runs only when a host-native build's libraries are checked, not on every run of
+  a Linux host project.
+* `replace_existing_code: :no | :yes | :stripped_only | :missing_docs | :missing_debug` (default
+  `:no`), in `config :precompiled, :device` or as an option of `install/2` and `mix_install/2`,
+  replaces a firmware app with the portal build of the same version, so a stripped or tree-shaken
+  firmware copy gets its docs, debug info or functions back; `uninstall/2` restores the firmware
+  code and a reboot always does. New reasons: `{:replace_protected, app, why}`, `{:code_differs,
+  app, mod}`, `{:replace_failed, app, why}`, `{:restore_failed, app, why}`; `Precompiled.Installed`
+  has role `:replacement`. `install/2` has no `force:`; `mix_install/2` ignores Mix's.
+* Removed, with no replacement: the names from before the rename. `config :nerves_precompiled`,
+  `config :nerves, :precompiled`, `NERVES_PRECOMPILED`, `NERVES_PRECOMPILED_HOME`,
+  `NERVES_PRECOMPILED_DEBUG` and `NERVES_PRECOMPILED_OFFLINE` are no longer read; use
+  `config :precompiled` and the `PRECOMPILED*` variables. They are ignored, not refused: a project
+  that still sets only `NERVES_PRECOMPILED=0` or `NERVES_PRECOMPILED_OFFLINE=1` now runs the client
+  online, and an `except:` under an old key no longer excludes anything.
+  `Precompiled.mix_install/2`'s `config:` no longer refuses `:nerves_precompiled` and `:nerves`,
+  which it protected only for those names.
+* Removed: the hook-era `Precompiled.Host.run/1`. It is now internal to `mix precompiled.deps`,
+  takes no option (`host?:`, `allow_host:` and the test options `:env`, `:config_fun` and
+  `:native_host` raise `ArgumentError`), and no longer skips the host target.
+* Removed: the device options `:lock_retries` and `:fetch_retry_waits_ms`, documented "for tests".
+  `install/2`, `mix_install/2`, `uninstall/2`, `list/1` and `clean/1` refuse them as
+  `{:bad_option, key}`; a busy store is still retried 60 times. The host's
+  `config :precompiled, fetch_retry_waits_ms:` stays.
+* Removed: `config :precompiled, clock_offset_seconds:`, a test-only clock skew for the batch
+  checks, is read only when this library is compiled in the `:test` env (its own suite, or a
+  dependency declared with `env: :test`); every other build ignores it.
+* Removed: a loaded `nerves_system_*` application no longer names a device's system under
+  `Precompiled.Host.install/2`; only `os-release` does.
+* The public modules are `Precompiled`, `Precompiled.Host`, `Precompiled.MixShim`,
+  `Precompiled.InstallError`, `Precompiled.Installed`, `Precompiled.Plan` and the
+  `mix precompiled.*` tasks. `Precompiled.Config`, `Precompiled.Elf`, `Precompiled.Env`,
+  `Precompiled.Fetch`, `Precompiled.Match` and `Precompiled.Trust` are no longer documented and may
+  change in any release; the Configuration guide documents the configuration.
 
 ## v0.10.6 - 2026-11-30
 
@@ -87,6 +205,12 @@
   file left under that name is never written through, and a file a power loss left behind never
   makes a later write fail. A kept document is read only from the file its `lstat` saw, at most
   its size bound, so a link swapped in between is neither followed nor read.
+* On a device that runs a Nerves system, a build whose compile read the byte order
+  (`System.endianness/0`: nx and every package with nx in its closure, such as nx_signal),
+  recorded as `endian` `little`, now installs: every Nerves firmware is compiled where an
+  official Nerves toolchain runs, and those exist for x86_64 and aarch64 hosts on Linux and macOS
+  only (a Windows build runs in WSL2), all little-endian. A build made on a big-endian machine, or
+  a device with no Nerves system, still misses. The host decides as before.
 
 ## v0.10.4 - 2026-11-30
 

@@ -79,6 +79,7 @@ defmodule Precompiled.PhxConfigGoldenTest do
       "build" => %{
         "elixir" => System.version(),
         "otp" => to_string(:erlang.system_info(:otp_release)),
+        "otp_compiler" => Precompiled.OtpFloor.running_otp(),
         "dep_env" => "prod",
         "deps" => %{},
         "compile_env" => compile_env,
@@ -117,9 +118,11 @@ defmodule Precompiled.PhxConfigGoldenTest do
       lock_entry: entry,
       lock: %{lib: entry},
       dep_sources: %{lib: entry},
+      env_closure: [],
       system: {"pure_elixir", nil},
       elixir: System.version(),
       otp: to_string(:erlang.system_info(:otp_release)),
+      otp_full: Precompiled.OtpFloor.running_otp(),
       dep_env: "prod",
       config: lookup(config),
       prefer: nil

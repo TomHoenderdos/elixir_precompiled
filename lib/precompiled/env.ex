@@ -3,12 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 defmodule Precompiled.Env do
-  @moduledoc """
-  What the two places the client runs answer differently: a Mix project at
-  build time (`Precompiled.Env.MixProject`) and the project
-  `Mix.install/2` keeps on a device (`Precompiled.Env.MixInstall`).
-  Everything else in the client is shared.
-  """
+  @moduledoc false
+  # What the two places the client runs answer differently: a Mix project at
+  # build time (`Precompiled.Env.MixProject`) and the project
+  # `Mix.install/2` keeps on a device (`Precompiled.Env.MixInstall`).
+  # Everything else in the client is shared.
 
   @type candidate :: %{
           name: atom(),
@@ -111,8 +110,8 @@ defmodule Precompiled.Env do
             compile_order: nil,
             # Each dep's children in the current env (Mix.Dep.load_and_cache/0, in
             # the project or in Mix.install/2's install project), for the closure
-            # rule (Env.closure/2); nil when Mix's deps were not read, and the lock
-            # decides which declared deps are present.
+            # rule (Env.closure/2); nil when Mix's deps were not read, and then
+            # no build matches.
             present_deps: nil,
             # Why the compile-time config the deps compile with could not be
             # read (Mix.install/2's config_path:), nil when it was: then no

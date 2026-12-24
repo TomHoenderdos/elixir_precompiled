@@ -33,6 +33,7 @@ defmodule Precompiled.MatchTest do
         system: {"nerves_system_rpi4", "1.31.0"},
         elixir: "1.20.3",
         otp: "29",
+        otp_full: "29.0",
         dep_env: "prod",
         config: fn _app, _path -> :error end
       },
@@ -44,6 +45,7 @@ defmodule Precompiled.MatchTest do
   @build %{
     "elixir" => "1.20.3",
     "otp" => "29",
+    "otp_compiler" => "29.0",
     "dep_env" => "prod",
     "system_version" => nil,
     "deps" => %{"spark" => %{"version" => "2.7.8", "checksum" => "SPARKOUTER"}},
@@ -51,7 +53,7 @@ defmodule Precompiled.MatchTest do
     "package_checksum" => "ASHOUTER"
   }
 
-  defp doc(builds), do: %{"format" => 2, "versions" => %{"3.5.2" => %{"builds" => builds}}}
+  defp doc(builds), do: %{"format" => 3, "versions" => %{"3.5.2" => %{"builds" => builds}}}
   defp pe(build), do: %{"target" => "pure_elixir", "ebin" => [], "priv" => [], "build" => build}
 
   defp entry(over \\ %{}) do
@@ -70,6 +72,7 @@ defmodule Precompiled.MatchTest do
         "build" => %{
           "elixir" => "1.20.3",
           "otp" => "29",
+          "otp_compiler" => "29.0",
           "dep_env" => "prod",
           "system_version" => "1.31.0",
           "run_id" => "r",
@@ -289,9 +292,11 @@ defmodule Precompiled.MatchTest do
                Match.select(doc([other]), ctx(system: {"host", ""}))
     end
 
-    test "a malformed build is a miss, and a good one beside it still hits" do
+    # Format 3: an entry whose build is no map is malformed (Match.kind/1),
+    # never judged; a version with nothing else was not built.
+    test "a malformed build is never read, and a good one beside it still hits" do
       bad = %{"target" => "pure_elixir", "build" => ["not", "a", "map"]}
-      assert {:miss, "malformed entry"} = Match.select(doc([bad]), ctx())
+      assert {:miss, "not built for 3.5.2"} = Match.select(doc([bad]), ctx())
       assert {:ok, _, "pure_elixir"} = Match.select(doc([bad, pe(@build)]), ctx())
     end
   end
@@ -339,7 +344,7 @@ defmodule Precompiled.MatchTest do
 
     test "missing version or system is a miss" do
       assert {:miss, "not built for 3.5.2"} =
-               Match.select(%{"format" => 2, "versions" => %{}}, ctx())
+               Match.select(%{"format" => 3, "versions" => %{}}, ctx())
 
       assert {:miss,
               "not built for nerves_system_rpi4 1.31.0 (builds exist for: nerves_system_bbb)"} =
@@ -726,18 +731,56 @@ defmodule Precompiled.MatchTest do
                Match.select(manifest("nerves_system_rpi4", with_decimal), test_env)
     end
 
-    test "without the env's closure (nil) the lock decides, as on a device" do
+    # Where no tree was read the lock cannot say which closure Mix compiles
+    # the package with (only: :test deps, path deps, optional deps further
+    # down): no build is taken on it.
+    test "without the env's closure (nil) every build misses as closure_unknown" do
       lock = Map.merge(@lock, %{ash: @ash_opt, decimal: @decimal})
-      c = ctx(%{lock_entry: @ash_opt, lock: lock, env_closure: nil})
-      assert {:miss, "built without decimal, lock has 2.3.0"} = Match.select(manifest(), c)
 
-      # The lock alone does not see a grandchild the build had.
       with_decimal =
         entry()
         |> put_in(["build", "deps", "decimal"], %{"version" => "2.3.0", "checksum" => "DECOUTER"})
 
-      c = ctx(%{lock: lock, env_closure: nil})
-      assert {:ok, _, _} = Match.select(manifest("nerves_system_rpi4", with_decimal), c)
+      for c <- [
+            ctx(%{lock_entry: @ash_opt, lock: lock, env_closure: nil}),
+            ctx(%{lock: lock, env_closure: nil}),
+            Map.delete(ctx(%{lock: lock}), :env_closure)
+          ],
+          m <- [manifest(), manifest("nerves_system_rpi4", with_decimal)] do
+        assert {:miss, %Precompiled.Reason{code: :closure_unknown, args: []} = r} =
+                 Match.select_reason(m, c)
+
+        assert r.text == "the dependency tree Mix loads here is unknown; no closure to compare"
+      end
+
+      # With the closure known the same builds are judged as before.
+      assert {:ok, _, _} =
+               Match.select(manifest(), ctx(%{lock: lock, env_closure: [:spark]}))
+    end
+
+    # The host keeps reading closure-only builds only with a list, so a
+    # version of closure-only builds alone still says it was not built.
+    test "without the env's closure a closure-only version is not built, as before" do
+      world = Map.put(entry(), "closure_only", true)
+      c = ctx(%{env_closure: nil})
+
+      assert {:miss, %Precompiled.Reason{code: :not_built_version}} =
+               Match.select_reason(doc([world]), c)
+
+      sibling = put_in(world, ["build", "erl_compiler_options"], ["deterministic"])
+
+      det_ctx =
+        c
+        |> Map.merge(%{
+          machine_env: &if(&1 == "ERL_COMPILER_OPTIONS", do: "deterministic"),
+          elixir_compiler_options: fn -> :undefined end
+        })
+
+      assert {:miss, %Precompiled.Reason{code: :not_built_version}} =
+               Match.select_reason(doc([sibling]), det_ctx)
+
+      assert {:miss, %Precompiled.Reason{code: :deterministic_not_built}} =
+               Match.select_reason(doc([sibling, entry()]), det_ctx)
     end
   end
 
@@ -1002,12 +1045,22 @@ defmodule Precompiled.MatchTest do
     }
 
     defp xctx(project, over \\ []),
-      do: ctx([system: {"nerves_system_rpi4", project}, otp: "28", systems: @systems] ++ over)
+      do:
+        ctx(
+          [
+            system: {"nerves_system_rpi4", project},
+            otp: "28",
+            otp_full: "28.0",
+            systems: @systems
+          ] ++
+            over
+        )
 
     # A build for another release; native ones need libc GLIBC_2.17.
     defp xbuild(version, over \\ %{}) do
       base = %{
         "otp" => "28",
+        "otp_compiler" => "28.0",
         "system_version" => version,
         "run_id" => "r" <> version,
         "native" => true,
@@ -1071,7 +1124,22 @@ defmodule Precompiled.MatchTest do
           {"27.3.4", "27.3.4.1", :hit},
           {"28.10.0", "28.9.0", :miss},
           {"28.1", "29.0", :miss},
-          {"junk", "28.2.0", :miss}
+          {"junk", "28.2.0", :miss},
+          # OTP's version tree (Precompiled.OtpFloor.relation/2), not number
+          # order: a build is taken only on its own release or a
+          # descendant of it. Releases from otp_versions.table, and
+          # branches OTP has not published.
+          {"28.5", "28.5.0.10", :hit},
+          {"28.4.3", "28.5.0.9", :hit},
+          {"28.5.0.9", "28.5.0.10", :hit},
+          {"28.3", "28.3", :hit},
+          {"28.5.0.9", "28.5.1", :miss},
+          {"28.5.0.10", "28.6", :miss},
+          {"28.1.1", "28.1.1.1", :hit},
+          {"28.1.1.1", "28.1.2", :miss},
+          {"28.1.1.1", "28.1.1.2", :hit},
+          {"28.1.1.2", "28.1.1.1", :miss},
+          {"28.1.1.1", "28.1.1.0.1", :miss}
         ] do
       test "OTP #{built} built, release #{release}: #{expect}" do
         built = unquote(built)
@@ -1147,6 +1215,7 @@ defmodule Precompiled.MatchTest do
             entry()["build"]
             |> Map.merge(%{
               "otp" => "28",
+              "otp_compiler" => "28.0",
               "system_version" => "2.1.0",
               "run_id" => "r-ebin-only",
               "native" => false,
@@ -1262,17 +1331,7 @@ defmodule Precompiled.MatchTest do
     defp host_item(name, value),
       do: %{"kind" => "env", "name" => name, "value" => value, "set_by" => "host"}
 
-    defp inputs_doc(items) do
-      %{
-        "format" => 2,
-        "versions" => %{
-          "3.5.2" => %{
-            "builds" => [],
-            "builds_with_inputs" => [pe(Map.put(@build, "compile_inputs", items))]
-          }
-        }
-      }
-    end
+    defp inputs_doc(items), do: doc([pe(Map.put(@build, "compile_inputs", items))])
 
     test "a host env item matches the same value, unset or set" do
       unset = host_item("GITHUB_ACTIONS", ienc(:error))
@@ -1288,7 +1347,7 @@ defmodule Precompiled.MatchTest do
       assert {:miss, _} = Match.select(inputs_doc([set]), ctx(getenv: fn _ -> nil end))
     end
 
-    test "a platform_define item in builds_with_inputs is decided against this arch string" do
+    test "a platform_define item is decided against this arch string" do
       r14 = %{"kind" => "platform_define", "regex" => "R14", "matched" => false}
       linux = "28.1.1-x86_64-pc-linux-gnu-64"
 
@@ -1301,7 +1360,7 @@ defmodule Precompiled.MatchTest do
                )
     end
 
-    test "an endian item in builds_with_inputs is decided against this byte order" do
+    test "an endian item is decided against this byte order" do
       little = %{"kind" => "endian", "value" => "little"}
 
       assert {:ok, _, _} = Match.select(inputs_doc([little]), ctx(endian: :little))
@@ -1310,7 +1369,7 @@ defmodule Precompiled.MatchTest do
                Match.select_reason(inputs_doc([little]), ctx(endian: :big))
     end
 
-    test "an os_type item in builds_with_inputs is decided against this OS type" do
+    test "an os_type item is decided against this OS type" do
       linux = %{"kind" => "os_type", "family" => "unix", "name" => "linux"}
 
       assert {:ok, _, _} = Match.select(inputs_doc([linux]), ctx(os_type: {:unix, :linux}))
@@ -1413,9 +1472,10 @@ defmodule Precompiled.MatchTest do
                Match.select(inputs_doc([item]), ctx(compile_order: later, user_config: unset))
     end
 
-    test "builds and builds_with_inputs are both read" do
-      doc = put_in(inputs_doc([]), ["versions", "3.5.2", "builds"], [pe(@build)])
-      assert {:ok, _, _} = Match.select(doc, ctx())
+    test "builds with compile_inputs and without are read alike" do
+      with_inputs = pe(Map.put(@build, "compile_inputs", []))
+      assert {:ok, _, _} = Match.select(doc([with_inputs, pe(@build)]), ctx())
+      assert {:ok, _, _} = Match.select(doc([pe(@build), with_inputs]), ctx())
       assert {:ok, _, _} = Match.select(inputs_doc([]), ctx())
     end
 
@@ -1429,9 +1489,9 @@ defmodule Precompiled.MatchTest do
   end
 
   # World builds: compiled with a pinned set of optional deps added at every
-  # depth, published in builds_closure. Only full env-closure equality makes
+  # depth, published as closure_only. Only full env-closure equality makes
   # one safe, so they are candidates only when env_closure is a list.
-  describe "builds_closure" do
+  describe "closure_only builds" do
     @decimal_w {:hex, :decimal, "2.3.0", "i", [:mix], [], "hexpm", "DECOUTER"}
 
     defp world_build(),
@@ -1442,12 +1502,8 @@ defmodule Precompiled.MatchTest do
           |> Map.put("variant", "world_phx")
         )
 
-    defp world_doc(builds, closure) do
-      %{
-        "format" => 2,
-        "versions" => %{"3.5.2" => %{"builds" => builds, "builds_closure" => closure}}
-      }
-    end
+    defp world_doc(builds, closure),
+      do: doc(builds ++ Enum.map(closure, &Map.put(&1, "closure_only", true)))
 
     defp world_lock(), do: Map.put(@lock, :decimal, @decimal_w)
 
@@ -1460,17 +1516,17 @@ defmodule Precompiled.MatchTest do
       assert {:ok, _, "pure_elixir"} = Match.select(world_doc([], [world_build()]), c)
     end
 
-    # Without a Mix project the lock decides at depth 1 only, which would
-    # take this build where Mix compiles spark without decimal.
+    # Without a dependency tree the lock cannot stand in for it: it would
+    # take this build where Mix compiles spark without decimal. So a world build is not read, and
+    # a version of world builds alone stays not built.
     test "a world build is ignored when env_closure is nil" do
       c = ctx(lock: world_lock(), env_closure: nil)
 
       assert {:miss, "not built for 3.5.2"} = Match.select(world_doc([], [world_build()]), c)
 
-      assert {:ok, %{"build" => build}, _} =
-               Match.select(world_doc([pe(@build)], [world_build()]), c)
-
-      refute Map.has_key?(build, "variant")
+      # 1.0.0: and the plain build beside it misses, on the closure rule.
+      assert {:miss, %Reason{code: :closure_unknown}} =
+               Match.select_reason(world_doc([pe(@build)], [world_build()]), c)
 
       assert {:miss, "not built for 3.5.2"} =
                Match.select(world_doc([], [world_build()]), Map.delete(c, :env_closure))
@@ -1489,11 +1545,12 @@ defmodule Precompiled.MatchTest do
                Match.select_reason(world_doc([], [plain]), c)
     end
 
-    test "a manifest without builds_closure is read as before" do
-      for closure <- [[:spark], nil] do
-        c = ctx(lock: world_lock(), env_closure: closure)
-        assert {:ok, _, "pure_elixir"} = Match.select(doc([pe(@build)]), c)
-      end
+    test "a version without closure_only builds is read as before" do
+      c = ctx(lock: world_lock(), env_closure: [:spark])
+      assert {:ok, _, "pure_elixir"} = Match.select(doc([pe(@build)]), c)
+
+      c = ctx(lock: world_lock(), env_closure: nil)
+      assert {:miss, %Reason{code: :closure_unknown}} = Match.select_reason(doc([pe(@build)]), c)
 
       c = ctx(lock: world_lock(), env_closure: [:decimal, :spark])
 
@@ -1501,9 +1558,17 @@ defmodule Precompiled.MatchTest do
                Match.select_reason(doc([pe(@build)]), c)
     end
 
-    test "a builds_closure that is not a list adds nothing" do
-      c = ctx(lock: world_lock(), env_closure: [:spark])
-      assert {:ok, _, _} = Match.select(world_doc([pe(@build)], %{"x" => 1}), c)
+    test "a closure_only that is no boolean makes that entry malformed, never read" do
+      for closure <- [[:spark], nil] do
+        c = ctx(lock: world_lock(), env_closure: closure)
+        odd = Map.put(world_build(), "closure_only", "yes")
+        assert {:miss, "not built for 3.5.2"} = Match.select(doc([odd]), c)
+
+        if closure do
+          assert {:ok, %{"build" => build}, _} = Match.select(doc([odd, pe(@build)]), c)
+          refute Map.has_key?(build, "variant")
+        end
+      end
     end
   end
 
@@ -1550,12 +1615,7 @@ defmodule Precompiled.MatchTest do
         })
         |> then(&if(inputs, do: Map.put(&1, "compile_inputs", inputs), else: &1))
 
-      list = if inputs, do: "builds_with_inputs", else: "builds"
-
-      %{
-        "format" => 2,
-        "versions" => %{"3.5.2" => %{"builds" => [], list => [%{e | "build" => build}]}}
-      }
+      doc([%{e | "build" => build}])
     end
 
     defp fw_ctx(over \\ []) do

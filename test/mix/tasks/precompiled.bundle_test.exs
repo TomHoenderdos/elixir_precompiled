@@ -31,22 +31,13 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
     %{store: store}
   end
 
-  defp host_env() do
-    env(
-      system: nil,
-      otp: System.otp_release(),
-      elixir: System.version(),
-      cpu: to_string(:erlang.system_info(:system_architecture))
-    )
-  end
-
   defp pure_args(f, out) do
     [
       "--out",
       out,
       "--pure",
       "--otp",
-      System.otp_release(),
+      Precompiled.OtpFloor.running_otp(),
       "--elixir",
       System.version(),
       "--source",
@@ -54,6 +45,11 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
       "--root",
       f.root_path
     ]
+  end
+
+  defp new_key() do
+    {pub, priv} = :crypto.generate_key(:eddsa, :ed25519)
+    %{keyid: Fixture.sha(pub), public: pub, private: priv}
   end
 
   defp bundle_files(out), do: out |> Path.join("files") |> File.ls!() |> Enum.sort()
@@ -97,8 +93,8 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
     refute File.exists?(Path.join(out, "offline.json"))
 
     held =
-      for {name, sha} <- batch["manifests_v2"],
-          {:ok, bytes} <- [File.read(Path.join([out, "v2", "manifests", name <> ".json"]))],
+      for {name, sha} <- batch["manifests"],
+          {:ok, bytes} <- [File.read(Path.join([out, "manifests", name <> ".json"]))],
           into: %{} do
         assert Fixture.sha(bytes) == sha, "#{name} does not match the batch"
         {name, sha}
@@ -132,10 +128,10 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
     assert File.read!(Path.join(out, "root.json")) ==
              :json.encode(Fixture.get(:root)) |> IO.iodata_to_binary()
 
-    assert File.read!(Path.join(out, "v2/manifests/bun_a.json")) ==
-             Fixture.get(:manifests_v2)["bun_a"]
+    assert File.read!(Path.join(out, "manifests/bun_a.json")) ==
+             Fixture.get(:manifests)["bun_a"]
 
-    refute File.exists?(Path.join(out, "v2/manifests/bun_other.json"))
+    refute File.exists?(Path.join(out, "manifests/bun_other.json"))
     assert bundle_files(out) == shas([a])
     refute File.exists?(Path.join(out, "offline.json"))
 
@@ -200,7 +196,7 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
 
     {:ok, root} = Trust.load_root(config, offline: true)
     body = File.read!(Path.join(out, "offline.json"))
-    assert {:ok, %{offline: true, manifests_v2: ^held}} = Trust.verify_offline(config, root, body)
+    assert {:ok, %{offline: true, manifests: ^held}} = Trust.verify_offline(config, root, body)
 
     Fixture.clear_requests()
 
@@ -236,6 +232,35 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
              )
   end
 
+  # A walk fetches roots/{N}.json after root.json: the bundle still
+  # carries the root in use, not the last document fetched.
+  test "after a walk through roots/N, the served root is bundled", %{tmp_dir: dir} do
+    f = Fixture.new(dir)
+    [k2, k3] = for _ <- 1..2, do: new_key()
+
+    v2 =
+      Fixture.sign(Fixture.root_payload(k2.keyid, k2.public, Fixture.in_a_year(), 2), [f.key, k2])
+
+    v3 =
+      Fixture.sign(Fixture.root_payload(k3.keyid, k3.public, Fixture.in_a_year(), 3), [
+        f.key,
+        k2,
+        k3
+      ])
+
+    Fixture.serve_roots(f, %{2 => v2})
+    Fixture.serve_root(f, v3)
+    a = publish_app(f, dir, :bun_walk, "1.0.0")
+    Fixture.publish(f, %{"bun_walk" => manifest(%{"1.0.0" => [a]})}, signers: [k3])
+
+    out = Path.join(dir, "bundle")
+    Bundle.run(["bun_walk" | pure_args(f, out)])
+
+    bundled = File.read!(Path.join(out, "root.json"))
+    assert bundled == :json.encode(v3) |> IO.iodata_to_binary()
+    assert Fixture.requests_to("/precompiled/roots/2.json") == 1
+  end
+
   test "a device report decides the present apps, and the env flags are ignored", %{
     tmp_dir: dir
   } do
@@ -259,6 +284,7 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
           "platform" => :null,
           "arch" => :null,
           "otp" => System.otp_release(),
+          "otp_full" => Precompiled.OtpFloor.running_otp(),
           "elixir" => System.version(),
           "cpu" => "aarch64-unknown-linux-gnu",
           "present" => %{
@@ -296,8 +322,96 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
 
     # bun_rdep 1.0.0 is on the device: only bun_rtop is bundled.
     assert bundle_files(out) == shas([top])
-    refute File.exists?(Path.join(out, "v2/manifests/bun_rdep.json"))
-    assert File.regular?(Path.join(out, "v2/manifests/bun_rtop.json"))
+    refute File.exists?(Path.join(out, "manifests/bun_rdep.json"))
+    assert File.regular?(Path.join(out, "manifests/bun_rtop.json"))
+  end
+
+  # The compiler boundaries (Precompiled.OtpFloor): the plan reads the
+  # device's release as the device does. The build here was compiled on
+  # this VM's release, before every shipped boundary on the releases CI
+  # runs; a patch on the fixed line (`<fix>.1`) is past it.
+  test "a full --otp past a compiler fix plans as the device would", %{tmp_dir: dir} do
+    f = Fixture.new(dir)
+    a = publish_app(f, dir, :bun_fl, "1.0.0")
+    otp = System.otp_release()
+    fix = hd(Precompiled.OtpFloor.builtin()[otp]).otp
+    past = "#{fix}.1"
+    Fixture.publish(f, %{"bun_fl" => manifest(%{"1.0.0" => [a]})})
+
+    out = Path.join(dir, "bundle")
+    args = pure_args(f, out)
+    full = List.replace_at(args, Enum.find_index(args, &(&1 == "--otp")) + 1, past)
+    built = Precompiled.OtpFloor.running_otp()
+
+    line =
+      Regex.escape(
+        "built on OTP #{built}, before the compiler fix in #{fix}; running #{past}, with it"
+      )
+
+    assert_raise Mix.Error, ~r/bun_fl: #{line}/, fn -> Bundle.run(["bun_fl" | full]) end
+    refute File.exists?(out)
+
+    Bundle.run(["bun_fl" | args])
+    assert bundle_files(out) == shas([a])
+  end
+
+  # The review's F6: a device report whose otp_full is null (a Mix release
+  # has no OTP_VERSION) plans by the compiler application it names, never
+  # as a release before every boundary; with neither, by nothing.
+  test "a device report plans by the compiler it names, and an unknown one by nothing", %{
+    tmp_dir: dir
+  } do
+    f = Fixture.new(dir)
+    a = publish_app(f, dir, :bun_dr, "1.0.0")
+    Fixture.publish(f, %{"bun_dr" => manifest(%{"1.0.0" => [a]})})
+    otp = System.otp_release()
+    fix = hd(Precompiled.OtpFloor.builtin()[otp])
+    [series | _] = String.split(fix.compiler, ".")
+
+    report = fn name, compiler ->
+      path = Path.join(dir, name)
+
+      env = %{
+        "system" => :null,
+        "otp" => otp,
+        "otp_full" => :null,
+        "compiler" => compiler,
+        "elixir" => System.version(),
+        "cpu" => "aarch64-unknown-linux-gnu",
+        "present" => %{"kernel" => "10.4", "stdlib" => "7.0", "elixir" => System.version()}
+      }
+
+      File.write!(path, :json.encode(%{"format" => 1, "env" => env}))
+      path
+    end
+
+    run = fn out, path ->
+      Bundle.run([
+        "bun_dr",
+        "--out",
+        out,
+        "--device-report",
+        path,
+        "--source",
+        Fixture.base_url(),
+        "--root",
+        f.root_path
+      ])
+    end
+
+    with_fix = report.("with.json", fix.compiler)
+    line = Regex.escape("before the compiler fix in #{fix.otp}; running compiler-#{fix.compiler}")
+
+    assert_raise Mix.Error, ~r/bun_dr: .*#{line}, with it/, fn ->
+      run.(Path.join(dir, "b1"), with_fix)
+    end
+
+    run.(Path.join(dir, "b2"), report.("before.json", "#{series}.0"))
+    assert bundle_files(Path.join(dir, "b2")) == shas([a])
+
+    assert_raise Mix.Error, ~r/bun_dr: .*running \?, not known whether with or before it/, fn ->
+      run.(Path.join(dir, "b3"), report.("none.json", :null))
+    end
   end
 
   test "an app the report has at another version is bundled", %{tmp_dir: dir} do
@@ -313,6 +427,7 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
         "env" => %{
           "system" => %{"name" => "nerves_system_rpi4", "version" => "2.2.1"},
           "otp" => System.otp_release(),
+          "otp_full" => Precompiled.OtpFloor.running_otp(),
           "elixir" => System.version(),
           "cpu" => "aarch64-unknown-linux-gnu",
           "present" => %{"kernel" => "10.4", "stdlib" => "7.0", "elixir" => System.version()}
@@ -366,7 +481,7 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
     a = publish_app(f, dir, :bun_none, "1.0.0")
     Fixture.publish(f, %{"bun_none" => manifest(%{"1.0.0" => [a]})})
     out = Path.join(dir, "bundle")
-    args = pure_args(f, out) |> List.replace_at(4, "26")
+    args = pure_args(f, out) |> List.replace_at(4, "26.0")
 
     assert_raise Mix.Error, ~r/bun_none/, fn -> Bundle.run(["bun_none" | args]) end
     refute File.exists?(out)
@@ -376,7 +491,7 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
     f = Fixture.new(dir)
     out = Path.join(dir, "bundle")
     Fixture.clear_requests()
-    base = ["--otp", "29", "--elixir", "1.20.3", "--source", Fixture.base_url()]
+    base = ["--otp", "29.1", "--elixir", "1.20.3", "--source", Fixture.base_url()]
 
     for {args, message} <- [
           {["bun_x", "--pure" | base], ~r/--out/},
@@ -388,7 +503,9 @@ defmodule Mix.Tasks.Precompiled.BundleTest do
           {["Bad-Name", "--out", out, "--pure" | base], ~r/Bad-Name/},
           {["bun_x@not a version", "--out", out, "--pure" | base], ~r/bun_x@not a version/},
           {["bun_x", "--out", out, "--pure", "--bogus" | base], ~r/--bogus/},
-          {["bun_x", "--out", out, "--pure", "--otp", "29"], ~r/--elixir/},
+          {["bun_x", "--out", out, "--pure", "--otp", "29.1"], ~r/--elixir/},
+          {["bun_x", "--out", out, "--pure", "--otp", "29", "--elixir", "1.20.3"],
+           ~r/--otp takes the device's full OTP release \(29\.2\), got 29/},
           {["bun_x", "--out", out, "--device-report", Path.join(dir, "missing.json")],
            ~r/missing\.json/}
         ] do

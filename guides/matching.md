@@ -23,7 +23,7 @@ A build of a candidate is installed only when **every** rule holds.
 | --- | --- | --- | --- |
 | 1 | Target | be `pure_elixir`, or be made for your Nerves system: on the system version in `mix.lock`, or on another release of that system that provides what the build needs (see below) | native code only runs where its libraries, toolchain and OTP are |
 | 2 | Elixir | have the same major.minor as your Elixir, and a version no newer than yours | compiled Elixir runs forward within a minor, not backward |
-| 3 | OTP | have the same OTP major | record layouts from OTP headers are inlined at compile time |
+| 3 | OTP | have the same OTP major, and have been compiled on the same side of every compiler fix of that major as your OTP (see below) | record layouts from OTP headers are inlined at compile time, and a compiler fix changes what is compiled |
 | 4 | Dependency env | be compiled in the env the dependency compiles in here (`prod`, unless your `deps` entry sets `env:`) | env changes what gets compiled |
 | 5 | Checksum | have the package checksum in your `mix.lock` | it is the exact same release |
 | 6 | Dependencies | be compiled against the versions and checksums in your `mix.lock`, of dependencies Mix loads from Hex here | macros and inlined code from dependencies are baked in |
@@ -53,10 +53,14 @@ depends on what is in the build:
     `major.minor` series (toolchain 15.3.1 and 15.3.2 are both series
     15.3; 15.4.0 is not). Within a series the compiler and C library
     keep their ABI.
-  - **OTP.** The same OTP major, and the OTP the build was made on no
-    newer than your release's: OTP 28.1.0 code runs on OTP 28.2.0, not
-    the other way round. Versions compare part by part, so 27.3.4.1 is
-    older than 27.3.4.3.
+  - **OTP.** The same OTP major, and the OTP the build was made on your
+    release's or an older one on its line: OTP 28.1.0 code runs on OTP
+    28.2.0, not the other way round. Versions follow OTP's version tree
+    (OTP's *Versions* guide, "Order of Versions"), so 27.3.4.1 is older
+    than 27.3.4.3, while 28.5.0.9 and 28.5.1 are on different branches
+    and a build made on one misses on the other. This compares the OTP
+    the build runs against; the OTP that compiled it is rule 3's
+    (below), as for every build.
   - **Libraries.** Every shared library the native code needs (its
     `DT_NEEDED` entries, such as `libc.so.6` or `libstdc++.so.6`) is in
     your release.
@@ -91,6 +95,74 @@ and then the device checks its own libraries too: see
 - a build from Elixir 1.20.1 is served to 1.20.3, not the other way round;
 - a 1.21.0-rc.0 build is served to 1.21.0;
 - a 1.21.0 build is *not* served to 1.21.0-rc.0.
+
+**Rule 3, the compiler fix.** Within an OTP major, older compiled code
+runs on newer releases, but a release that fixes the compiler compiles
+some code differently, and the fix only reaches code compiled again. The
+OTP security release of 2026-12-09 (CVE-2026-133560: the compiler's
+destructive-update pass modified literals in place) is such a fix, so the
+client knows a boundary per major:
+
+| OTP major | Compiler fix in | `compiler` application |
+| --- | --- | --- |
+| 27 | 27.3.4.21 | 8.6.1.9 |
+| 28 | 28.5.0.10 | 9.0.6.5 |
+| 29 | 29.2 | 10.0.9 |
+
+A build is used only when the OTP that compiled it is on the same side of
+every boundary of its major as your own compile, both ways: a build
+compiled before the fix never stands in for your compile on a fixed OTP
+(`built on OTP 28.5.0.2, before the compiler fix in 28.5.0.10; running
+28.5.0.10, with it`), and a build compiled with the fix never stands in
+for your compile on an OTP without it (`built on OTP 29.2, with the
+compiler fix in 29.2; running 29.1.3, before it`). Both are
+`toolchain_otp_compiler`. The fixed build would be the safer code, but it
+is not the bytes your own compile produces, which is what this library
+promises.
+
+Sides follow OTP's version tree, not number order (see OTP's *Versions*
+guide, "Order of Versions"): a version is with the fix when it is the
+fixed version or a descendant of it (29.2.1, 29.3, 28.5.0.11), before it
+when it is an ancestor of it (29.1.3, 28.5, 28.5.0.9), and unknown when
+it is on another branch (28.5.1 against 28.5.0.10, compiler 9.0.7 against
+9.0.6.5), as no descendant is known to hold the fix there.
+
+Your side is read from the running `compiler` application's version,
+which is what compiles and which `otp_patch_apply` can update on its own;
+only when it is not known, from your full OTP release
+(`releases/<major>/OTP_VERSION`). A compiler of another series than the
+fix's (`11.0` on OTP 29) is unknown. A release marked patched (`29.1**`)
+says nothing, as the compiler may have been patched, and a Mix release (a
+Nerves device) has no such file, so there the `compiler` application
+decides. The miss names what decided: `running compiler-10.0.9, with it`
+or `running 29.2, with it`. The OTP that compiled a build is
+its `build.otp_compiler`, or for a host-native build its `build.otp_full`;
+a system build's `otp_full` is the Nerves system's release and does not
+count.
+
+A side that cannot be read is on neither side: a build that records no
+compiler release, or a machine whose compiler and release cannot be read,
+misses on every major with a boundary (`built on OTP ?, not known whether
+with or before the compiler fix in 29.2; ...`). The same rule holds on a device, where the device's
+own compiler application, else its release's OTP in the systems table,
+is your side.
+
+An installed build is held to the boundaries even with no batch to
+recheck it against (the source unreachable, or offline without its
+manifest cached): its install records the OTP that compiled it, and one
+on the other side of a boundary from your compile is removed, so Mix
+compiles it. An install that recorded none is removed too.
+
+The batch may carry a signed `otp_compiler_floors` map for a later fix:
+per major a release (`{"28": "28.5.0.12"}`), or the release and the
+compiler application it ships (`{"28": {"otp": "28.5.0.12", "compiler":
+"9.0.6.7"}}`), or a list of those. Each entry adds a boundary unless it is
+the same as or an ancestor of one the major has; it never replaces or
+removes one, so the shipped boundaries always hold. An entry without a
+compiler is judged by the release alone, so a machine whose release is
+unknown misses on it. An entry that is not a major mapped to a release of
+that major is ignored. An install records the boundaries it was matched
+under, and those still hold when no batch can be read.
 
 **Rule 6, dependencies.** Three parts:
 
@@ -137,22 +209,24 @@ depth; one it has only for another env (`{:lazy_html, ">= 0.1.0", only:
 :test}` in a script run in dev) does not. When Mix cannot load those
 dependencies, every dependency misses on rule 9 (`build method unknown`,
 below). When Mix loads them but the tree is not in the shape the client
-reads (a Mix release that changed it), the lock decides instead: every
-dependency the package declares (optional ones included) that the lock
-has must have been in the build, and dependencies further down are
-compared only by version and checksum.
+reads (a Mix release that changed it), the tree is unknown, and the lock
+cannot stand in for it: it cannot tell an `only: :test` dependency or a
+path dependency further down. Every build then misses with `the dependency
+tree Mix loads here is unknown; no closure to compare`
+(`closure_unknown`).
 
 Some builds are made with a common app's optional dependencies added at
 every depth of the package's tree, so they match such an app as it is
-(the portal calls them world builds, and publishes them under
-`builds_closure` in the manifest). They are considered only where the
-client has read the dependency tree: on your build machine in a Mix
+(the portal calls them world builds). These, and other builds that are
+right for one exact closure only (a firmware target's build without the
+package's optional dependencies, for one), are **closure-only**: the
+manifest marks them `"closure_only": true`. They are considered only where
+the client has read the dependency tree: on your build machine in a Mix
 project, and under `Precompiled.Host.install/2`. Only the whole-tree
 comparison above can tell that such a build is the one Mix would make.
-Where the lock decides instead, they are never considered. The device API,
-`Precompiled.install/2`, never considers them either. The rule holds for
-every release that reads `builds_closure`: one reads it only if it
-compares the whole tree. Releases before 0.7.0 do not read it at all.
+Where the tree is unknown, they are not considered at all, so a version
+that has only such builds misses as not built. The device API,
+`Precompiled.install/2`, never considers them either.
 
 **Rule 8, compile-time inputs.**
 
@@ -281,11 +355,13 @@ compares the whole tree. Releases before 0.7.0 do not read it at all.
     that does not parse) misses as `... is set to options other than
     exactly deterministic ...`. With exactly `deterministic` (what
     nerves_livebook, Nix's `buildMix` and Guix set) only builds the portal
-    compiled with that option are taken, from a version's `deterministic`
-    list, judged by every other rule as usual; a version that has builds
-    but none of those misses as `no ERL_COMPILER_OPTIONS=deterministic
-    build of VERSION yet` (`deterministic_not_built`). A project without
-    the option never takes one of those builds.
+    compiled with that option are taken: the deterministic siblings, whose
+    entry records it as `build.erl_compiler_options` (see
+    [The builds of a version](#the-builds-of-a-version)), judged by every
+    other rule as usual; a version that has builds but none of those misses
+    as `no ERL_COMPILER_OPTIONS=deterministic build of VERSION yet`
+    (`deterministic_not_built`). A project without the option never takes
+    one of those builds.
     Elixir 1.18 and later read the variable once per VM, on its first
     compile (`mix.exs` itself), and compile every later module with that
     value, while rebar3 and `compile.erlang` read it afresh. So it must be
@@ -377,23 +453,78 @@ compares the whole tree. Releases before 0.7.0 do not read it at all.
   `deps` options and no manager to compare, and takes the build Mix makes by
   default.
 
+## The builds of a version
+
+A manifest (`"format": 3`) lists every build of a version in one list,
+`builds`; the client refuses a manifest of any other format whole
+(`manifest format N not supported`). Each entry's kind follows from its
+own fields:
+
+| The entry has | Kind |
+| --- | --- |
+| `target` `host_native` | host-native: see [Host-native builds](#host-native-builds) |
+| a non-empty `foreign_priv` list, or a `build.foreign_priv_target` | foreign: see [Foreign priv builds](#foreign-priv-builds-kino-js-writers) |
+| a `relocation` object | relocated: see [Relocated builds](#relocated-builds-paths-in-the-beams) |
+| none of these | regular |
+
+Two more fields can mark an entry of any kind:
+
+- `build.erl_compiler_options`: a deterministic sibling, compiled with
+  `ERL_COMPILER_OPTIONS=deterministic` (rule 8);
+- `"closure_only": true`: a closure-only build (rule 6), considered only
+  where the dependency tree is known.
+
+An entry that names two kinds is malformed and never taken. So is one
+with a marker of the wrong type (a `relocation` that is not an object, a
+`foreign_priv` that is neither `null` nor a list, a `foreign_priv_target`
+that is not a string, a `closure_only` that is not `true` or `false`),
+one whose `build` is not an object, and one whose `target` is `host`: that is the name of a
+host project's own system, which no build is made for (a host-native
+build names `host_native`).
+
+The kinds are read as tiers, in this order: regular, host-native,
+foreign, relocated. A tier is read only when every earlier one missed, so
+a regular build that passes is taken even when a later tier has one for a
+closer release. A tier holds the entries of its kind that fit your
+project:
+
+- with `ERL_COMPILER_OPTIONS` exactly `deterministic`, only deterministic
+  siblings; otherwise only entries without the option. Host-native builds
+  are read in either case (their rules judge the option); relocated builds
+  never with it;
+- closure-only builds only where the dependency tree is known;
+- host-native builds only on a host project that is no Nerves target.
+
+Each build of the tier is checked by every rule, and among those that
+pass the pick is the one below. When no tier hits, the line gives the
+regular tier's reason (that of its closest build; when it has none,
+`not built for VERSION`, or with `ERL_COMPILER_OPTIONS` `deterministic`
+for a version that has builds without the option, `no
+ERL_COMPILER_OPTIONS=deterministic build of VERSION yet`). A later tier that has builds replaces it with
+its own closest build's reason only while the reason so far says that no
+build was made for your version or system.
+
+A device reads only the regular builds that are neither closure-only nor
+deterministic siblings (see [On a device](#on-a-device)).
+
 ## When several builds match
 
-First the release: among the system builds that pass, only those made
-on the release closest to yours are kept:
+Inside a tier, first the release: among the system builds that pass, only
+those made on the release closest to yours are kept:
 
 1. your exact system version;
 2. else the highest version below yours;
 3. else the lowest version above it.
 
-`pure_elixir` builds count as made on your exact version. Then the first
-of these that applies wins:
+`pure_elixir` and host-native builds count as made on your exact version.
+Then the first of these that applies wins:
 
 1. the build that is already installed (its bytes stay as they are);
 2. the build made on your exact Elixir patch;
 3. the closest older patch;
 4. `pure_elixir` before a system build;
-5. the newest run.
+5. the newest run;
+6. the first listed in the manifest.
 
 An installed build is preferred only among the builds of the closest
 release: when a build for a closer release appears, it replaces the
@@ -409,22 +540,48 @@ why (for example `built for nerves_system_rpi4 2.1.0 (toolchain 15.3),
 project has 2.3.0 (toolchain 15.4)`), and the dependency compiles from
 source.
 
-## Host-native builds (opt-in)
+## Host-native builds
 
-With `config :precompiled, host_native: true`, a project on a Linux
-glibc host, x86_64 or aarch64, that is no Nerves target also considers a
-version's host-native builds, after every other build missed: a NIF
-package's beams and `.so` files built together for one triple
-(`x86_64-linux-gnu`, `aarch64-linux-gnu`, read from
-`:erlang.system_info(:system_architecture)`). Such a build is
-ABI-compatible with your machine, not the bytes your own compile would
-produce, which is why it is opt-in. It installs only when every rule
-above but the target holds, and also:
+A project on a Linux glibc host, x86_64 or aarch64, that is no Nerves
+target also considers a version's host-native builds (entries with
+`target` `host_native`), after its regular builds missed: a NIF package's
+beams and `.so` files built together for one triple (`x86_64-linux-gnu`,
+`aarch64-linux-gnu`, read from `:erlang.system_info(:system_architecture)`).
+
+By default (1.0.0) only exact-origin builds (`exact: true`): the package
+downloads its `.so` at compile time (rustler_precompiled, elixir_make's
+cc_precompiler), and the build recorded everything its downloader picked
+the archive by. Such a build installs only when, beyond the rules below:
+
+- the raw `system_architecture` and NIF version its downloader read equal
+  your VM's, byte for byte (`system_info_differs`, `nif_version_differs`):
+  a vendor spelling the downloader would map differently
+  (`x86_64-redhat-linux-gnu` against `x86_64-pc-linux-gnu`) misses;
+- every `TARGET_*`, force-build, legacy-CPU or mirror variable it read is
+  as unset in your environment as on the builder (`env_differs`; the
+  downloader's own `TARGET_*` reads must be in the record), and its
+  force-build and variant config keys are yours (`compile_env_differs`);
+- its `selection` names the one archive every native file came from, and
+  your own checksum file pins it.
+
+Your own compile then picks the same archive and extracts the same bytes.
+The beams follow the Elixir rule every host build has: the same
+major.minor, your patch no older than the build's.
+`config :precompiled, host_native: false` turns host-native builds off.
+
+With `config :precompiled, host_native: true` a build without that record
+is taken too. Such a build is ABI-compatible with your machine, not the
+bytes your own compile would produce, which is why it needs the opt-in.
+Every host-native build installs only when every rule above but the
+target holds, and also:
 
 - it was made for your machine's triple, with glibc (musl and macOS hosts
   have no triple, and miss);
-- its OTP major is yours and its full OTP version no newer than yours;
-- its NIF version is no newer than your VM's;
+- its OTP major is yours and its full OTP version yours or an older one
+  on its line in OTP's version tree (a release on another branch misses),
+  and it was compiled on your side of every compiler fix (rule 3);
+- its NIF version is no newer than your VM's (an exact-origin build's:
+  equal);
 - every library its `.so` files need is found on your machine
   (`ldconfig -p`, then the `/lib64`, multiarch and `/lib` dirs), for your
   machine's architecture, and defines every symbol version they need;
@@ -443,20 +600,16 @@ a module that uses `Kino.JS` with `assets_path:` packs its assets into an
 archive under kino's `priv`, `_build/<env>/lib/kino/priv/assets/<d>/<h>.tar.gz`,
 where `<d>` is the module's name with every `.` replaced by `_`
 (`Kino.VegaLite` gives `Kino_VegaLite`). The portal serves such a build
-only for the one pattern it reviewed (rule `kino_js_v1`, kino 0.19.1),
-under a version's `foreign_priv` object, which clients before 0.8.0 never
-read. kino's own builds are listed there too, so an older client compiles
-kino from source rather than install one that would lose those archives.
+only for the one pattern it reviewed (rule `kino_js_v1`, kino 0.19.1), as
+a foreign build: an entry whose `foreign_priv` list names the archives.
+kino's own builds are foreign builds too: they name kino as their
+`build.foreign_priv_target`, and place no archives.
 
-The object holds the same lists as the version (`builds`,
-`builds_with_inputs`, `builds_closure`), and inside `deterministic` its
-own. It is read only after the regular builds, and the host-native ones,
-missed, in the same mode: a project that sets
-`ERL_COMPILER_OPTIONS=deterministic` reads only the one inside
-`deterministic`, and `builds_closure` is read only where the dependency
-closure is known, as for the regular lists. Every rule above applies. A
-build there that places archives (kino's own place none) must also pass,
-before anything is downloaded:
+Foreign builds are read only after the regular and the host-native builds
+missed, with the same deterministic-sibling and closure-only rules as
+regular builds (see [The builds of a version](#the-builds-of-a-version)).
+Every rule above applies. A foreign build that places archives must also
+pass, before anything is downloaded:
 
 - its rule is one this client knows (`kino_js_v1`), else
   `foreign_priv_rule_unknown`;
@@ -464,9 +617,9 @@ before anything is downloaded:
   in the directory of one of the build's own modules, one archive per
   directory, at most 64 of them and 10 MiB in all, else `malformed entry`.
 
-A build there without archives is taken only as kino's own (it names
+A foreign build without archives is taken only as kino's own (it names
 kino as its `foreign_priv_target`); for any other package it is a
-`malformed entry`, and so is a kino build there that places archives.
+`malformed entry`, and so is a kino build that places archives.
 
 The writer is then installed after every other dependency of the run,
 writers one at a time by name, and only into a kino that nothing later in
@@ -519,24 +672,23 @@ taken at compile time. A byte copy of such a build would hold the portal
 builder's path, not yours. The portal builds such a package again at two
 more roots, unlike the first and each other in length, depth, case, spaces,
 the project dir's name and the order of the deps and build paths, and keeps
-it only when the three builds differ in those paths alone. It lists it under
-a version's `relocated` object, which clients before 0.9.0 never read, with
-a record of where each path sits: the builder's deps and build paths, the
-other two builds', and per beam every occurrence (a literal, an atom, an
-attribute, a line-table file name).
+it only when the three builds differ in those paths alone. Its entry carries
+a `relocation` record of where each path sits: the builder's deps and build
+paths, the other two builds', and per beam every occurrence (a literal, an
+atom, an attribute, a line-table file name).
 
 A package that depends on such a build is proven the same way, at the same
-three roots, and listed there too: its own beams often hold no path
+three roots, and is a relocated build too: its own beams often hold no path
 (the record names no file to rewrite), but what its compile took from the
 dependency was only proven at those roots, so every rule below holds it.
 The roots' layout is fixed: a record at any other roots is refused, and a
 portal that changed it would need a new record version.
 
-The object holds the same lists as the version (`builds`,
-`builds_with_inputs`, `builds_closure`). It is read last, after the regular,
-host-native and foreign priv lists missed, and never in deterministic mode
-(a relocated build has no deterministic sibling). Every rule above applies,
-then these, before anything is downloaded:
+Relocated builds are read last, after the regular, host-native and foreign
+priv builds missed, and never in deterministic mode (a relocated build has
+no deterministic sibling). Closure-only ones are read only where the
+dependency tree is known. Every rule above applies, then these, before
+anything is downloaded:
 
 - OTP 28 or later (`relocated_otp`): OTP 27 compresses the literal table,
   which the rewrite does not read;
@@ -576,13 +728,15 @@ files' hashes with the paths they were rewritten to. A later run keeps the
 install while your paths are those; a moved project installs it again,
 relocated to its new paths.
 
-A device never installs a relocated build, and a relocation record in any
-list but `relocated` is a `malformed entry`.
+A device never installs a relocated build.
 
 ## On a device
 
 `Precompiled.install/2` chooses builds by the same rules and the same
-release order. Before it installs any build with native code, for your
+release order, among a version's regular builds that are neither
+closure-only nor deterministic siblings: a device cannot compare a build's
+closure with the one Mix compiled your firmware with, nor tell whether your
+firmware was compiled with `ERL_COMPILER_OPTIONS=deterministic`. Before it installs any build with native code, for your
 exact release or another one, it also looks up every library the build
 needs in the device's own `/lib` and `/usr/lib`, and checks the symbol
 versions there. (A build for your exact release made before builds
@@ -602,7 +756,7 @@ time is accepted; one built with it set misses, and the line names the
 variable: `built with CI set at compile time; a device cannot check its
 firmware's build environment`.
 
-Three inputs are the exception (0.10.4):
+Four inputs are the exception (0.10.4, the byte order 1.0.0):
 
 - `CROSSCOMPILE`, which Nerves sets to `<NERVES_TOOLCHAIN>/bin/<tuple>`,
   the tuple named by the toolchain your system release pins. A build for
@@ -629,6 +783,15 @@ Three inputs are the exception (0.10.4):
   with `built on unix:linux; a device cannot check its firmware's build
   machine`, as does one of the `win32` family, and one on a device with no
   Nerves system.
+- A byte order read (`System.endianness/0`: nx and every package with nx in
+  its closure). On a device whose os-release names a Nerves system a build
+  made on a little-endian machine is accepted: every Nerves firmware is
+  compiled where an official Nerves toolchain runs, and those exist for
+  x86_64 and aarch64 hosts on Linux and macOS only (a Windows build runs
+  in WSL2 on one of these), all little-endian. A build made on a big-endian
+  machine still misses with `built on a big-endian machine; a device cannot
+  check its firmware's build machine`, as does a little-endian one on a
+  device with no Nerves system.
 
 These stand for the firmware the device runs, built the way Nerves builds
 it. Not checked:
@@ -643,7 +806,9 @@ it. Not checked:
   name. The default build path, `_build/<target>_<env>`, has one per
   target;
 - a firmware built where `:os.type()` is not unix: a native Windows VM
-  with a toolchain that is not an official Nerves one.
+  with a toolchain that is not an official Nerves one;
+- a firmware built on a big-endian machine, again with a toolchain that is
+  not an official Nerves one.
 
 A device has no compile order either. A build whose dependency read an
 unset config key of an app outside its tree matches only when that app's

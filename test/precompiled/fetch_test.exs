@@ -73,7 +73,7 @@ defmodule Precompiled.FetchTest do
   end
 
   test "manifest: miss on 404, fail on hash mismatch, ok when it matches", %{f: f, config: config} do
-    F.publish(f, %{"ash" => %{"versions" => %{"3.5.2" => %{}}}}, format: 1)
+    F.publish(f, %{"ash" => %{"versions" => %{"3.5.2" => %{"builds" => []}}}})
 
     sha =
       F.get(:batch)
@@ -100,11 +100,10 @@ defmodule Precompiled.FetchTest do
       %{
         "ash" => %{
           "versions" => %{
-            "3.5.2" => %{"pad" => %{"pad" => String.duplicate("a", 9 * 1024 * 1024)}}
+            "3.5.2" => %{"builds" => [], "pad" => String.duplicate("a", 9 * 1024 * 1024)}
           }
         }
-      },
-      format: 1
+      }
     )
 
     sha =
@@ -284,7 +283,7 @@ defmodule Precompiled.FetchTest do
     assert {:ok, %File.Stat{mtime: m}} = File.lstat(file, time: :posix)
     assert m > 1
 
-    F.publish(f, %{"ash" => %{"versions" => %{"3.5.2" => %{}}}}, format: 1)
+    F.publish(f, %{"ash" => %{"versions" => %{"3.5.2" => %{"builds" => []}}}})
 
     sha =
       F.get(:batch)
@@ -323,7 +322,7 @@ defmodule Precompiled.FetchTest do
     defp stop(pids), do: Enum.each(pids, &(Process.unlink(&1) && Process.exit(&1, :kill)))
 
     test "a manifest is read, never refused as changed", %{f: f, config: config} do
-      F.publish(f, %{"ash" => %{"versions" => %{"3.5.2" => %{}}}}, format: 1)
+      F.publish(f, %{"ash" => %{"versions" => %{"3.5.2" => %{"builds" => []}}}})
 
       sha =
         F.get(:batch)["payload"]
@@ -528,12 +527,12 @@ defmodule Precompiled.FetchTest do
     assert {:ok, _} =
              Fetch.install(config, :ash, e, @lock_entry, lib,
                deps_path: deps,
-               provenance: %{sha: sha, path: "v2/manifests", sequence: 7}
+               provenance: %{sha: sha, path: "manifests", sequence: 7}
              )
 
     assert %{
              "manifest_sha256" => ^sha,
-             "manifest_path" => "v2/manifests",
+             "manifest_path" => "manifests",
              "batch_sequence" => 7
            } =
              Path.join(lib, "ash/.mix/precompiled.json") |> File.read!() |> :json.decode()
@@ -547,7 +546,7 @@ defmodule Precompiled.FetchTest do
   } do
     e = entry(with_app(f, [file_entry(F.file(f, "b"), 1)]))
     sha = String.duplicate("ab", 32)
-    prov = %{sha: sha, path: "v2/manifests", sequence: 7, files_sha256: "h", source: "s"}
+    prov = %{sha: sha, path: "manifests", sequence: 7, files_sha256: "h", source: "s"}
 
     assert {:ok, _} =
              Fetch.install(config, :ash, e, @lock_entry, lib, deps_path: deps, provenance: prov)
@@ -778,21 +777,21 @@ defmodule Precompiled.FetchTest do
     F.get(:batch)["payload"]
     |> Base.url_decode64!(padding: false)
     |> :json.decode()
-    |> get_in(["manifests_v2", name])
+    |> get_in(["manifests", name])
   end
 
   test "a manifest is fetched once, then read from the cache by its sha", %{f: f, config: config} do
     F.publish(f, %{"ash" => %{"versions" => %{}}})
     sha = batch_sha("ash")
-    assert {:ok, _} = Fetch.manifest(config, "ash", sha, "v2/manifests")
+    assert {:ok, _} = Fetch.manifest(config, "ash", sha)
     assert File.exists?(Path.join([config.home, "manifests", sha <> ".json"]))
     F.clear_requests()
-    assert {:ok, %{"versions" => _}} = Fetch.manifest(config, "ash", sha, "v2/manifests")
+    assert {:ok, %{"versions" => _}} = Fetch.manifest(config, "ash", sha)
     assert F.requests() == []
 
     # A cache entry that no longer hashes to its name is ignored and refetched.
     File.write!(Path.join([config.home, "manifests", sha <> ".json"]), "{}")
-    assert {:ok, %{"versions" => _}} = Fetch.manifest(config, "ash", sha, "v2/manifests")
+    assert {:ok, %{"versions" => _}} = Fetch.manifest(config, "ash", sha)
     assert length(F.requests()) == 1
   end
 
@@ -807,13 +806,13 @@ defmodule Precompiled.FetchTest do
     sha = batch_sha("ash")
     elsewhere = Path.join(dir, "elsewhere")
     File.mkdir_p!(elsewhere)
-    File.write!(Path.join(elsewhere, "m"), F.get(:manifests_v2)["ash"])
+    File.write!(Path.join(elsewhere, "m"), F.get(:manifests)["ash"])
     cached = Path.join([config.home, "manifests", sha <> ".json"])
     File.mkdir_p!(Path.dirname(cached))
     File.ln_s!(Path.join(elsewhere, "m"), cached)
 
     F.clear_requests()
-    assert {:fail, "cache refused" <> _} = Fetch.manifest(config, "ash", sha, "v2/manifests")
+    assert {:fail, "cache refused" <> _} = Fetch.manifest(config, "ash", sha)
     assert F.requests() == []
     assert {:ok, %File.Stat{type: :symlink}} = File.lstat(cached)
 
@@ -846,7 +845,7 @@ defmodule Precompiled.FetchTest do
     File.mkdir_p!(real)
     File.ln_s!(real, config.home)
     F.publish(f, %{"ash" => %{"versions" => %{}}})
-    assert {:ok, _} = Fetch.manifest(config, "ash", batch_sha("ash"), "v2/manifests")
+    assert {:ok, _} = Fetch.manifest(config, "ash", batch_sha("ash"))
     e = entry(with_app(f, [file_entry(F.file(f, "b"), 1)]))
     assert {:ok, _} = Fetch.install(config, :ash, e, @lock_entry, lib, deps_path: deps)
     assert File.read!(Path.join([real, "files", F.file(f, "b")])) == "b"
@@ -869,7 +868,7 @@ defmodule Precompiled.FetchTest do
     F.publish(f, %{"ash" => %{"versions" => %{}}})
 
     assert {:fail, "cache refused" <> _} =
-             Fetch.manifest(config, "ash", batch_sha("ash"), "v2/manifests")
+             Fetch.manifest(config, "ash", batch_sha("ash"))
 
     e = entry(with_app(f, [file_entry(F.file(f, "b"), 1)]))
 
@@ -941,7 +940,7 @@ defmodule Precompiled.FetchTest do
 
   test "a batch sha that is not 64 hex digits never becomes a file name", %{config: config} do
     assert {:fail, "manifest hash malformed"} =
-             Fetch.manifest(config, "ash", "../../x", "v2/manifests")
+             Fetch.manifest(config, "ash", "../../x")
   end
 
   test "offline: a manifest or file not in the cache is a miss, with no request", %{
@@ -954,7 +953,7 @@ defmodule Precompiled.FetchTest do
     offline = Map.put(config, :offline, true)
 
     assert {:unreachable, "offline: manifest not cached"} =
-             Fetch.manifest(offline, "ash", String.duplicate("a", 64), "v2/manifests")
+             Fetch.manifest(offline, "ash", String.duplicate("a", 64))
 
     e = entry(with_app(f, [file_entry(F.file(f, "b"), 1)]))
 
@@ -1236,7 +1235,7 @@ defmodule Precompiled.FetchTest do
     :ok = Fetch.source_unreachable(config)
 
     assert {:unreachable, "manifest unavailable: cannot connect" <> _} =
-             Fetch.manifest(config, "ash", String.duplicate("a", 64), "v2/manifests")
+             Fetch.manifest(config, "ash", String.duplicate("a", 64))
 
     e = entry(with_app(f, [file_entry(F.file(f, "b"), 1)]))
 
@@ -1250,7 +1249,7 @@ defmodule Precompiled.FetchTest do
     config: config
   } do
     {config, ls} = dead_source(config)
-    _ = Fetch.manifest(config, "ash", String.duplicate("a", 64), "v2/manifests")
+    _ = Fetch.manifest(config, "ash", String.duplicate("a", 64))
     assert {:ok, _} = :gen_tcp.accept(ls, 0)
   end
 
@@ -1267,12 +1266,12 @@ defmodule Precompiled.FetchTest do
       })
 
     F.publish(f, %{"ash" => %{"versions" => %{}}, "jason" => %{"versions" => %{}}})
-    assert {:ok, _} = Fetch.manifest(config, "ash", batch_sha("ash"), "v2/manifests")
+    assert {:ok, _} = Fetch.manifest(config, "ash", batch_sha("ash"))
 
     {:ok, ls} = :gen_tcp.listen(port, ip: {127, 0, 0, 1}, active: false)
     on_exit(fn -> :gen_tcp.close(ls) end)
 
-    assert {:ok, _} = Fetch.manifest(config, "jason", batch_sha("jason"), "v2/manifests")
+    assert {:ok, _} = Fetch.manifest(config, "jason", batch_sha("jason"))
     e = entry(with_app(f, [file_entry(F.file(f, "good"), 4)]))
     assert {:ok, _} = Fetch.install(config, :ash, e, @lock_entry, lib, deps_path: deps)
     assert {:error, :timeout} = :gen_tcp.accept(ls, 0)
@@ -1296,7 +1295,7 @@ defmodule Precompiled.FetchTest do
       F.publish(f, %{"ash" => %{"versions" => %{}}})
       sha = batch_sha("ash")
       F.clear_requests()
-      assert {:ok, _} = Fetch.manifest(config, "ash", sha, "v2/manifests")
+      assert {:ok, _} = Fetch.manifest(config, "ash", sha)
       e = entry(with_app(f, [file_entry(F.file(f, "b"), 1)]))
       assert {:ok, _} = Fetch.install(config, :ash, e, @lock_entry, lib, deps_path: deps)
       assert F.requests() != []
@@ -1313,7 +1312,7 @@ defmodule Precompiled.FetchTest do
       F.corrupt_port(p)
       F.publish(f, %{"ash" => %{"versions" => %{}}})
       sha = batch_sha("ash")
-      assert {:ok, %{"versions" => _}} = Fetch.manifest(config, "ash", sha, "v2/manifests")
+      assert {:ok, %{"versions" => _}} = Fetch.manifest(config, "ash", sha)
       e = entry(with_app(f, [file_entry(F.file(f, "good"), 4)]))
       assert {:ok, _} = Fetch.install(config, :ash, e, @lock_entry, lib, deps_path: deps)
       assert File.read!(Path.join(lib, "ash/ebin/Elixir.Ash.beam")) == "good"
@@ -1321,7 +1320,7 @@ defmodule Precompiled.FetchTest do
       assert File.read!(Path.join([config.home, "files", F.file(f, "good")])) == "good"
 
       assert File.read!(Path.join([config.home, "manifests", sha <> ".json"])) ==
-               F.get(:manifests_v2)["ash"]
+               F.get(:manifests)["ash"]
     end
 
     test "an unreachable content origin falls back to the source", %{
@@ -1333,13 +1332,13 @@ defmodule Precompiled.FetchTest do
       config = Map.put(config, :content, ["http://127.0.0.1:1/precompiled"])
       F.publish(f, %{"ash" => %{"versions" => %{}}})
       F.clear_requests()
-      assert {:ok, _} = Fetch.manifest(config, "ash", batch_sha("ash"), "v2/manifests")
+      assert {:ok, _} = Fetch.manifest(config, "ash", batch_sha("ash"))
       e = entry(with_app(f, [file_entry(F.file(f, "good"), 4)]))
       assert {:ok, _} = Fetch.install(config, :ash, e, @lock_entry, lib, deps_path: deps)
       source = Precompiled.TestServer.port()
       paths = for %{port: ^source, path: path} <- F.requests(), do: path
       assert ("/precompiled/files/" <> F.file(f, "good")) in paths
-      assert Enum.any?(paths, &String.starts_with?(&1, "/precompiled/v2/manifests/"))
+      assert Enum.any?(paths, &String.starts_with?(&1, "/precompiled/manifests/"))
     end
 
     test "by-sha manifest paths are used only when Check says the batch has them", %{
@@ -1350,8 +1349,8 @@ defmodule Precompiled.FetchTest do
       F.publish(f, %{"ash" => %{"versions" => %{}}})
       F.clear_requests()
       config = Map.delete(config, :by_sha)
-      assert {:ok, _} = Fetch.manifest(config, "ash", batch_sha("ash"), "v2/manifests")
-      assert [%{path: "/precompiled/v2/manifests/ash.json"} = r] = F.requests()
+      assert {:ok, _} = Fetch.manifest(config, "ash", batch_sha("ash"))
+      assert [%{path: "/precompiled/manifests/ash.json"} = r] = F.requests()
       assert r.port != p
     end
 
@@ -1363,14 +1362,9 @@ defmodule Precompiled.FetchTest do
       F.clear_requests()
 
       assert {:ok, _} =
-               Fetch.manifest(
-                 Map.put(config, :by_sha, false),
-                 "ash",
-                 batch_sha("ash"),
-                 "v2/manifests"
-               )
+               Fetch.manifest(Map.put(config, :by_sha, false), "ash", batch_sha("ash"))
 
-      assert [%{path: "/precompiled/v2/manifests/ash.json"}] = F.requests()
+      assert [%{path: "/precompiled/manifests/ash.json"}] = F.requests()
     end
   end
 
@@ -1453,7 +1447,7 @@ defmodule Precompiled.FetchTest do
     end
   end
 
-  test "manifest/4 with the cache off neither reads nor writes the cache", %{
+  test "manifest/3 with the cache off neither reads nor writes the cache", %{
     f: f,
     config: config
   } do
@@ -1461,15 +1455,15 @@ defmodule Precompiled.FetchTest do
     sha = batch_sha("ash")
     off = Map.put(config, :cache, false)
 
-    assert {:ok, %{}} = Fetch.manifest(off, "ash", sha, "v2/manifests")
+    assert {:ok, %{}} = Fetch.manifest(off, "ash", sha)
     refute File.exists?(Path.join(config.home, "manifests"))
 
-    assert {:ok, %{}} = Fetch.manifest(config, "ash", sha, "v2/manifests")
+    assert {:ok, %{}} = Fetch.manifest(config, "ash", sha)
     assert File.exists?(Path.join([config.home, "manifests", sha <> ".json"]))
 
     # Cached and valid, but the cache is off: the gone source decides.
     gone = %{off | source: "http://127.0.0.1:#{free_port()}/x"}
-    assert {:unreachable, _} = Fetch.manifest(gone, "ash", sha, "v2/manifests")
+    assert {:unreachable, _} = Fetch.manifest(gone, "ash", sha)
   end
 
   test "an undeclared priv is never part of a verified install", %{
@@ -1626,10 +1620,10 @@ defmodule Precompiled.FetchTest do
       F.publish(f, %{"ash" => %{"versions" => %{}}})
       sha = batch_sha("ash")
       bundle = Path.join(dir, "bundle")
-      File.mkdir_p!(Path.join(bundle, "v2/manifests"))
+      File.mkdir_p!(Path.join(bundle, "manifests"))
       File.mkdir_p!(Path.join(bundle, "files"))
-      {:ok, bytes} = Fetch.get_body(config.source <> "/v2/manifests/ash.json")
-      File.write!(Path.join([bundle, "v2/manifests", "ash.json"]), bytes)
+      {:ok, bytes} = Fetch.get_body(config.source <> "/manifests/ash.json")
+      File.write!(Path.join([bundle, "manifests", "ash.json"]), bytes)
 
       e = entry(with_app(f, [file_entry(F.file(f, "b"), 1)]))
 
@@ -1639,7 +1633,7 @@ defmodule Precompiled.FetchTest do
       end
 
       local = %{config | source: "file://" <> bundle} |> Map.put(:cache, false)
-      assert {:ok, %{}} = Fetch.manifest(local, "ash", sha, "v2/manifests")
+      assert {:ok, %{}} = Fetch.manifest(local, "ash", sha)
 
       assert {:ok, %{files: 2}} =
                Fetch.stage_verified(local, :ash, e, Path.join(dir, "stage"), [])

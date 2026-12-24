@@ -6,7 +6,7 @@
 /tmp/
 erl_crash.dump
 *.ez
-nerves_precompiled-*.tar
+precompiled-*.tar
 /integration/device/_build/
 /integration/device/deps/
 /integration/device/_qemu/

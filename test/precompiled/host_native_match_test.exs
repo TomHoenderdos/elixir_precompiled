@@ -33,7 +33,9 @@ defmodule Precompiled.HostNativeMatchTest do
         otp_full: "28.1.1",
         nif_version: "2.17",
         lib_roots: [c.lib],
-        deps_path: c.deps
+        deps_path: c.deps,
+        # The opt-in: these builds carry no exact-origin record.
+        opt_in: true
       },
       Map.new(over)
     )
@@ -49,6 +51,7 @@ defmodule Precompiled.HostNativeMatchTest do
         system: {"host", ""},
         elixir: "1.20.3",
         otp: "28",
+        otp_full: "28.0",
         dep_env: "prod",
         config: fn _app, _path -> :error end,
         host_native: host(c)
@@ -66,6 +69,7 @@ defmodule Precompiled.HostNativeMatchTest do
           "libc" => "glibc",
           "elixir" => "1.20.3",
           "otp" => "28",
+          "otp_compiler" => "28.0",
           "otp_full" => "28.1",
           "nif_version" => "2.17",
           "dep_env" => "prod",
@@ -113,10 +117,7 @@ defmodule Precompiled.HostNativeMatchTest do
   end
 
   defp doc(builds, host_native),
-    do: %{
-      "format" => 2,
-      "versions" => %{"1.0.0" => %{"builds" => builds, "builds_host_native" => host_native}}
-    }
+    do: %{"format" => 3, "versions" => %{"1.0.0" => %{"builds" => builds ++ host_native}}}
 
   defp firmware(),
     do: %{
@@ -172,7 +173,7 @@ defmodule Precompiled.HostNativeMatchTest do
              Match.select_reason(doc([], [hn(%{"compile_inputs" => nil})]), ctx(c))
   end
 
-  test "without the opt-in the list is never read", c do
+  test "without the opt-in no host-native build is read", c do
     ctx = c |> ctx() |> Map.delete(:host_native)
     assert {:miss, r} = Match.select_reason(doc([firmware()], [hn()]), ctx)
     assert r.code == :not_built_target
@@ -215,7 +216,13 @@ defmodule Precompiled.HostNativeMatchTest do
              miss_code(c, [], [hn(%{"libc" => "musl"})])
 
     assert {:triple_differs, _} = miss_code(c, [], [hn(%{"libc" => nil})])
-    assert {:triple_differs, _} = miss_code(c, [], [hn() |> Map.put("target", "host")])
+    # Another target is no host-native build at all (Match.kind/1); "host",
+    # the host project's own system name, is no build target: malformed,
+    # never read.
+    assert {:not_built_version, _} = miss_code(c, [], [hn() |> Map.put("target", "host")])
+
+    assert {:not_built_target, _} =
+             miss_code(c, [], [hn() |> Map.put("target", "nerves_system_rpi4")])
   end
 
   test "a musl or darwin host has no triple and misses every entry", c do
@@ -322,8 +329,13 @@ defmodule Precompiled.HostNativeMatchTest do
     assert code == :nif_version_newer
   end
 
-  test "an entry that is not a map is malformed, the others still serve", c do
+  test "an entry that is not a map is malformed, never read; the others still serve", c do
     assert {:ok, _, _} = Match.select_reason(doc([], ["nope", 1, hn()]), ctx(c))
-    assert {:malformed_entry, _} = miss_code(c, [], ["nope"])
+    assert {:not_built_version, _} = miss_code(c, [], ["nope"])
+  end
+
+  test "a host-native build is read after the regular ones, wherever it is listed", c do
+    assert {:ok, %{"target" => "pure_elixir"}, _} =
+             Match.select_reason(doc([hn(), pure()], []), ctx(c))
   end
 end

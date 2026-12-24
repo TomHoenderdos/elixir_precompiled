@@ -783,16 +783,9 @@ defmodule Precompiled.Device.RulesTest do
                Rules.check(with_inputs([%{"kind" => "nope"}]), "recon", ctx())
     end
 
-    test "builds_with_inputs are read" do
-      manifest = %{
-        "format" => 2,
-        "versions" => %{"1.0.0" => %{"builds" => [], "builds_with_inputs" => [with_inputs([])]}}
-      }
-
+    test "builds with compile_inputs are read" do
+      manifest = manifest(%{"1.0.0" => [with_inputs([])]})
       assert {:ok, "1.0.0", _, _} = Rules.select(manifest, "recon", nil, ctx())
-
-      odd = put_in(manifest, ["versions", "1.0.0", "builds_with_inputs"], "nope")
-      assert {:miss, "no builds published"} = Rules.select(odd, "recon", nil, ctx())
     end
 
     # 0.10.4: a firmware-judged build's CROSSCOMPILE and mix_target items,
@@ -923,13 +916,8 @@ defmodule Precompiled.Device.RulesTest do
       assert {:ok, _} = Rules.check(pure, "recon", rpi3())
     end
 
-    test "select/4 picks the served build from builds_with_inputs for an rpi3 firmware" do
-      manifest = %{
-        "format" => 2,
-        "versions" => %{
-          "2.3.1" => %{"builds" => [], "builds_with_inputs" => [served(:circuits_gpio_rpi3)]}
-        }
-      }
+    test "select/4 picks the served build with its inputs for an rpi3 firmware" do
+      manifest = manifest(%{"2.3.1" => [served(:circuits_gpio_rpi3)]})
 
       assert {:ok, "2.3.1", %{"target" => "nerves_system_rpi3"}, _} =
                Rules.select(manifest, "circuits_gpio", nil, rpi3())
@@ -938,25 +926,51 @@ defmodule Precompiled.Device.RulesTest do
                Rules.select(manifest, "circuits_gpio", nil, rpi3(mix_target: nil))
     end
 
-    # A device has no env closure, so a world build is never a candidate.
-    test "builds_closure is never read" do
-      world = build(run_id: "world")
+    # A device has no env closure, so a closure-only build (world, pinned,
+    # a firmware build without optional deps) is never a candidate.
+    test "a closure_only build is never read" do
+      world = Map.put(build(run_id: "world"), "closure_only", true)
 
-      manifest = %{
-        "format" => 2,
-        "versions" => %{"1.0.0" => %{"builds" => [], "builds_closure" => [world]}}
-      }
+      assert {:miss, "no builds published"} =
+               Rules.select(manifest(%{"1.0.0" => [world]}), "recon", nil, ctx())
 
-      assert {:miss, "no builds published"} = Rules.select(manifest, "recon", nil, ctx())
+      assert {:ok, "1.0.0", picked, _} =
+               Rules.select(manifest(%{"1.0.0" => [world, build()]}), "recon", nil, ctx())
 
-      both = put_in(manifest, ["versions", "1.0.0", "builds"], [build()])
-      assert {:ok, "1.0.0", picked, _} = Rules.select(both, "recon", nil, ctx())
+      assert picked["build"]["run_id"] == "r1"
+
+      # One that is no boolean makes the entry malformed: never read either.
+      odd = Map.put(build(run_id: "odd"), "closure_only", "yes")
+
+      assert {:miss, "no builds published"} =
+               Rules.select(manifest(%{"1.0.0" => [odd]}), "recon", nil, ctx())
+    end
+
+    # A device has no deterministic rule: a build compiled with
+    # ERL_COMPILER_OPTIONS=deterministic is never a candidate.
+    test "a deterministic sibling is never read" do
+      sibling = put_in(build(run_id: "det"), ["build", "erl_compiler_options"], ["deterministic"])
+
+      assert {:miss, "no builds published"} =
+               Rules.select(manifest(%{"1.0.0" => [sibling]}), "recon", nil, ctx())
+
+      assert {:ok, "1.0.0", picked, _} =
+               Rules.select(manifest(%{"1.0.0" => [sibling, build()]}), "recon", nil, ctx())
+
       assert picked["build"]["run_id"] == "r1"
     end
 
-    # 0.8.0: a writer whose compile packs Kino.JS assets into kino's priv
-    # is listed only under foreign_priv, which a device never reads.
-    test "foreign_priv is never read; a writer found only there says so" do
+    # #85: a host-native build is made for a host triple, never a device.
+    test "a host-native build is never read" do
+      hn = build(target: "host_native", run_id: "hn")
+
+      assert {:miss, %{code: :not_built_version}, "1.0.0"} =
+               Rules.select_coded(manifest(%{"1.0.0" => [hn]}), "recon", nil, ctx())
+    end
+
+    # 0.8.0: a writer whose compile packs Kino.JS assets into kino's priv is
+    # a foreign build, which a device never reads.
+    test "a foreign build is never read; a version of a writer's only says so" do
       entry = %{
         "app" => "kino",
         "path" => "priv/assets/X/uxwh53kfq2wszgf23hqwgkuiza.tar.gz",
@@ -967,51 +981,45 @@ defmodule Precompiled.Device.RulesTest do
 
       writer = Map.put(build(), "foreign_priv", [entry])
       kino_own = put_in(build(), ["build", "foreign_priv_target"], "kino")
-
-      m = fn builds, foreign ->
-        %{
-          "format" => 2,
-          "versions" => %{
-            "1.0.0" => %{"builds" => builds, "foreign_priv" => %{"builds" => foreign}}
-          }
-        }
-      end
+      m = fn builds -> manifest(%{"1.0.0" => builds}) end
 
       assert {:miss, %{code: :foreign_priv_device, args: ["kino"]}, "1.0.0"} =
-               Rules.select_coded(m.([], [writer]), "recon", nil, ctx())
+               Rules.select_coded(m.([writer]), "recon", nil, ctx())
 
       assert {:miss, "writes into kino's priv at compile time; not installed on a device"} =
-               Rules.select(m.([], [writer]), "recon", nil, ctx())
+               Rules.select(m.([writer]), "recon", nil, ctx())
 
-      # kino's own build there (no entries) is not read either.
+      # kino's own build (no entries; the device's rules alone would pass
+      # it) is not read either.
       assert {:miss, %{code: :not_built_version}, "1.0.0"} =
-               Rules.select_coded(m.([], [kino_own]), "recon", nil, ctx())
+               Rules.select_coded(m.([kino_own]), "recon", nil, ctx())
 
-      # A regular build beside it is judged as always.
-      assert {:ok, "1.0.0", _, _} = Rules.select(m.([build()], [writer]), "recon", nil, ctx())
+      # A regular build beside them is judged as always.
+      assert {:ok, "1.0.0", picked, _} =
+               Rules.select(m.([writer, kino_own, build()]), "recon", nil, ctx())
 
-      # A regular-list build that carries foreign entries is a malformed entry.
-      assert {:miss, %{code: :malformed_entry}, _} =
-               Rules.select_coded(m.([writer], []), "recon", nil, ctx())
+      assert picked == build()
+
+      # A writer's closure-only build or sibling is not its version's reason.
+      for odd <- [
+            Map.put(writer, "closure_only", true),
+            put_in(writer, ["build", "erl_compiler_options"], ["deterministic"])
+          ] do
+        assert {:miss, %{code: :not_built_version}, "1.0.0"} =
+                 Rules.select_coded(m.([odd]), "recon", nil, ctx())
+      end
     end
 
-    # 0.9.0: a relocated build is listed only under `relocated`, which a
-    # device never reads; one in a regular list is a malformed entry.
-    test "relocated is never read; a relocation record in a regular list is malformed" do
+    # 0.9.0: a relocated build's beams hold its builder's paths; a device
+    # never reads one.
+    test "a relocated build is never read" do
       relocated = Map.put(build(), "relocation", %{"deps" => "/work/proj/deps"})
 
-      m = fn builds, rel ->
-        %{
-          "format" => 2,
-          "versions" => %{"1.0.0" => %{"builds" => builds, "relocated" => %{"builds" => rel}}}
-        }
-      end
-
       assert {:miss, %{code: :not_built_version}, "1.0.0"} =
-               Rules.select_coded(m.([], [relocated]), "recon", nil, ctx())
+               Rules.select_coded(manifest(%{"1.0.0" => [relocated]}), "recon", nil, ctx())
 
-      assert {:miss, %{code: :malformed_entry}, _} =
-               Rules.select_coded(m.([relocated], []), "recon", nil, ctx())
+      # check/3 still refuses one handed to it.
+      assert {:miss, "malformed entry", 0} = Rules.check(relocated, "recon", ctx())
     end
 
     defp order_item(default, seen, app \\ "fx_order_app", reader \\ "fx_order_reader") do
@@ -1120,4 +1128,187 @@ defmodule Precompiled.Device.RulesTest do
   end
 
   defp enc(term), do: Base.url_encode64(:erlang.term_to_binary(term), padding: false)
+
+  # The compiler boundary (OTP 29.2, compiler 10.0.9): on a device as on
+  # the host, a build stands in only for a compile on its own side of it,
+  # both ways. A compile on the device runs its compiler application, and
+  # its own release, else its release's OTP in the systems table. The
+  # fixture device runs 29.1.3, and its builds record 29.1.3.
+  describe "the compiler boundary" do
+    defp compiled(release), do: build(otp_compiler: release)
+
+    test "a build on the other side of it misses, both ways" do
+      fixed = env(otp_full: "29.2")
+
+      assert {:miss,
+              "built on OTP 29.1.3, before the compiler fix in 29.2; running 29.2, with it", 3} =
+               Rules.check(compiled("29.1.3"), "x", ctx(env: fixed))
+
+      assert {:ok, _} = Rules.check(compiled("29.2"), "x", ctx(env: fixed))
+      assert {:ok, _} = Rules.check(compiled("29.1.3"), "x", ctx())
+
+      assert {:miss,
+              "built on OTP 29.2, with the compiler fix in 29.2; running 29.1.3, before it", 3} =
+               Rules.check(compiled("29.2"), "x", ctx())
+    end
+
+    test "a build that records no compiler release misses on either side" do
+      for env <- [env(), env(otp_full: "29.2")] do
+        assert {:miss,
+                "built on OTP ?, not known whether with or before the compiler fix in 29.2; " <> _,
+                3} =
+                 Rules.check(build(otp_compiler: nil), "x", ctx(env: env))
+      end
+    end
+
+    # The review's F6: a Mix release has no OTP_VERSION, so a device's own
+    # release is unknown; its compiler application is known, and decides.
+    test "a device with no release of its own is judged by its compiler" do
+      no_release = fn compiler -> env(otp_full: nil, compiler: compiler) end
+
+      assert {:ok, _} = Rules.check(compiled("29.2"), "x", ctx(env: no_release.("10.0.9")))
+
+      assert {:miss,
+              "built on OTP 29.1.3, before the compiler fix in 29.2; running compiler-10.0.9, with it",
+              3} = Rules.check(compiled("29.1.3"), "x", ctx(env: no_release.("10.0.9")))
+
+      assert {:ok, _} = Rules.check(compiled("29.1.3"), "x", ctx(env: no_release.("10.0.8")))
+    end
+
+    # The review's R3: a batch boundary that names its compiler places a
+    # device with no release of its own; one that names none cannot.
+    test "a batch boundary with a compiler places a device with no release" do
+      with_compiler =
+        Precompiled.OtpFloor.floors(%{"29" => %{"otp" => "29.3", "compiler" => "10.1"}})
+
+      without = Precompiled.OtpFloor.floors(%{"29" => "29.3"})
+      device = env(otp_full: nil, compiler: "10.1.1")
+
+      assert {:ok, _} =
+               Rules.check(compiled("29.3"), "x", ctx(env: device, otp_floors: with_compiler))
+
+      assert {:miss,
+              "built on OTP 29.2.1, before the compiler fix in 29.3; running compiler-10.1.1, with it",
+              3} =
+               Rules.check(compiled("29.2.1"), "x", ctx(env: device, otp_floors: with_compiler))
+
+      assert {:miss,
+              "built on OTP 29.3, with the compiler fix in 29.3; running ?, not known whether with or before it",
+              3} =
+               Rules.check(compiled("29.3"), "x", ctx(env: device, otp_floors: without))
+    end
+
+    test "without either, the release's OTP in the systems table decides" do
+      systems = fn otp ->
+        %{"nerves_system_rpi4" => %{"2.2.1" => %{"otp" => otp, "libs" => %{}}}}
+      end
+
+      unknown = env(otp_full: nil, compiler: nil)
+
+      assert {:miss,
+              "built on OTP 29.1.3, before the compiler fix in 29.2; running 29.2, with it", 3} =
+               Rules.check(compiled("29.1.3"), "x", ctx(env: unknown, systems: systems.("29.2")))
+
+      assert {:ok, _} =
+               Rules.check(compiled("29.1.3"), "x", ctx(env: unknown, systems: systems.("29.1")))
+
+      # Neither: unknown, and nothing passes.
+      for release <- ["29.1.3", "29.2"] do
+        assert {:miss, "built on OTP " <> _, 3} =
+                 Rules.check(compiled(release), "x", ctx(env: unknown))
+      end
+    end
+
+    # The review's F5: across releases the table's OTP is compared as
+    # before; rule 3 judges the compiler.
+    test "a native build for another release is judged by its compiler" do
+      tc = "nerves_toolchain_aarch64_nerves_linux_gnu"
+
+      systems = %{
+        "nerves_system_rpi4" => %{
+          "2.2.1" => %{
+            "toolchain" => %{"package" => tc, "version" => "15.3.2", "series" => "15.3"},
+            "otp" => "29.2",
+            "libs" => %{"libc.so.6" => ["GLIBC_2.17"]}
+          }
+        }
+      }
+
+      xbuild = fn otp_full, compiler ->
+        b = build(target: "nerves_system_rpi4", system_version: "2.2.0", otp_compiler: compiler)
+
+        update_in(
+          b["build"],
+          &Map.merge(&1, %{
+            "native" => true,
+            "portable" => true,
+            "otp_full" => otp_full,
+            "toolchain" => %{"package" => tc, "version" => "15.3.1"},
+            "elf" => %{"needs" => %{"libc.so.6" => ["GLIBC_2.17"]}}
+          })
+        )
+      end
+
+      ctx = ctx(env: env(otp_full: "29.2"), systems: systems)
+
+      assert {:ok, _} = Rules.check(xbuild.("29.1.3", "29.2"), "x", ctx)
+
+      assert {:miss,
+              "built on OTP 29.1.3, before the compiler fix in 29.2; running 29.2, with it", 3} =
+               Rules.check(xbuild.("29.1.3", "29.1.3"), "x", ctx)
+    end
+
+    # Fix round 3: across releases the table's OTP and the build's follow
+    # OTP's version tree: a build from another branch misses.
+    test "a native build for another release from another OTP branch misses" do
+      tc = "nerves_toolchain_aarch64_nerves_linux_gnu"
+
+      systems = fn otp ->
+        %{
+          "nerves_system_rpi4" => %{
+            "2.2.1" => %{
+              "toolchain" => %{"package" => tc, "version" => "15.3.2", "series" => "15.3"},
+              "otp" => otp,
+              "libs" => %{"libc.so.6" => ["GLIBC_2.17"]}
+            }
+          }
+        }
+      end
+
+      b = build(target: "nerves_system_rpi4", system_version: "2.2.0")
+
+      xbuild =
+        update_in(
+          b["build"],
+          &Map.merge(&1, %{
+            "native" => true,
+            "portable" => true,
+            "otp_full" => "29.1.3.1",
+            "toolchain" => %{"package" => tc, "version" => "15.3.1"},
+            "elf" => %{"needs" => %{"libc.so.6" => ["GLIBC_2.17"]}}
+          })
+        )
+
+      assert {:miss, "built on OTP 29.1.3.1, release has 29.1.4", 0} =
+               Rules.check(xbuild, "x", ctx(systems: systems.("29.1.4")))
+
+      assert {:ok, _} = Rules.check(xbuild, "x", ctx(systems: systems.("29.1.3.2")))
+    end
+
+    test "a boundary the batch raised adds to the shipped one" do
+      floors = Precompiled.OtpFloor.floors(%{"29" => "29.3"})
+      between = ctx(env: env(otp_full: "29.2.5"), otp_floors: floors)
+
+      assert {:miss, "built on OTP 29.1.3, before the compiler fix in 29.2; " <> _, 3} =
+               Rules.check(compiled("29.1.3"), "x", between)
+
+      assert {:ok, _} = Rules.check(compiled("29.2.1"), "x", between)
+
+      past = ctx(env: env(otp_full: "29.3"), otp_floors: floors)
+
+      assert {:miss,
+              "built on OTP 29.2.1, before the compiler fix in 29.3; running 29.3, with it", 3} =
+               Rules.check(compiled("29.2.1"), "x", past)
+    end
+  end
 end

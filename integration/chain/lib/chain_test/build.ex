@@ -20,8 +20,8 @@ defmodule ChainTest.Build do
   merged into the fixture's `config :precompiled` through a config
   file the fixture imports from `CHAIN_CLIENT_CONFIG` (written outside the
   home, removed after the build; without a `:client_config` the variable is
-  unset, so nothing reaches the next build). And `:client_env`: a few
-  environment variables (`client_env_names/0`, the names a client might
+  unset, so nothing reaches the next build). And `:client_env`:
+  environment variables (`client_env_names/0`, the name a client might
   wrongly read a root path from) set for this build; every allowed name
   not given is unset.
 
@@ -75,15 +75,13 @@ defmodule ChainTest.Build do
 
   # Variables that would point the fixture build somewhere else, or turn
   # the client off.
-  @unset ~w(PRECOMPILED NERVES_PRECOMPILED NERVES_PRECOMPILED_HOME MIX_BUILD_PATH
-            MIX_BUILD_ROOT MIX_DEPS_PATH MIX_EXS MIX_LOCKFILE)
+  @unset ~w(PRECOMPILED MIX_BUILD_PATH MIX_BUILD_ROOT MIX_DEPS_PATH MIX_EXS MIX_LOCKFILE)
 
   # T9 pins today's behaviour: the client reads no root path from the
-  # environment. These are the names it would use if it did, by its own
-  # pattern (`PRECOMPILED` or the old `NERVES_PRECOMPILED`, plus
-  # `_ROOT`), and deliberately nothing else: a case cannot turn the client
-  # off or move its home through this.
-  @client_env ~w(PRECOMPILED_ROOT NERVES_PRECOMPILED_ROOT)
+  # environment. This is the name it would use if it did, by its own
+  # pattern (`PRECOMPILED` plus `_ROOT`), and deliberately nothing else: a
+  # case cannot turn the client off or move its home through this.
+  @client_env ~w(PRECOMPILED_ROOT)
 
   @type client_config :: %{
           optional(:clock_offset_seconds) => integer(),

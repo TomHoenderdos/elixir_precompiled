@@ -21,16 +21,16 @@ defmodule ChainTest.ConformanceTest do
   @status %{
     id: "N5-manifest-500",
     description: "A 500 on jason's manifest.",
-    transform: {ChainTest.Mirror.Status, %{paths: ["v2/manifests/jason.json"], status: 500}},
+    transform: {ChainTest.Mirror.Status, %{paths: ["manifests/jason.json"], status: 500}},
     client: %{default: :snapshot, deps: %{jason: {:miss, "manifest unavailable:"}}},
     harness: %{"build/hit:jason" => :fail}
   }
 
   setup %{tmp_dir: tmp} do
     snap_dir = Path.join(tmp, "snap")
-    File.mkdir_p!(Path.join(snap_dir, "v2/manifests"))
+    File.mkdir_p!(Path.join(snap_dir, "manifests"))
     File.write!(Path.join(snap_dir, "batch.json"), "{}")
-    File.write!(Path.join(snap_dir, "v2/manifests/jason.json"), "{}")
+    File.write!(Path.join(snap_dir, "manifests/jason.json"), "{}")
 
     fixture = Path.join(tmp, "fixture")
     Synthetic.tree(fixture, "rpi4", %{jason: {"1.4.5", String.duplicate("a", 64)}})
@@ -46,7 +46,7 @@ defmodule ChainTest.ConformanceTest do
       deps: %{
         "jason" => %{
           version: "1.4.5",
-          manifest: "v2/manifests/jason.json",
+          manifest: "manifests/jason.json",
           sha256: nil,
           builds: 1,
           files: 1
@@ -82,7 +82,7 @@ defmodule ChainTest.ConformanceTest do
         {:ok, _} = HTTP.get(input.source <> "/batch.json", 5_000)
 
         line =
-          case HTTP.get(input.source <> "/v2/manifests/jason.json", 5_000) do
+          case HTTP.get(input.source <> "/manifests/jason.json", 5_000) do
             {:ok, _} ->
               {"jason", "1.4.5", "hit", "0.3 MB"}
 
@@ -204,9 +204,9 @@ defmodule ChainTest.ConformanceTest do
     Conformance.run(ctx.opts, steps(self(), ctx.snapshot))
     refute File.exists?(ctx.snapshot.dir)
 
-    File.mkdir_p!(Path.join(ctx.snapshot.dir, "v2/manifests"))
+    File.mkdir_p!(Path.join(ctx.snapshot.dir, "manifests"))
     File.write!(Path.join(ctx.snapshot.dir, "batch.json"), "{}")
-    File.write!(Path.join(ctx.snapshot.dir, "v2/manifests/jason.json"), "{}")
+    File.write!(Path.join(ctx.snapshot.dir, "manifests/jason.json"), "{}")
 
     {verdicts, _} =
       Conformance.run(%{ctx.opts | snapshot_dir: ctx.snapshot.dir}, steps(self(), ctx.snapshot))
@@ -419,10 +419,7 @@ defmodule ChainTest.ConformanceTest do
       c =
         v2(@t0, %{
           setup: {ChainTest.Conformance.Setup.PlantRoot, %{path: "attacker/root.json"}},
-          client_env: %{
-            "PRECOMPILED_ROOT" => {:home, "attacker/root.json"},
-            "NERVES_PRECOMPILED_ROOT" => "/abs/root.json"
-          }
+          client_env: %{"PRECOMPILED_ROOT" => {:home, "attacker/root.json"}}
         })
 
       cases!(ctx.opts, [c, %{@t0 | id: "T0b"}])
@@ -440,7 +437,6 @@ defmodule ChainTest.ConformanceTest do
 
       assert_received {:build, %{home: home, client_env: env}}
       assert env["PRECOMPILED_ROOT"] == Path.join(home, "attacker/root.json")
-      assert env["NERVES_PRECOMPILED_ROOT"] == "/abs/root.json"
       assert_received {:planted, true}
       assert_received {:build, %{client_env: nil}}
     end
@@ -571,7 +567,7 @@ defmodule ChainTest.ConformanceTest do
 
       build = fn input ->
         send(test, {:build, input})
-        {:ok, _} = HTTP.get(input.source <> "/v2/manifests/jason.json", 5_000)
+        {:ok, _} = HTTP.get(input.source <> "/manifests/jason.json", 5_000)
         {:error, why} = HTTP.get(input.source <> "/batch.json", 5_000)
         send(test, {:batch, why})
 
@@ -615,7 +611,7 @@ defmodule ChainTest.ConformanceTest do
                  Conformance.run(ctx.opts, steps(self(), ctx.snapshot))
 
         assert detail =~ "transform error"
-        assert detail =~ "v2/manifests/jason.json"
+        assert detail =~ "manifests/jason.json"
       end
     end
   end
@@ -885,7 +881,7 @@ defmodule ChainTest.ConformanceTest do
           :error -> {"jason", "1.4.5", "fail", "batch unavailable"}
         end
 
-      if elem(line, 2) == "hit", do: :ok = tls_get(source <> "/v2/manifests/jason.json", cacerts)
+      if elem(line, 2) == "hit", do: :ok = tls_get(source <> "/manifests/jason.json", cacerts)
       Synthetic.report([line])
     end
 

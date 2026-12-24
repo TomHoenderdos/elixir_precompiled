@@ -60,7 +60,7 @@ defmodule Mix.Tasks.Precompiled.Deps do
   @spec install((-> term())) :: :ok
   def install(ensure_compiled) do
     _ = ensure_compiled.()
-    _ = Precompiled.Host.run(allow_host: true)
+    _ = Precompiled.Host.run()
     :ok
   rescue
     e ->

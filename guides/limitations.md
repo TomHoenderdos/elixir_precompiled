@@ -57,12 +57,15 @@ dependency, that path is the dependency's.
 
 ## Trust
 
-**One key signs everything.** The portal holds one online key for both
-the root and the batches. Whoever controls the portal host could ship code
-to every project and device that uses the library, until a library
-release ships a new root.
-*Status:* proposals to split the roles are in the compatibility
-repository's `docs/PRECOMPILED_SIGNING_PROPOSALS.md`. See
+**The batch key is online.** The root keys are kept offline, but the
+key that signs batches is on the portal host. Whoever controls that host
+can sign batches, and so ship code to every project and device that uses
+the library, until the next root names a new batch key, which online
+clients follow within an hour; they cannot sign a root.
+*Impact:* high while it lasts, and for an online client it lasts until
+the batch key is rotated plus at most an hour; a client that is offline
+or cut off from the source keeps a cached batch up to 24 hours after
+its issue. See
 [Who you are trusting today](trust.md#who-you-are-trusting-today).
 
 **A fresh machine can't spot an older batch.** With no trust state yet
@@ -109,17 +112,16 @@ consolidated, and Dialyzer has no types for them. A run says how many.
 
 See also [Not supported](device.md#not-supported) in the device guide.
 
-**Offline bundles last 24 hours for now.** A bundle that is good for
-longer needs a signed `offline.json`, and the root this library ships has
-no `offline` role yet.
-*Until then:* build the bundle the same day you install it.
+**An offline bundle needs its `offline.json` signed.** Without one, a
+bundle is its online batch and lasts 24 hours; with one (signed by the
+root's `offline` role, which root version 2 has), it has no expiry.
 
 **An unsynced clock weakens a bundle's expiry check.** A device without
 NTP judges a bundle's batch by its own clock, which only has to be later
 than this library's build time. A batch that has really expired can still
 pass. The batch must still be signed and not older than one the device
-already saw. This goes away once bundles carry a signed `offline.json`,
-which needs no clock.
+already saw. A bundle with a signed `offline.json` does not have this
+problem: that document needs no clock.
 
 **A Kino.JS writer never installs on a device.** Its archives belong in
 kino's own directory, which a device's store cannot take.
@@ -171,11 +173,3 @@ on the first OTP that ships one.
 would accept.
 *Fix:* call `Logger.configure/1` (or `Logger.put_module_level/2`) at
 runtime in the notebook.
-
-## Upgrading from an older version
-
-**Older installs are not rechecked.** Builds installed by a version of this
-library from before provenance files carry none, so they are not
-rechecked.
-*Fix:* run `mix deps.clean --build`, or start from a clean `_build`. For
-`Precompiled.Host.install/2`, use a forced install.

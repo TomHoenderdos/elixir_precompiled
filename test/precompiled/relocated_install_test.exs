@@ -111,7 +111,7 @@ defmodule Precompiled.RelocatedInstallTest do
       beam_path: beam_path,
       prov: %{
         sha: String.duplicate("ab", 32),
-        path: "v2/manifests",
+        path: "manifests",
         sequence: 1,
         files_sha256: "h"
       }

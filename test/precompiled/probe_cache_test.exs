@@ -77,4 +77,16 @@ defmodule Precompiled.ProbeCacheTest do
   test "the project's paths are part of the key" do
     refute key(env()) == key(env(deps_path: "/other/deps"))
   end
+
+  # A probe list is decided by the manifests the batch names, so another
+  # manifest sha for any package is another key, at the same sequence.
+  test "the batch's manifests are part of the key" do
+    config = %{toolchain: {"1.20.3", "29"}}
+    a = %{sequence: 1, manifests: %{"jason" => String.duplicate("a", 64)}}
+    b = %{sequence: 1, manifests: %{"jason" => String.duplicate("b", 64)}}
+
+    assert ProbeCache.key(env(), config, a) == ProbeCache.key(env(), config, a)
+    refute ProbeCache.key(env(), config, a) == ProbeCache.key(env(), config, b)
+    refute ProbeCache.key(env(), config, a) == key(env())
+  end
 end

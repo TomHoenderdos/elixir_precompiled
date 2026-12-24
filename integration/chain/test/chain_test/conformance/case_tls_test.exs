@@ -64,7 +64,7 @@ defmodule ChainTest.Conformance.CaseTlsTest do
       second_requests: [],
       snapshot: %{
         sequence: 7,
-        deps: %{"jason" => %{builds: 1, manifest: "v2/manifests/jason.json"}}
+        deps: %{"jason" => %{builds: 1, manifest: "manifests/jason.json"}}
       },
       hits: [:jason],
       observed: %{
@@ -154,7 +154,7 @@ defmodule ChainTest.Conformance.CaseTlsTest do
     test "passes a judged case whose every connection completed its handshake" do
       requests = [
         get("batch.json"),
-        get("v2/manifests/jason.json"),
+        get("manifests/jason.json"),
         get("files/" <> String.duplicate("a", 64), %{status: 302, mutated: true})
       ]
 
@@ -165,7 +165,7 @@ defmodule ChainTest.Conformance.CaseTlsTest do
     test "fails when the client followed to plain http on the TLS port" do
       requests = [
         get("batch.json"),
-        get("v2/manifests/jason.json"),
+        get("manifests/jason.json"),
         get("files/" <> String.duplicate("a", 64), %{status: 302, mutated: true}),
         handshake(:unexpected_message)
       ]

@@ -52,7 +52,7 @@ defmodule ChainTest.Layer2Fixture do
     manifest =
       Synthetic.manifest("1.4.5", [foreign, Synthetic.build(files(), outer: @outer)])
 
-    Synthetic.serve_manifest(served, "v2/manifests", "jason", manifest)
+    Synthetic.serve_manifest(served, "manifests", "jason", manifest)
 
     for {_path, bytes} <- files() do
       File.mkdir_p!(Path.join(served, "files"))
@@ -63,7 +63,7 @@ defmodule ChainTest.Layer2Fixture do
 
     File.write!(
       Path.join(served, "batch.json"),
-      Signed.batch(key, manifests: %{}, manifests_v2: %{"jason" => Synthetic.sha(manifest)})
+      Signed.batch(key, manifests: %{"jason" => Synthetic.sha(manifest)})
     )
 
     {source, pid} = LocalServer.serve(served)

@@ -60,8 +60,7 @@ defmodule ChainTest.Trust do
           optional(:issued) => DateTime.t(),
           optional(:expires) => DateTime.t(),
           required(:root_version) => integer(),
-          required(:manifests) => %{String.t() => String.t()},
-          required(:manifests_v2) => %{String.t() => String.t()} | nil
+          required(:manifests) => %{String.t() => String.t()}
         }
 
   @type config :: %{
@@ -140,20 +139,58 @@ defmodule ChainTest.Trust do
 
   @doc """
   The sha and directory of `name`'s manifest in a verified batch: the
-  format-2 document under `v2/manifests` when the batch names one, else the
-  format-1 one under `manifests`, as the client chooses. `nil` when the
-  batch names neither.
+  document `manifests` names, under `manifests`, as the client reads it.
+  `nil` when the batch does not name it.
   """
   @spec manifest_sha(info(), String.t()) :: {String.t(), String.t()} | nil
   def manifest_sha(info, name) do
-    v2 = Map.get(info, :manifests_v2)
-
-    cond do
-      is_map(v2) and is_binary(v2[name]) -> {v2[name], "v2/manifests"}
-      is_binary(info.manifests[name]) -> {info.manifests[name], "manifests"}
-      true -> nil
+    case info.manifests[name] do
+      sha when is_binary(sha) -> {sha, "manifests"}
+      _ -> nil
     end
   end
+
+  @doc """
+  A root envelope that verifies under its own root role:
+  `{:ok, root, payload}`, else `{:error, why}`. Dates are not judged.
+  """
+  @spec self_verify(binary()) :: {:ok, map(), binary()} | {:error, String.t()}
+  def self_verify(body) when is_binary(body) do
+    with {:ok, payload, sigs} <- parse_envelope(body),
+         {:ok, root} <- decode_object(payload),
+         {:ok, keys, threshold} <- role(root, "root"),
+         :ok <- meets(valid_keyids(sigs, payload, keys), threshold, "its own root role") do
+      {:ok, root, payload}
+    end
+  end
+
+  @doc """
+  Whether the root envelope `body` may follow `previous` (a decoded root),
+  as the client chains roots: it verifies under its own root role and
+  under `previous`'s, and its version is higher. `{:ok, root}`, else
+  `{:error, why}`. Dates are not judged.
+  """
+  @spec follows(binary(), map()) :: {:ok, map()} | {:error, String.t()}
+  def follows(body, previous) when is_binary(body) and is_map(previous) do
+    with {:ok, root, payload} <- self_verify(body),
+         {:ok, _, sigs} <- parse_envelope(body),
+         {:ok, keys, threshold} <- role(previous, "root"),
+         :ok <- meets(valid_keyids(sigs, payload, keys), threshold, "the previous root role"),
+         :ok <- newer(root, previous) do
+      {:ok, root}
+    end
+  end
+
+  defp meets(valid, threshold, what) do
+    if length(valid) >= threshold,
+      do: :ok,
+      else: {:error, "#{length(valid)} valid signatures under #{what}, threshold #{threshold}"}
+  end
+
+  defp newer(%{"version" => v}, %{"version" => p}) when is_integer(v) and is_integer(p) and v > p,
+    do: :ok
+
+  defp newer(_root, _previous), do: {:error, "version is not higher than the previous root's"}
 
   # root
 
@@ -356,8 +393,7 @@ defmodule ChainTest.Trust do
           result(
             "batch_format",
             :pass,
-            "sequence #{b.sequence}, #{map_size(b.manifests)} manifests" <>
-              if(b.manifests_v2, do: ", #{map_size(b.manifests_v2)} v2 manifests", else: "")
+            "sequence #{b.sequence}, #{map_size(b.manifests)} manifests"
           )
 
         info = %{
@@ -365,8 +401,7 @@ defmodule ChainTest.Trust do
           issued: b.issued,
           expires: b.expires,
           root_version: root["version"],
-          manifests: b.manifests,
-          manifests_v2: b.manifests_v2
+          manifests: b.manifests
         }
 
         {[fmt, expiry(b, now), freshness(b, now), lifetime(b)], info}
@@ -387,17 +422,16 @@ defmodule ChainTest.Trust do
          {:ok, expires} <- instant_field(m["expires"], "expires"),
          :ok <- sha_map(m["manifests"], "manifests"),
          :ok <-
-           if(is_nil(m["manifests_v2"]),
-             do: :ok,
-             else: sha_map(m["manifests_v2"], "manifests_v2")
+           field(
+             not Map.has_key?(m, "manifests_v2"),
+             "carries manifests_v2: a portal before the single manifest format"
            ) do
       {:ok,
        %{
          sequence: m["sequence"],
          issued: issued,
          expires: expires,
-         manifests: m["manifests"],
-         manifests_v2: m["manifests_v2"]
+         manifests: m["manifests"]
        }}
     end
   end

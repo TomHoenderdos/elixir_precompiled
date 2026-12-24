@@ -43,6 +43,7 @@ defmodule Precompiled.AppEnvTest do
         ],
         lock: %{ash: @ash, jason: @jason},
         dep_sources: %{ash: @ash, jason: @jason},
+        present_deps: %{ash: [], jason: []},
         system: {"nerves_system_rpi4", "1.31.0"},
         build_lib: lib,
         deps_path: Path.join(dir, "deps")
@@ -108,6 +109,7 @@ defmodule Precompiled.AppEnvTest do
       "build" => %{
         "elixir" => System.version(),
         "otp" => to_string(:erlang.system_info(:otp_release)),
+        "otp_compiler" => Precompiled.OtpFloor.running_otp(),
         "system_version" => "1.31.0",
         "run_id" => "r",
         "image_digest" => "d",

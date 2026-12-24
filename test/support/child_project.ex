@@ -164,6 +164,7 @@ defmodule Precompiled.ChildProject do
       "build" => %{
         "elixir" => System.version(),
         "otp" => to_string(:erlang.system_info(:otp_release)),
+        "otp_compiler" => Precompiled.OtpFloor.running_otp(),
         "run_id" => "r",
         "image_digest" => "d",
         "deps" => %{},
@@ -176,7 +177,7 @@ defmodule Precompiled.ChildProject do
 
   # `pa:` puts this checkout's compiled ebin on the child's code path
   # (`elixir -pa ebin -S mix`) for a project that calls the library without
-  # depending on it, as nerves.init does.
+  # depending on it.
   @spec mix!(Path.t(), [String.t()], [{String.t(), String.t() | nil}], keyword()) :: String.t()
   def mix!(proj, args, env \\ [], opts \\ []) do
     argv =

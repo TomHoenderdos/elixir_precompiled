@@ -30,7 +30,7 @@ defmodule Precompiled.Device.DocumentsTest do
 
   describe "read and write" do
     test "a document a call verified is kept under its sha256 and read back", %{docs: docs} do
-      bytes = ~s({"format":2})
+      bytes = ~s({"format":3})
       cache = Documents.open(docs, @max, true)
       assert :ok = Documents.put(cache, sha(bytes), bytes)
       assert :ok = Documents.flush(cache)
@@ -67,7 +67,7 @@ defmodule Precompiled.Device.DocumentsTest do
     test "a copy whose bytes do not hash to its name is removed and absent", %{docs: docs} do
       name = sha("the signed manifest")
       File.mkdir_p!(docs)
-      File.write!(Path.join(docs, name), ~s({"format":2,"versions":{"6.6.6":{}}}))
+      File.write!(Path.join(docs, name), ~s({"format":3,"versions":{"6.6.6":{}}}))
       cache = Documents.open(docs, @max, true)
 
       assert Documents.read(cache, name, @max) == :absent

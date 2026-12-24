@@ -22,12 +22,12 @@ defmodule Precompiled.Device.Rules do
   # build's compile_inputs: an environment variable recorded unset is
   # accepted, one recorded set is a miss naming it (no build environment of
   # the firmware is here to compare), as is reading the whole environment or
-  # unrecorded config. Three items hold (0.10.4): Nerves's CROSSCOMPILE, in
+  # unrecorded config. Four items hold: Nerves's CROSSCOMPILE, in
   # its canonical shape, for a build of the device's own system at exactly
   # its release; a Mix.target() read equal to the target the firmware was
   # built for (Env reads it from the firmware's own nerves_runtime); and,
   # on a device that runs a Nerves system, an os_type item of the unix
-  # family alone. A config_order item is decided only when the app's
+  # family alone or a little endian item. A config_order item is decided only when the app's
   # .app gives the key no default, so that no compile order changes what its
   # reader saw, only the config does; it is then a compile_env item with the
   # value its reader saw, and any other config_order item is a miss.
@@ -43,6 +43,7 @@ defmodule Precompiled.Device.Rules do
   alias Precompiled.CompileInputs
   alias Precompiled.ForeignPriv
   alias Precompiled.Match
+  alias Precompiled.OtpFloor
   alias Precompiled.Reason
 
   @type ctx :: %{
@@ -59,6 +60,9 @@ defmodule Precompiled.Device.Rules do
           optional(:replace) => MapSet.t(atom()),
           # The batch's systems table (Fetch.systems/2), nil without one.
           optional(:systems) => map() | nil,
+          # The compiler boundaries (OtpFloor.floors/1 of the batch's);
+          # absent or nil, the shipped ones.
+          optional(:otp_floors) => OtpFloor.floors() | nil,
           optional(:loaded) => [{atom(), charlist(), charlist()}]
         }
 
@@ -87,9 +91,10 @@ defmodule Precompiled.Device.Rules do
   # report sends, the text the line prints.
   defp check_coded(build, name, ctx) do
     b = build["build"] || %{}
-    # A build carrying foreign priv entries (0.8.0) is never listed where a
-    # device reads; one that is cannot be installed without them. Nor is a
-    # relocated one (0.9.0), whose beams hold its builder's paths.
+    # A build carrying foreign priv entries (0.8.0) is never one a device
+    # selects (builds_of/2); one that comes here cannot be installed without
+    # them. Nor can a relocated one (0.9.0), whose beams hold its builder's
+    # paths.
     if not is_map(b) or not lists_in_place?(build) or not ForeignPriv.none?(build) or
          Map.has_key?(build, "relocation"),
        do: throw(:malformed)
@@ -107,7 +112,7 @@ defmodule Precompiled.Device.Rules do
       fn acc -> build["target"] |> target(b, ctx) |> with_acc(acc) end,
       fn acc -> b |> Match.toolchain_reason() |> with_acc(acc) end,
       fn acc -> b["elixir"] |> Match.elixir_reason(ctx.env.elixir) |> with_acc(acc) end,
-      fn acc -> b["otp"] |> Match.otp_reason(ctx.env.otp) |> with_acc(acc) end,
+      fn acc -> b |> otp(build, ctx) |> with_acc(acc) end,
       fn acc -> b["dep_env"] |> Match.dep_env_reason("prod") |> with_acc(acc) end,
       fn acc -> b |> checksum(ctx) |> with_acc(acc) end,
       fn acc -> runtime_deps(build, name, b, ctx, acc) end,
@@ -190,6 +195,29 @@ defmodule Precompiled.Device.Rules do
     do: {:ok, "KV platform #{p} is not #{name}; the system name decides"}
 
   defp platform_note(_, _), do: :ok
+
+  # Rule 3: the device's OTP major, and the compiler boundaries (OtpFloor)
+  # against what a compile on the device runs: its compiler application,
+  # and its own full release, else its release's OTP in the systems table.
+  defp otp(b, build, ctx) do
+    with :ok <- Match.otp_reason(b["otp"], ctx.env.otp) do
+      running = %{
+        otp: Map.get(ctx.env, :otp_full) || release_otp(ctx),
+        compiler: Map.get(ctx.env, :compiler)
+      }
+
+      OtpFloor.check(OtpFloor.built(build), running, ctx.env.otp, Match.otp_floors(ctx))
+    end
+  end
+
+  defp release_otp(%{env: %{system: {system, version}}} = ctx) do
+    case Map.get(ctx, :systems) do
+      %{^system => %{^version => %{"otp" => otp}}} when is_binary(otp) -> otp
+      _ -> nil
+    end
+  end
+
+  defp release_otp(_ctx), do: nil
 
   # Rule 6. The device has no lock entry for a package it does not have, so
   # the checksum must be there (it came through the signed chain); a closure
@@ -575,7 +603,7 @@ defmodule Precompiled.Device.Rules do
   # A version built only as a foreign priv build (0.8.0): a writer that
   # packs Kino.JS assets into kino's priv at compile time, which a device's
   # content-addressed store cannot hold. Never installed here; said so. A
-  # foreign list of kino's own builds only (no entries) says nothing more.
+  # version of kino's own foreign builds only (no entries) says nothing more.
   defp foreign_only(why, manifest, v) do
     if builds_of(manifest, v) == [] and foreign_writer?(manifest, v),
       do: Reason.new(:foreign_priv_device, ["kino"]),
@@ -583,31 +611,30 @@ defmodule Precompiled.Device.Rules do
   end
 
   defp foreign_writer?(manifest, v) do
-    case manifest["versions"][v] do
-      %{"foreign_priv" => %{} = lists} ->
-        (List.wrap(lists["builds"]) ++ List.wrap(lists["builds_with_inputs"]))
-        |> Enum.any?(&(is_map(&1) and ForeignPriv.entries(&1) != []))
-
-      _ ->
-        false
-    end
+    manifest
+    |> Match.version_entries(v)
+    |> Enum.any?(
+      &(Match.kind(&1) == :foreign and ForeignPriv.entries(&1) != [] and unconditional?(&1))
+    )
   end
 
-  # Both lists: builds_with_inputs holds builds whose compile_inputs are
-  # checked here (CompileInputs.device/3). builds_closure is never read: its
-  # world builds are safe only against an env closure, which a device lacks.
-  defp builds_of(manifest, v) do
-    case manifest["versions"][v] do
-      %{"builds" => builds} = version when is_list(builds) ->
-        builds ++ with_inputs(version["builds_with_inputs"])
+  # The builds a device may judge: regular ones (Match.kind/1), neither
+  # closure-only nor deterministic siblings. A closure-only build (world,
+  # pinned, a firmware build without optional deps) is safe only against
+  # an env closure, and a sibling only where ERL_COMPILER_OPTIONS is
+  # exactly deterministic: a device has neither rule. kino's own foreign
+  # builds carry no entries, so the rules alone would pass them; host-native,
+  # relocated and foreign-writer builds would miss anyway, and are left out
+  # so the reason stays the version's own.
+  defp builds_of(manifest, v),
+    do: manifest |> Match.version_entries(v) |> Enum.filter(&device_entry?/1)
 
-      _ ->
-        []
-    end
-  end
+  defp device_entry?(entry), do: Match.kind(entry) == :regular and unconditional?(entry)
 
-  defp with_inputs(list) when is_list(list), do: list
-  defp with_inputs(_other), do: []
+  # Neither closure-only nor a deterministic sibling: a build a device may
+  # take without a rule it lacks. Called on entries kind/1 already admitted
+  # (a map with a map build).
+  defp unconditional?(entry), do: entry["closure_only"] != true and not Match.sibling?(entry)
 
   defp best_build([], _name, _ctx),
     do: miss(:not_built_version, [], "no builds published")

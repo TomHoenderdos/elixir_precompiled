@@ -40,17 +40,17 @@ defmodule ChainTest.ConformanceLayer2Test do
 
   setup %{tmp_dir: tmp} do
     snap_dir = Path.join(tmp, "snap")
-    File.mkdir_p!(Path.join(snap_dir, "v2/manifests"))
+    File.mkdir_p!(Path.join(snap_dir, "manifests"))
     File.write!(Path.join(snap_dir, "batch.json"), "real batch")
-    File.write!(Path.join(snap_dir, "v2/manifests/jason.json"), "{}")
+    File.write!(Path.join(snap_dir, "manifests/jason.json"), "{}")
 
     l2_base = Path.join(tmp, "chain_layer2-test")
     l2_dir = Path.join(l2_base, "snapshot")
     v1_key = Signed.key()
     l2_batch = Signed.envelope(~s({"sequence":7}), [v1_key])
-    File.mkdir_p!(Path.join(l2_dir, "v2/manifests"))
+    File.mkdir_p!(Path.join(l2_dir, "manifests"))
     File.write!(Path.join(l2_dir, "batch.json"), l2_batch)
-    File.write!(Path.join(l2_dir, "v2/manifests/jason.json"), "{}")
+    File.write!(Path.join(l2_dir, "manifests/jason.json"), "{}")
 
     trust = Path.join(l2_base, "trust")
     File.mkdir_p!(trust)
@@ -72,7 +72,7 @@ defmodule ChainTest.ConformanceLayer2Test do
       deps: %{
         "jason" => %{
           version: "1.4.5",
-          manifest: "v2/manifests/jason.json",
+          manifest: "manifests/jason.json",
           sha256: nil,
           builds: 1,
           files: 1
@@ -126,7 +126,7 @@ defmodule ChainTest.ConformanceLayer2Test do
       build: fn input ->
         plant.(input)
         {:ok, batch} = HTTP.get(input.source <> "/batch.json", 5_000)
-        {:ok, _} = HTTP.get(input.source <> "/v2/manifests/jason.json", 5_000)
+        {:ok, _} = HTTP.get(input.source <> "/manifests/jason.json", 5_000)
         send(test, {:build, input, batch})
 
         miss? =

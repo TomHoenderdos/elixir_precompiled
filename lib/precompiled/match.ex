@@ -3,13 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 defmodule Precompiled.Match do
-  @moduledoc """
-  The key: when a precompiled build may stand in for a local compile. Pure
-  functions over the project's lock, the manifest entry and the toolchain,
-  so every rule is testable without a network or a build.
-  """
+  @moduledoc false
+  # The key: when a precompiled build may stand in for a local compile. Pure
+  # functions over the project's lock, the manifest entry and the toolchain,
+  # so every rule is testable without a network or a build.
 
-  alias Precompiled.{ForeignPriv, HostNative, Reason}
+  alias Precompiled.{ForeignPriv, HostNative, OtpFloor, Reason}
 
   @typep reason :: Reason.t()
 
@@ -34,7 +33,7 @@ defmodule Precompiled.Match do
           optional(:elixir_compiler_options) => (-> term()),
           optional(:compile_order) => Precompiled.Env.compile_order() | nil,
           # The package's transitive deps as Mix loads them in the current
-          # env (Env.closure/2), nil when unknown: then the lock decides.
+          # env (Env.closure/2), nil when unknown: then no build matches.
           optional(:env_closure) => [atom()] | nil,
           # Where Mix loads each dep from (Env.dep_sources/0), nil or absent
           # when unknown: then no build that names a dependency matches.
@@ -44,12 +43,21 @@ defmodule Precompiled.Match do
           optional(:user_config_all) => (String.t() -> term()),
           # With the host_native opt-in on a host project, this machine
           # (Precompiled.HostNative.host/0) and its deps dir; nil or absent
-          # otherwise, and builds_host_native is never read.
+          # otherwise, and no host-native build is read.
           optional(:host_native) => map() | nil,
           # 0.10.0: what this project holds, for a build's probe items
           # (Precompiled.ProbeInputs.view/3); nil when unknown, and then
           # every probe item misses.
           optional(:probe) => map() | nil,
+          # What a compile here runs (OtpFloor.running/0): the full OTP
+          # release and the compiler application's version, each nil or
+          # absent when unknown, and then no build of a major with a
+          # compiler boundary passes.
+          optional(:otp_full) => String.t() | nil,
+          optional(:compiler) => String.t() | nil,
+          # The compiler boundaries (OtpFloor.floors/1 of the batch's);
+          # absent or nil, the shipped ones.
+          optional(:otp_floors) => OtpFloor.floors() | nil,
           name: String.t(),
           version: String.t(),
           lock_entry: tuple(),
@@ -115,84 +123,199 @@ defmodule Precompiled.Match do
   """
   @spec select_reason(map(), ctx()) :: {:ok, map(), String.t()} | {:miss, reason()}
   def select_reason(manifest, ctx) do
-    case select_regular(manifest, ctx) do
-      {:miss, reason} = miss ->
-        miss =
-          case host_native_builds(manifest, ctx) do
-            [] -> miss
-            builds -> select_host_native(builds, ctx, reason)
+    mode = Precompiled.ErlCompilerEnv.options(machine_env(ctx), elixir_compiler_options(ctx))
+    entries = version_entries(manifest, ctx.version)
+
+    Enum.reduce_while(
+      [:host_native, :foreign, :relocated],
+      select_regular(entries, mode, ctx),
+      fn
+        _kind, {:ok, _, _} = hit ->
+          {:halt, hit}
+
+        kind, {:miss, prior} = miss ->
+          case tier(entries, kind, mode, ctx) do
+            [] -> {:cont, miss}
+            builds -> {:cont, judge(builds, kind, ctx, prior)}
           end
+      end
+    )
+  end
 
-        miss =
-          case miss do
-            {:miss, reason} -> select_foreign(foreign_builds(manifest, ctx), ctx, reason, miss)
-            hit -> hit
-          end
-
-        case miss do
-          {:miss, reason} ->
-            select_relocated(relocated_builds(manifest, ctx), ctx, reason, miss)
-
-          hit ->
-            hit
-        end
-
-      hit ->
-        hit
+  @doc false
+  # A version's builds (format 3: one list per version, every kind), [] for
+  # a version the manifest does not hold. The device's rules read it too.
+  @spec version_entries(map(), String.t()) :: list()
+  def version_entries(%{"versions" => versions}, version) when is_map(versions) do
+    case versions do
+      %{^version => %{"builds" => builds}} when is_list(builds) -> builds
+      _ -> []
     end
   end
 
-  defp select_regular(manifest, ctx) do
-    {system, system_version} = ctx.system
-    mode = Precompiled.ErlCompilerEnv.options(machine_env(ctx), elixir_compiler_options(ctx))
+  def version_entries(_manifest, _version), do: []
 
-    case builds(manifest, ctx.version, Map.get(ctx, :env_closure), mode) do
+  @doc false
+  # An entry's kind, from its own fields alone. Each marker counts once:
+  #
+  #   - host-native: `target` is "host_native"
+  #   - foreign: a non-empty `foreign_priv` list (a writer's archives in
+  #     kino's priv), or a string `build.foreign_priv_target` (kino's own)
+  #   - relocated: a `relocation` object
+  #
+  # None is a regular entry; two or more, or a marker of another type (a
+  # `relocation` that is no object, a `foreign_priv` that is neither null,
+  # [] nor a non-empty list, a `foreign_priv_target` that is no string),
+  # a `closure_only` that is no boolean, or a `build` that is no object,
+  # make it malformed: never selected. So does `target` "host": the name a
+  # host project's system has, which no build is made for and which the
+  # regular target rule would match on a host (a host-native build names
+  # "host_native"). A `target` that is no string is regular, and the
+  # target rule makes it a miss. A tier's rules check the
+  # other kinds' fields again (ForeignPriv.none_reason/1, unrelocated/1,
+  # the target rules), so an entry passes only the rules of its own kind.
+  @spec kind(term()) :: :regular | :host_native | :foreign | :relocated | :malformed
+  def kind(%{"build" => %{} = b} = entry) do
+    with true <- entry["target"] != "host",
+         true <- closure_only_ok?(entry),
+         {:ok, foreign?} <- foreign_marker(entry, b),
+         {:ok, relocated?} <- relocation_marker(entry) do
+      markers =
+        for {kind, true} <- [
+              host_native: entry["target"] == "host_native",
+              foreign: foreign?,
+              relocated: relocated?
+            ],
+            do: kind
+
+      case markers do
+        [] -> :regular
+        [kind] -> kind
+        _ -> :malformed
+      end
+    else
+      _ -> :malformed
+    end
+  end
+
+  def kind(_entry), do: :malformed
+
+  defp closure_only_ok?(entry) do
+    case Map.fetch(entry, "closure_only") do
+      :error -> true
+      {:ok, flag} -> is_boolean(flag)
+    end
+  end
+
+  defp foreign_marker(entry, b) do
+    entries =
+      case Map.get(entry, "foreign_priv") do
+        empty when empty in [nil, []] -> {:ok, false}
+        [_ | _] -> {:ok, true}
+        _ -> :error
+      end
+
+    target =
+      case Map.fetch(b, "foreign_priv_target") do
+        :error -> {:ok, false}
+        {:ok, t} when is_binary(t) -> {:ok, true}
+        {:ok, _} -> :error
+      end
+
+    with {:ok, e} <- entries, {:ok, t} <- target, do: {:ok, e or t}
+  end
+
+  defp relocation_marker(entry) do
+    case Map.fetch(entry, "relocation") do
+      :error -> {:ok, false}
+      {:ok, %{}} -> {:ok, true}
+      {:ok, _} -> :error
+    end
+  end
+
+  # The entries of one kind a project may take, in list order (a stable
+  # filter), read in this order, each only when every earlier one missed:
+  #
+  #   - regular: with ERL_COMPILER_OPTIONS exactly `[deterministic]`
+  #     (`mode` :deterministic) only siblings, the builds compiled with
+  #     that option (`build.erl_compiler_options`, deterministic_ok/2
+  #     judges its value), and otherwise only builds without it;
+  #   - host-native (#85): builds made for a Linux glibc triple, read on a
+  #     host project that is no Nerves target (ctx.host_native, set by
+  #     Check unless the project set host_native: false), never on a
+  #     device. 1.0.0: without the opt-in (host_native: true) only
+  #     exact-origin builds (exact: true), whose files are the bytes the
+  #     project's own compile would extract; with it, all. In either mode:
+  #     its rules judge a sibling as any other build;
+  #   - foreign (0.8.0): a writer whose compile packs Kino.JS assets into
+  #     kino's priv, and kino's own builds, siblings by mode as regular;
+  #   - relocated (0.9.0): builds whose beams hold their builder's paths;
+  #     never in deterministic mode (a relocated build has no sibling).
+  #
+  # A closure-only build (`closure_only`: world builds, made with optional
+  # deps added at every depth of the package's closure; pinned builds;
+  # firmware builds without optional deps) is safe only under
+  # closure_ok/4's full equality with the env's closure, so it is read only
+  # when `env_closure` is a list. With it nil (no tree read) every build
+  # misses on the closure rule (closure_unknown); a closure-only build is
+  # not even read then, so a version of those alone keeps its not-built
+  # reason. The device layer never reads one (Precompiled.Device.Rules).
+  defp tier(entries, kind, mode, ctx),
+    do:
+      Enum.filter(
+        entries,
+        &(kind(&1) == kind and mode_ok?(&1, kind, mode) and closure_gate?(&1, ctx) and
+            gate?(&1, kind, ctx))
+      )
+
+  defp mode_ok?(_entry, :host_native, _mode), do: true
+
+  defp mode_ok?(entry, :relocated, mode),
+    do: mode != :deterministic and not sibling?(entry)
+
+  defp mode_ok?(entry, _kind, mode), do: sibling?(entry) == (mode == :deterministic)
+
+  @doc false
+  # A deterministic sibling: built with ERL_COMPILER_OPTIONS
+  # (`build.erl_compiler_options` present and not null), whose value
+  # deterministic_ok/2 judges. The device's rules read none.
+  @spec sibling?(term()) :: boolean()
+  def sibling?(%{"build" => %{} = b}), do: b["erl_compiler_options"] != nil
+  def sibling?(_entry), do: false
+
+  defp closure_gate?(entry, ctx),
+    do: entry["closure_only"] != true or is_list(Map.get(ctx, :env_closure))
+
+  defp gate?(entry, :host_native, %{host_native: %{} = host, system: {"host", ""}}),
+    do: Map.get(host, :opt_in) == true or HostNative.exact?(entry["build"])
+
+  defp gate?(_entry, :host_native, _ctx), do: false
+  defp gate?(_entry, _kind, _ctx), do: true
+
+  # The regular builds: a passing one, picked by pick/2; none to judge is
+  # not_built/3; when none passes, the build that came furthest explains it.
+  defp select_regular(entries, mode, ctx) do
+    {system, system_version} = ctx.system
+
+    case tier(entries, :regular, mode, ctx) do
       [] ->
-        {:miss, not_built(manifest, ctx, mode)}
+        {:miss, not_built(entries, ctx, mode)}
 
       builds ->
-        results = Enum.map(builds, &{&1, check(&1, ctx, fn b, c -> regular_rules(b, c) end)})
+        results = Enum.map(builds, &{&1, check(&1, ctx, rules_of(:regular))})
 
         case Enum.filter(results, &match?({_, {:ok, _}}, &1)) do
-          [] ->
-            {:miss, furthest_reason(results, system, system_version, ctx)}
-
-          ok ->
-            {build, _} =
-              ok |> nearest_release(system_version) |> Enum.min_by(fn {b, _} -> rank(b, ctx) end)
-
-            {:ok, build, build["target"]}
+          [] -> {:miss, furthest_reason(results, system, system_version, ctx)}
+          ok -> pick(ok, ctx)
         end
     end
   end
-
-  # builds_with_inputs holds the builds whose compile_inputs need a check
-  # here, which clients before 0.6.0 never see. builds_closure holds world
-  # builds: made with optional deps added at every depth of the package's
-  # closure. They are safe only under closure_ok/4's full equality with the
-  # env's closure, so they are read only when `env_closure` is a list. With
-  # it nil (no tree read) the lock decides at depth 1, which would take a
-  # world build where Mix compiles a dep further down without one of them.
-  # The device layer never reads them (Precompiled.Device.Rules).
-  #
-  # With ERL_COMPILER_OPTIONS exactly `[deterministic]` (`mode`
-  # :deterministic), the same lists come from the version's `deterministic`
-  # object instead, and from nowhere else: builds compiled with that option
-  # (deterministic_ok/2), which no other project may take.
-  defp builds(manifest, version, env_closure, mode) do
-    v = get_in(manifest, ["versions", version]) || %{}
-    v = if mode == :deterministic, do: deterministic(v), else: v
-    List.wrap(v["builds"]) ++ List.wrap(v["builds_with_inputs"]) ++ world(v, env_closure)
-  end
-
-  defp deterministic(%{"deterministic" => %{} = lists}), do: lists
-  defp deterministic(_v), do: %{}
 
   # No build to judge: in deterministic mode, of a version built without
   # the option, the reason says what is missing.
-  defp not_built(manifest, ctx, :deterministic) do
-    if builds(manifest, ctx.version, Map.get(ctx, :env_closure), :none) == [],
-      do: not_built(manifest, ctx, :none),
+  defp not_built(entries, ctx, :deterministic) do
+    if tier(entries, :regular, :none, ctx) == [],
+      do: not_built(entries, ctx, :none),
       else:
         Reason.new(
           :deterministic_not_built,
@@ -201,51 +324,42 @@ defmodule Precompiled.Match do
         )
   end
 
-  defp not_built(_manifest, ctx, _mode),
+  defp not_built(_entries, ctx, _mode),
     do: Reason.new(:not_built_version, [ctx.version], "not built for #{ctx.version}")
 
-  defp world(%{"builds_closure" => list}, env_closure)
-       when is_list(list) and is_list(env_closure),
-       do: list
-
-  defp world(_v, _env_closure), do: []
-
-  # builds_host_native (#85) holds builds made for a Linux glibc triple:
-  # beams and priv libraries that load on another machine of that triple,
-  # not the bytes Mix would compile here. Read only with the host_native
-  # opt-in (ctx.host_native, set by Check), on a host that is no Nerves
-  # target, after the regular builds missed; never on a device.
-  defp host_native_builds(manifest, %{host_native: %{} = _host, system: {"host", ""}} = ctx) do
-    case get_in(manifest, ["versions", ctx.version, "builds_host_native"]) do
-      list when is_list(list) -> list
-      _ -> []
-    end
-  end
-
-  defp host_native_builds(_manifest, _ctx), do: []
-
-  # A passing host-native build, the best ranked (newest run among equals).
-  # When none passes, the regular miss stands unless it only said that no
-  # build was made for this system or version: then the host-native build
-  # that came furthest explains it.
-  defp select_host_native(builds, ctx, regular) do
-    results =
-      Enum.map(
-        builds,
-        &{&1, check(&1, ctx, fn b, c -> host_native_rules(b, c, c.host_native) end)}
-      )
+  # A later tier's builds: a passing one, picked as a regular one is. When
+  # none passes, the miss so far stands unless it only said that no build
+  # was made for this system or version: then the build of this tier that
+  # came furthest explains it.
+  defp judge(builds, kind, ctx, prior) do
+    results = Enum.map(builds, &{&1, check(&1, ctx, rules_of(kind))})
 
     case Enum.filter(results, &match?({_, {:ok, _}}, &1)) do
       [] ->
-        if regular.code in [:not_built_target, :not_built_version],
+        if prior.code in [:not_built_target, :not_built_version],
           do: {:miss, closest(results, ctx)},
-          else: {:miss, regular}
+          else: {:miss, prior}
 
       ok ->
-        {build, _} = Enum.min_by(ok, fn {b, _} -> rank(b, ctx) end)
-        {:ok, build, build["target"]}
+        pick(ok, ctx)
     end
   end
+
+  # Of the passing builds, those made for the release closest to the
+  # project's (nearest_release/2), then the best ranked (rank/2).
+  defp pick(ok, ctx) do
+    {_system, system_version} = ctx.system
+
+    {build, _} =
+      ok |> nearest_release(system_version) |> Enum.min_by(fn {b, _} -> rank(b, ctx) end)
+
+    {:ok, build, build["target"]}
+  end
+
+  defp rules_of(:regular), do: &regular_rules/2
+  defp rules_of(:host_native), do: fn b, c -> host_native_rules(b, c, c.host_native) end
+  defp rules_of(:foreign), do: &foreign_rules/2
+  defp rules_of(:relocated), do: &relocated_rules/2
 
   # The build of `results` (all misses) that passed the most rules, the
   # first listed of a tie, named in the reason's `closest`.
@@ -254,54 +368,6 @@ defmodule Precompiled.Match do
     {build, {:miss, reason, _}} = Enum.find(results, fn {_, {:miss, _, n}} -> n == best end)
     %{reason | closest: describe(build, ctx)}
   end
-
-  # 0.8.0: a version's `foreign_priv` lists (in deterministic mode, its
-  # `deterministic` object's), read only after the regular lists and the
-  # host-native ones missed; `builds_closure` only with an env closure, as
-  # the regular one. Clients before 0.8.0 never read them, so a writer whose
-  # compile packs Kino.JS assets into kino's priv stays out of their reach,
-  # and so does kino itself, listed there too (its builds carry no entries).
-  defp foreign_builds(manifest, ctx) do
-    mode = Precompiled.ErlCompilerEnv.options(machine_env(ctx), elixir_compiler_options(ctx))
-    v = get_in(manifest, ["versions", ctx.version]) || %{}
-    v = if mode == :deterministic, do: deterministic(v), else: v
-
-    case v do
-      %{"foreign_priv" => %{} = lists} ->
-        List.wrap(lists["builds"]) ++
-          List.wrap(lists["builds_with_inputs"]) ++ world(lists, Map.get(ctx, :env_closure))
-
-      _ ->
-        []
-    end
-  end
-
-  # 0.9.0: a version's `relocated` lists, read only after every other list
-  # missed; `builds_closure` only with an env closure, as the regular one.
-  # Clients before 0.9.0 never read them, so a build whose beams hold its
-  # builder's paths stays out of their reach. Never in deterministic mode:
-  # a relocated build has no sibling.
-  defp relocated_builds(manifest, ctx) do
-    mode = Precompiled.ErlCompilerEnv.options(machine_env(ctx), elixir_compiler_options(ctx))
-
-    case {mode, get_in(manifest, ["versions", ctx.version, "relocated"])} do
-      {:deterministic, _} ->
-        []
-
-      {_mode, %{} = lists} ->
-        List.wrap(lists["builds"]) ++
-          List.wrap(lists["builds_with_inputs"]) ++ world(lists, Map.get(ctx, :env_closure))
-
-      _ ->
-        []
-    end
-  end
-
-  # A passing relocated build, picked as a regular one is; when none passes,
-  # the miss stands unless it only said that nothing was built, then the
-  # relocated build that came furthest explains it.
-  defp select_relocated(builds, ctx, regular, miss),
-    do: select_listed(builds, ctx, regular, miss, &relocated_rules/2)
 
   # Every regular rule, no foreign entries, then the relocation's own
   # (Precompiled.Relocate.reason/2).
@@ -318,54 +384,10 @@ defmodule Precompiled.Match do
           end
         ]
 
-  defp select_listed([], _ctx, _regular, miss, _rules), do: miss
-
-  defp select_listed(builds, ctx, regular, _miss, rules) do
-    {_system, system_version} = ctx.system
-    results = Enum.map(builds, &{&1, check(&1, ctx, rules)})
-
-    case Enum.filter(results, &match?({_, {:ok, _}}, &1)) do
-      [] ->
-        if regular.code in [:not_built_target, :not_built_version],
-          do: {:miss, closest(results, ctx)},
-          else: {:miss, regular}
-
-      ok ->
-        {build, _} =
-          ok |> nearest_release(system_version) |> Enum.min_by(fn {b, _} -> rank(b, ctx) end)
-
-        {:ok, build, build["target"]}
-    end
-  end
-
-  # A passing foreign build, picked as a regular one is. When none passes,
-  # the regular miss stands unless it only said that no build was made for
-  # this system or version: then the foreign build that came furthest
-  # explains it.
-  defp select_foreign([], _ctx, _regular, miss), do: miss
-
-  defp select_foreign(builds, ctx, regular, _miss) do
-    {_system, system_version} = ctx.system
-    results = Enum.map(builds, &{&1, check(&1, ctx, fn b, c -> foreign_rules(b, c) end)})
-
-    case Enum.filter(results, &match?({_, {:ok, _}}, &1)) do
-      [] ->
-        if regular.code in [:not_built_target, :not_built_version],
-          do: {:miss, closest(results, ctx)},
-          else: {:miss, regular}
-
-      ok ->
-        {build, _} =
-          ok |> nearest_release(system_version) |> Enum.min_by(fn {b, _} -> rank(b, ctx) end)
-
-        {:ok, build, build["target"]}
-    end
-  end
-
   # Every regular rule, then, for a build with entries, the rule it was
   # judged by and V1-V4 (Precompiled.ForeignPriv). A build without entries
-  # is a regular build only as kino's own (listed here so no client before
-  # 0.8.0 installs kino): ForeignPriv.own_reason/2.
+  # is a foreign build only as kino's own (kept out of every other tier so
+  # no client before 0.8.0 installed kino): ForeignPriv.own_reason/2.
   defp foreign_rules(build, ctx) do
     if ForeignPriv.none?(build),
       do:
@@ -382,11 +404,12 @@ defmodule Precompiled.Match do
   end
 
   # The passing builds made for the release closest to the project's: the
-  # exact release (and pure_elixir builds, which have none), else the
-  # highest release below it, else the lowest above it, else one whose
-  # release does not parse, in manifest order. Builds for another release
-  # pass only through cross_release/4, so without one this keeps them all.
-  # `ok` is a list of `{build, result}` pairs; the device's rules use it too.
+  # exact release (and pure_elixir and host_native builds, which have
+  # none), else the highest release below it, else the lowest above it,
+  # else one whose release does not parse, in manifest order. Builds for
+  # another release pass only through cross_release/4, so without one this
+  # keeps them all. `ok` is a list of `{build, result}` pairs; the device's
+  # rules use it too.
   @doc false
   @spec nearest_release([{map(), term()}, ...], term()) :: [{map(), term()}, ...]
   def nearest_release(ok, project) do
@@ -395,7 +418,10 @@ defmodule Precompiled.Match do
     for {key, r} <- keyed, key_eq?(key, best), do: r
   end
 
-  defp release_key({%{"target" => "pure_elixir"}, _}, _project, _i), do: {0, nil}
+  # A host-native build has no release of a system (it is made for a
+  # triple), as a pure_elixir build: every one is kept, and rank/2 decides.
+  defp release_key({%{"target" => t}, _}, _project, _i) when t in ["pure_elixir", "host_native"],
+    do: {0, nil}
 
   defp release_key({build, _}, project, i) do
     built = (build["build"] || %{})["system_version"]
@@ -609,38 +635,21 @@ defmodule Precompiled.Match do
 
   defp target_label(_t, _b), do: nil
 
-  # The two sides closure_ok/4 compares: the env's closure where it is
-  # known, else the deps the package declares that the lock holds (a
-  # build dep the lock lacks shows as +).
-  defp closure_label(deps, ctx) when is_map(deps) do
+  # The two sides closure_ok/4 compares: the build's deps and the env's
+  # closure. Where no tree was read the closure is unknown, so no
+  # difference is named (the lock cannot stand in for it, closure_ok/4).
+  defp closure_label(deps, %{env_closure: closure}) when is_map(deps) and is_list(closure) do
     built = deps |> Map.keys() |> MapSet.new()
-    lock = Map.get(ctx, :lock, %{})
+    wanted = MapSet.new(closure, &Atom.to_string/1)
 
-    {plus, minus} =
-      case Map.get(ctx, :env_closure) do
-        closure when is_list(closure) ->
-          wanted = MapSet.new(closure, &Atom.to_string/1)
-          {MapSet.difference(built, wanted), MapSet.difference(wanted, built)}
-
-        _ ->
-          in_lock = MapSet.new(Map.keys(lock), &Atom.to_string/1)
-          declared = MapSet.new(declared_in_lock(Map.get(ctx, :lock_entry), lock))
-          {MapSet.difference(built, in_lock), MapSet.difference(declared, built)}
-      end
-
-    case signed(plus, "+") ++ signed(minus, "-") do
+    case signed(MapSet.difference(built, wanted), "+") ++
+           signed(MapSet.difference(wanted, built), "-") do
       [] -> nil
       names -> "closure " <> Enum.join(names, " ")
     end
   end
 
   defp closure_label(_deps, _ctx), do: nil
-
-  defp declared_in_lock({:hex, _, _, _, _, declared, _, _}, lock) when is_list(declared) do
-    for {name, _req, _opts} <- declared, Map.has_key?(lock, name), do: Atom.to_string(name)
-  end
-
-  defp declared_in_lock(_lock_entry, _lock), do: []
 
   @max_closure_names 3
 
@@ -675,18 +684,18 @@ defmodule Precompiled.Match do
     [fn -> target_reason(build["target"], b, ctx.system, ctx) end | build_rules(build, b, ctx)]
   end
 
-  # A build in a regular list must carry no foreign entries: Phase A
-  # installs it without placing any archive (0.8.0; the portal never lists
-  # one there).
+  # A regular build must carry no foreign entries: Phase A installs it
+  # without placing any archive (0.8.0). kind/1 already sends a build with
+  # entries to the foreign tier; this keeps the rule for any other way in.
   defp regular_rules(build, ctx),
     do:
       rules(build, ctx) ++
         [fn -> ForeignPriv.none_reason(build) end, fn -> unrelocated(build) end]
 
-  # 0.9.0: a relocation record belongs to a version's `relocated` list
-  # only, where Precompiled.Relocate.reason/2 checks it; anywhere else the
-  # build is malformed, and never installed as a byte copy or rewritten
-  # without those checks.
+  # 0.9.0: a relocation record belongs to a relocated build only, judged
+  # in its own tier, where Precompiled.Relocate.reason/2 checks it; in any
+  # other tier the build is malformed, and never installed as a byte copy
+  # or rewritten without those checks.
   defp unrelocated(%{"relocation" => _}), do: malformed()
   defp unrelocated(_build), do: :ok
 
@@ -699,10 +708,25 @@ defmodule Precompiled.Match do
   # newer than this one, the NIF version no newer than this VM's, every
   # needed library and symbol version here, and every downloaded library's
   # archive pinned by the package's checksum file.
+  #
+  # 1.0.0, an exact-origin build: its record first (HostNative.exact_reason/1),
+  # its NIF version equal to this VM's, and its system_info items (the raw
+  # system_architecture and NIF version the downloader read) equal to this
+  # host's, byte for byte, with every other rule as above.
   defp host_native_rules(build, ctx, host) do
     b = build["build"] || %{}
+    ctx = Map.put(ctx, :system_info, HostNative.system_info(host))
+
+    nif =
+      if HostNative.exact?(b),
+        do: [
+          fn -> HostNative.exact_reason(b) end,
+          fn -> HostNative.nif_exact_reason(b["nif_version"], host.nif_version) end
+        ],
+        else: []
 
     [fn -> HostNative.triple_reason(build["target"], b, host) end] ++
+      nif ++
       build_rules(build, b, ctx) ++
       [
         fn -> present_reason(b, "compile_inputs") end,
@@ -739,7 +763,9 @@ defmodule Precompiled.Match do
       fn -> compile_inputs_ok(build["target"], b, ctx) end,
       fn -> toolchain_reason(b) end,
       fn -> elixir_reason(b["elixir"], ctx.elixir) end,
-      fn -> otp_reason(b["otp"], ctx.otp) end,
+      fn ->
+        with :ok <- otp_reason(b["otp"], ctx.otp), do: compiler_reason(build, ctx)
+      end,
       fn -> dep_env_reason(b["dep_env"], ctx.dep_env) end,
       fn -> present_reason(b, "package_checksum") end,
       fn ->
@@ -763,7 +789,14 @@ defmodule Precompiled.Match do
               compile_order: Map.get(ctx, :compile_order),
               user_config: Map.get(ctx, :user_config, &Precompiled.CompileInputs.user_config/2)
             },
-            Map.take(ctx, [:rebar3_arch, :endian, :os_type, :mix_target, :user_config_all])
+            Map.take(ctx, [
+              :rebar3_arch,
+              :endian,
+              :os_type,
+              :mix_target,
+              :user_config_all,
+              :system_info
+            ])
             |> Map.put(
               :probe,
               &Precompiled.ProbeInputs.check(&1, b["deps"], ctx.name, Map.get(ctx, :probe))
@@ -773,6 +806,19 @@ defmodule Precompiled.Match do
       end
     ]
   end
+
+  # Rule 3's second half, the compiler boundaries (Precompiled.OtpFloor):
+  # the release that compiled the build against what a compile here runs.
+  defp compiler_reason(build, ctx) do
+    running = %{otp: Map.get(ctx, :otp_full), compiler: Map.get(ctx, :compiler)}
+    OtpFloor.check(OtpFloor.built(build), running, ctx.otp, otp_floors(ctx))
+  end
+
+  @doc false
+  # The compiler boundaries a ctx carries (`otp_floors`), else the shipped
+  # ones. The device's rules read them too.
+  @spec otp_floors(map()) :: OtpFloor.floors()
+  def otp_floors(ctx), do: Map.get(ctx, :otp_floors) || OtpFloor.builtin()
 
   # Rules 1 to 5 are shared with the device layer (Precompiled.Device.Rules), so both print the same text.
   @doc false
@@ -852,16 +898,18 @@ defmodule Precompiled.Match do
   defp toolchain_series(%{"package" => pkg}), do: {pkg, nil}
   defp toolchain_series(_), do: {nil, nil}
 
-  # The OTP the build was made on must be the release's major, at or below
-  # its version: newer OTP releases load older code, not the reverse. OTP
-  # maintenance releases have four parts (27.3.4.1), so versions compare as
-  # integer lists padded with zeros to the same length.
+  # The OTP the build was made on must be the release's major, and the
+  # release itself or an ancestor of it in OTP's version tree
+  # (Precompiled.OtpFloor.relation/2, OTP's versions:compare/2): newer
+  # OTP releases load older code, not the reverse, and a release on
+  # another branch (28.5.1 against 28.5.0.9) holds no promise either way.
+  # This compares the OTP a build runs against, not its compiler: rule 3
+  # judges that (compiler_reason/2).
   defp otp_minor(built, running) do
-    with {:ok, [bmaj | _] = b} <- otp_parts(built),
-         {:ok, [rmaj | _] = r} <- otp_parts(running),
+    with {:ok, [bmaj | _]} <- otp_parts(built),
+         {:ok, [rmaj | _]} <- otp_parts(running),
          true <- bmaj == rmaj,
-         {b, r} = pad(b, r),
-         true <- b <= r do
+         r when r in [:same, :ancestor] <- OtpFloor.relation(built, running) do
       :ok
     else
       _ -> {:miss, Reason.new(:toolchain_otp_minor, [built || "?", running || "?"])}
@@ -877,11 +925,6 @@ defmodule Precompiled.Match do
   end
 
   defp otp_parts(_), do: :error
-
-  defp pad(a, b) do
-    n = max(length(a), length(b))
-    {a ++ List.duplicate(0, n - length(a)), b ++ List.duplicate(0, n - length(b))}
-  end
 
   # A release without a library table is not known well enough to judge.
   # A native build with no ELF facts says nothing about the libraries it
@@ -1286,11 +1329,12 @@ defmodule Precompiled.Match do
   # misses.
   #
   # Under Mix.install the tree is the one Mix loads in the install project
-  # (Install.resolve/4), so the same holds. Where no tree was read (deps
-  # that did not load) `env_closure` is nil and
-  # the lock decides: every dep the package declares that the lock has must
-  # be in the build, and nothing deeper is compared. The device layer does
-  # not use this rule (Precompiled.Device.Rules).
+  # (Install.resolve/4), so the same holds. Where no tree was read
+  # `env_closure` is nil, and the lock cannot stand in for it (it cannot see
+  # the deps above), so every build misses (1.0.0; before, the lock decided
+  # at depth 1). A closure-only build is not even read then (tier/4), so a
+  # version of those alone stays not built. The device layer does not use
+  # this rule (Precompiled.Device.Rules).
   defp closure_ok(_lock_entry, built, lock, env_closure) when is_list(env_closure) do
     built = built |> Map.keys() |> MapSet.new()
     wanted = MapSet.new(env_closure, &Atom.to_string/1)
@@ -1313,15 +1357,8 @@ defmodule Precompiled.Match do
     end
   end
 
-  defp closure_ok({:hex, _, _, _, _, declared, _, _}, built, lock, nil) do
-    Enum.reduce_while(declared, :ok, fn {name, _req, _opts}, :ok ->
-      entry = lock[name]
-
-      if entry == nil or Map.has_key?(built, Atom.to_string(name)),
-        do: {:cont, :ok},
-        else: {:halt, {:miss, without(Atom.to_string(name), entry)}}
-    end)
-  end
+  defp closure_ok(_lock_entry, _built, _lock, nil),
+    do: {:miss, Reason.new(:closure_unknown, [])}
 
   # 0.9.1 (the client review's B1): every dependency the rules above
   # compared by its lock entry must be one Mix loads here from Hex with that

@@ -40,7 +40,10 @@ defmodule ChainFixture.MixProject do
   defp deps do
     [
       nerves_dep(),
-      {:precompiled, path: "../../..", runtime: false, override: true},
+      # env: :test compiles the client's test seams in, so a conformance
+      # case's clock_offset_seconds takes effect (a dependency built in :prod
+      # ignores it).
+      {:precompiled, path: "../../..", runtime: false, override: true, env: :test},
       {:nerves_runtime, "~> 0.13.12"},
       {:toolshed, "~> 0.5.0"},
       # A path dep that is not Nerves tooling: never precompiled (P5).

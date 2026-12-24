@@ -80,8 +80,7 @@ defmodule Precompiled.TrustOfflineTest do
         "kind" => "offline",
         "sequence" => 5,
         "issued" => "2026-11-09T00:00:00Z",
-        "manifests" => %{},
-        "manifests_v2" => %{"recon" => @sha}
+        "manifests" => %{"recon" => @sha}
       },
       overrides
     )
@@ -95,8 +94,7 @@ defmodule Precompiled.TrustOfflineTest do
               %{
                 offline: true,
                 sequence: 10,
-                manifests: %{},
-                manifests_v2: %{"recon" => @sha},
+                manifests: %{"recon" => @sha},
                 content: nil,
                 systems: nil
               }} = Trust.verify_offline(c, root, body)
@@ -202,7 +200,7 @@ defmodule Precompiled.TrustOfflineTest do
       env = Fixture.offline_document(f, %{"recon" => @sha}, sequence: 4) |> :json.decode()
 
       forged =
-        doc(%{"sequence" => 4, "manifests_v2" => %{"recon" => String.duplicate("b", 64)}})
+        doc(%{"sequence" => 4, "manifests" => %{"recon" => String.duplicate("b", 64)}})
         |> :json.encode()
         |> IO.iodata_to_binary()
 
@@ -334,6 +332,23 @@ defmodule Precompiled.TrustOfflineTest do
                )
     end
 
+    # Written before the floor was scoped to the offline role: it binds
+    # every offline role, as a batch floor without its role does.
+    test "an offline_state without its role binds any offline role",
+         %{fixture: f, config: c, root: root} do
+      dir = Trust.state_dir(c, root)
+      File.mkdir_p!(dir)
+      File.write!(Path.join(dir, "offline_state"), "9")
+
+      assert {:error, "offline sequence 8 is below 9"} =
+               Trust.verify_offline(c, root, Fixture.offline_document(f, %{}, sequence: 8))
+
+      assert {:ok, _} =
+               Trust.verify_offline(c, root, Fixture.offline_document(f, %{}, sequence: 9))
+
+      assert File.exists?(Path.join(dir, "offline_state_role"))
+    end
+
     test "a state dir that cannot be written refuses the document",
          %{fixture: f, config: c, root: root} do
       File.write!(c.home, "not a directory")
@@ -350,8 +365,7 @@ defmodule Precompiled.TrustOfflineTest do
         :json.encode(%{
           "version" => 1,
           "sequence" => 3,
-          "manifests" => %{},
-          "manifests_v2" => %{}
+          "manifests" => %{}
         })
         |> IO.iodata_to_binary()
 
@@ -368,10 +382,10 @@ defmodule Precompiled.TrustOfflineTest do
             %{"sequence" => 0},
             %{"sequence" => -1},
             %{"manifests" => []},
-            %{"manifests_v2" => nil},
-            %{"manifests_v2" => %{"recon" => "short"}},
-            %{"manifests_v2" => %{"recon" => String.duplicate("A", 64)}},
-            %{"manifests_v2" => %{"../recon" => @sha}},
+            %{"manifests" => nil},
+            %{"manifests" => %{"recon" => "short"}},
+            %{"manifests" => %{"recon" => String.duplicate("A", 64)}},
+            %{"manifests" => %{"../recon" => @sha}},
             %{"manifests" => %{"recon" => 1}}
           ] do
         body = envelope(doc(overrides), [f.offline_key])
@@ -380,9 +394,24 @@ defmodule Precompiled.TrustOfflineTest do
                "accepted #{inspect(overrides)}"
       end
 
-      for key <- ["kind", "version", "sequence", "manifests", "manifests_v2"] do
+      for key <- ["kind", "version", "sequence", "manifests"] do
         body = envelope(Map.delete(doc(%{}), key), [f.offline_key])
         assert {:error, "offline document malformed"} = Trust.verify_offline(c, root, body)
+      end
+
+      refute File.exists?(Path.join(Trust.state_dir(c, root), "offline_state"))
+    end
+
+    # A signer before the single manifest format wrote `manifests_v2` beside
+    # a `manifests` that names documents of the retired shape: refused whole,
+    # and its sequence is not adopted.
+    test "a document that still carries manifests_v2 is refused",
+         %{fixture: f, config: c, root: root} do
+      for retired <- [%{}, %{"recon" => @sha}] do
+        body = Fixture.offline_document(f, %{}, sequence: 3, extra: %{"manifests_v2" => retired})
+
+        assert {:error, "offline document is from a signer before the single manifest format"} =
+                 Trust.verify_offline(c, root, body)
       end
 
       refute File.exists?(Path.join(Trust.state_dir(c, root), "offline_state"))
@@ -466,6 +495,123 @@ defmodule Precompiled.TrustOfflineTest do
 
       assert {:ok, ^root} = Trust.update_root(c, root, fn _ -> {:ok, foreign} end, offline: true)
       assert {:ok, ^root} = Trust.load_root(c, offline: true)
+    end
+  end
+
+  describe "the split root v2 of the key ceremony, from a bundle" do
+    # Firmware ships v1 (one key, no offline role). The bundle's root.json
+    # is v2: root {ra, rb}, batch {b1}, offline {o}, signed by v1's key and ra.
+    # `offline: :root_a` names the root key ra in the offline role too.
+    defp split_setup(dir, v2_opts \\ [], offline \\ nil) do
+      [k1, ra, rb, b1, o] = for _ <- 1..5, do: key()
+      fw = Path.join(dir, "fw")
+      File.mkdir_p!(fw)
+      v1 = Fixture.root_payload(k1.keyid, k1.public, Fixture.in_a_year(), 1)
+      File.write!(Path.join(fw, "root.json"), :json.encode(Fixture.sign(v1, [k1])))
+      bundle = Path.join(dir, "bundle")
+      File.mkdir_p!(bundle)
+      offline_keys = if offline == :root_a, do: [ra], else: [o]
+
+      v2 =
+        Fixture.split_root_payload([ra, rb], [b1], offline_keys, Fixture.in_a_year(), 2, v2_opts)
+
+      File.write!(Path.join(bundle, "root.json"), :json.encode(Fixture.sign(v2, [k1, ra])))
+
+      config = %{
+        source: "file://" <> bundle,
+        except: [],
+        root_path: Path.join(fw, "root.json"),
+        home: Path.join(dir, "home"),
+        bundle: true,
+        root_check_stamp: false
+      }
+
+      {:ok, v1_root} = Trust.load_root(config, offline: true)
+
+      {:ok, root} =
+        Trust.update_root(config, v1_root, &Precompiled.Fetch.get_body/1, offline: true)
+
+      %{config: config, root: root, k1: k1, ra: ra, rb: rb, b1: b1, o: o}
+    end
+
+    defp doc(o, signers),
+      do:
+        Fixture.offline_document(%{offline_key: o}, %{"recon" => String.duplicate("a", 64)},
+          signers: signers
+        )
+
+    test "v2 is adopted from the bundle; only its offline key signs an offline document", %{
+      tmp_dir: dir
+    } do
+      s = split_setup(dir)
+      assert s.root["version"] == 2
+
+      assert {:ok, %{offline: true, manifests: %{"recon" => _}}} =
+               Trust.verify_offline(s.config, s.root, doc(s.o, [s.o]))
+
+      for k <- [s.k1, s.ra, s.rb, s.b1] do
+        assert {:error, "offline document signature invalid"} =
+                 Trust.verify_offline(s.config, s.root, doc(s.o, [k]))
+      end
+    end
+
+    test "a bundle's v2 that lives over 400 days is not adopted: no offline role, every document refused",
+         %{tmp_dir: dir} do
+      issued = DateTime.utc_now() |> DateTime.add(-100, :day) |> DateTime.to_iso8601()
+      s = split_setup(dir, issued: issued)
+      assert s.root["version"] == 1
+
+      assert {:error, "root has no offline role"} =
+               Trust.verify_offline(s.config, s.root, doc(s.o, [s.o]))
+    end
+
+    # A leaked offline key signs a document at a huge sequence; a root that
+    # replaces the offline role must let the new offline key's documents in
+    # from their own sequence, and keep refusing the leaked key.
+    test "a floor a replaced offline key raised does not bind the next offline key", %{
+      tmp_dir: dir
+    } do
+      s = split_setup(dir)
+      leaked = Fixture.offline_document(%{offline_key: s.o}, %{}, sequence: 1_000_000_000)
+      assert {:ok, %{sequence: 1_000_000_000}} = Trust.verify_offline(s.config, s.root, leaked)
+
+      o2 = key()
+
+      v3 =
+        Fixture.split_root_payload([s.ra, s.rb], [s.b1], [o2], Fixture.in_a_year(), 3)
+
+      bundle = String.replace_prefix(s.config.source, "file://", "")
+      File.write!(Path.join(bundle, "root.json"), :json.encode(Fixture.sign(v3, [s.ra])))
+
+      {:ok, v3_root} =
+        Trust.update_root(s.config, s.root, &Precompiled.Fetch.get_body/1, offline: true)
+
+      assert v3_root["version"] == 3
+
+      assert {:ok, %{sequence: 1}} =
+               Trust.verify_offline(s.config, v3_root, doc(o2, [o2]))
+
+      assert {:ok, %{sequence: 2}} =
+               Trust.verify_offline(
+                 s.config,
+                 v3_root,
+                 Fixture.offline_document(%{offline_key: o2}, %{}, sequence: 2)
+               )
+
+      assert {:error, "offline sequence 1 is below 2"} =
+               Trust.verify_offline(s.config, v3_root, doc(o2, [o2]))
+
+      assert {:error, "offline document signature invalid"} =
+               Trust.verify_offline(s.config, v3_root, leaked)
+    end
+
+    # A key another role names is never an offline key.
+    test "an offline role naming a root key is no offline role", %{tmp_dir: dir} do
+      s = split_setup(dir, [], :root_a)
+      assert s.root["version"] == 2
+
+      assert {:error, "root has no offline role"} =
+               Trust.verify_offline(s.config, s.root, doc(s.ra, [s.ra]))
     end
   end
 end

@@ -41,6 +41,7 @@ defmodule Precompiled.CheckTest do
         ],
         lock: %{ash: @ash, jason: @jason},
         dep_sources: %{ash: @ash, jason: @jason},
+        present_deps: %{ash: [], jason: []},
         system: {"nerves_system_rpi4", "1.31.0"},
         build_lib: lib,
         deps_path: Path.join(dir, "deps")
@@ -96,6 +97,7 @@ defmodule Precompiled.CheckTest do
       "build" => %{
         "elixir" => System.version(),
         "otp" => to_string(:erlang.system_info(:otp_release)),
+        "otp_compiler" => F.otp_compiler(),
         "system_version" => system_version,
         "run_id" => "r",
         "image_digest" => "d",
@@ -261,11 +263,27 @@ defmodule Precompiled.CheckTest do
     Check.ctx(candidate, env, config, fn _, _ -> :error end, nil)
   end
 
+  # The release a compile here runs, and the compiler floors (the shipped
+  # table raised by the batch's), reach Match. An unreadable release stays
+  # nil: Match then takes only builds compiled at or after the floor.
+  test "the running OTP release and the compiler floors reach Match", %{
+    config: config,
+    env: env
+  } do
+    assert Map.fetch(ctx_of(config, env), :otp_full) == {:ok, nil}
+    assert ctx_of(Map.put(config, :otp_full, "29.2"), env).otp_full == "29.2"
+    assert ctx_of(config, env).otp_floors == Precompiled.OtpFloor.builtin()
+
+    raised = Precompiled.OtpFloor.floors(%{"29" => "29.3"})
+    assert ctx_of(Map.put(config, :otp_floors, raised), env).otp_floors == raised
+  end
+
   # The candidate's closure in the env's dep tree reaches the closure rule;
-  # an env without the tree (one whose deps did not load) leaves the lock to decide.
+  # an env without the tree (one whose deps did not load) leaves it nil, and
+  # then no build matches.
   test "the env's closure reaches Match per candidate", %{config: config, env: env} do
     [candidate | _] = env.candidates
-    assert ctx_of(config, env).env_closure == nil
+    assert ctx_of(config, %{env | present_deps: nil}).env_closure == nil
 
     tree = %{candidate.name => [:spark], spark: [:decimal], decimal: []}
     assert ctx_of(config, %{env | present_deps: tree}).env_closure == [:decimal, :spark]
@@ -347,7 +365,7 @@ defmodule Precompiled.CheckTest do
         end
 
       packages = %{
-        "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [], "builds_with_inputs" => [ash]}}}
+        "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [ash]}}}
       }
 
       packages =
@@ -427,7 +445,7 @@ defmodule Precompiled.CheckTest do
       F.publish(
         f,
         %{
-          "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [], "builds_with_inputs" => [ash]}}}
+          "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [ash]}}}
         },
         batch_extra: %{"release_index" => F.release_index(read, definers)}
       )
@@ -497,8 +515,7 @@ defmodule Precompiled.CheckTest do
         "ash" => %{
           "versions" => %{
             "3.5.2" => %{
-              "builds" => [],
-              "builds_with_inputs" => [
+              "builds" => [
                 put_in(good_entry(f, "ash", nil, "pure_elixir"), ["build", "compile_inputs"], [
                   @pg_item
                 ])
@@ -582,9 +599,9 @@ defmodule Precompiled.CheckTest do
         |> put_in(["build", "deps"], jason_deps)
 
       F.publish(f, %{
-        "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [], "builds_with_inputs" => [ash]}}},
+        "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [ash]}}},
         "jason" => %{
-          "versions" => %{"1.4.5" => %{"builds" => [], "builds_with_inputs" => [jason]}}
+          "versions" => %{"1.4.5" => %{"builds" => [jason]}}
         }
       })
     end
@@ -718,8 +735,7 @@ defmodule Precompiled.CheckTest do
             |> put_in(["build", "compile_inputs"], [@cowboy])
             |> put_in(["build", "defined_modules"], [])
 
-          {Atom.to_string(d),
-           %{"versions" => %{"1.0.0" => %{"builds" => [], "builds_with_inputs" => [build]}}}}
+          {Atom.to_string(d), %{"versions" => %{"1.0.0" => %{"builds" => [build]}}}}
         end
 
       ash =
@@ -730,7 +746,7 @@ defmodule Precompiled.CheckTest do
       F.publish(
         f,
         Map.put(packages, "ash", %{
-          "versions" => %{"3.5.2" => %{"builds" => [], "builds_with_inputs" => [ash]}}
+          "versions" => %{"3.5.2" => %{"builds" => [ash]}}
         })
       )
 
@@ -799,7 +815,7 @@ defmodule Precompiled.CheckTest do
     entry = put_in(good_entry(f, "ash", "1.31.0"), ["build", "compile_inputs"], [item])
 
     F.publish(f, %{
-      "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [], "builds_with_inputs" => [entry]}}}
+      "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [entry]}}}
     })
 
     dep = &%Mix.Dep{app: &1, deps: [], manager: :mix, opts: []}
@@ -892,66 +908,67 @@ defmodule Precompiled.CheckTest do
     assert [_ | _] = File.ls!(Path.join(config.home, "files"))
   end
 
-  test "a format-1 manifest still hits", %{f: f, config: config, env: env, lib: lib} do
-    e = Map.delete(good_entry(f, "ash", "1.31.0"), "target")
-    e = update_in(e["build"], &Map.delete(&1, "dep_env"))
-
-    F.publish(f, %{"ash" => %{"versions" => %{"3.5.2" => %{"nerves_system_rpi4" => e}}}},
-      format: 1
-    )
-
-    batch = F.get(:batch)["payload"] |> Base.url_decode64!(padding: false) |> :json.decode()
-    refute Map.has_key?(batch, "manifests_v2")
-    assert Map.has_key?(batch["manifests"], "ash")
-
-    out = run_capturing(config, env)
-    assert_received {:report, {:ok, %{hits: 1}}}
-    assert out =~ ~r/precompiled: ash 3\.5\.2\s+HIT/
-    assert File.exists?(Path.join(lib, "ash/.mix/compile.elixir_scm"))
-  end
-
-  test "a batch with manifests_v2 fetches the v2 document", %{f: f, config: config, env: env} do
-    F.publish(f, %{
-      "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [good_entry(f, "ash", "1.31.0")]}}}
-    })
-
-    # Nothing under /precompiled/manifests: a fetch there would be a MISS.
-    assert F.get(:manifests) == %{}
-
-    out = run_capturing(config, env)
-    assert_received {:report, {:ok, %{hits: 1}}}
-    assert out =~ ~r/precompiled: ash 3\.5\.2\s+HIT/
-  end
-
-  test "manifests_v2 present but missing a package falls back to the format-1 document", %{
+  # The retired target-keyed shape (no "format") is refused, never read
+  # as builds: a FAIL, and nothing installed.
+  test "a manifest without format is a FAIL and installs nothing", %{
     f: f,
     config: config,
     env: env,
     lib: lib
   } do
     e = Map.delete(good_entry(f, "ash", "1.31.0"), "target")
-    e = update_in(e["build"], &Map.delete(&1, "dep_env"))
-
-    F.publish(f, %{"other" => %{"versions" => %{}}}, format: 2)
 
     F.publish(f, %{"ash" => %{"versions" => %{"3.5.2" => %{"nerves_system_rpi4" => e}}}},
-      format: 1,
-      merge: true
+      raw: true
     )
 
-    # ash is published only in format 1: a v2 fetch for it would 404 and MISS.
-    refute Map.has_key?(F.get(:manifests_v2), "ash")
-    assert Map.has_key?(F.get(:manifests), "ash")
+    out = run_capturing(config, env)
+    assert_received {:report, {:ok, %{fails: 1, hits: 0}}}
+    assert out =~ ~r/ash 3\.5\.2\s+FAIL\s+manifest malformed/
+    refute File.exists?(Path.join(lib, "ash"))
+  end
+
+  test "the batch's manifests names the document, fetched under manifests/", %{
+    f: f,
+    config: config,
+    env: env
+  } do
+    F.publish(f, %{
+      "ash" => %{"versions" => %{"3.5.2" => %{"builds" => [good_entry(f, "ash", "1.31.0")]}}}
+    })
 
     batch = F.get(:batch)["payload"] |> Base.url_decode64!(padding: false) |> :json.decode()
-    assert batch["manifests_v2"] != %{}
-    refute Map.has_key?(batch["manifests_v2"], "ash")
-    assert Map.has_key?(batch["manifests"], "ash")
+    assert Map.keys(batch["manifests"]) == ["ash"]
+    F.clear_requests()
 
     out = run_capturing(config, env)
     assert_received {:report, {:ok, %{hits: 1}}}
     assert out =~ ~r/precompiled: ash 3\.5\.2\s+HIT/
-    assert File.exists?(Path.join(lib, "ash/.mix/compile.elixir_scm"))
+
+    assert Enum.any?(F.requests(), &String.starts_with?(&1.path, "/precompiled/manifests/"))
+  end
+
+  # A portal before the single manifest format: its batch names the retired
+  # documents under `manifests` and the current ones under `manifests_v2`.
+  # The batch is refused, so every candidate fails and nothing installs.
+  test "a batch that still carries manifests_v2 fails every candidate", %{
+    f: f,
+    config: config,
+    env: env,
+    lib: lib
+  } do
+    e = Map.delete(good_entry(f, "ash", "1.31.0"), "target")
+    current = F.sha(:json.encode(%{"format" => 3, "versions" => %{}}) |> IO.iodata_to_binary())
+
+    F.publish(f, %{"ash" => %{"versions" => %{"3.5.2" => %{"nerves_system_rpi4" => e}}}},
+      raw: true,
+      batch_extra: %{"manifests_v2" => %{"ash" => current}}
+    )
+
+    out = run_capturing(config, env)
+    assert_received {:report, {:ok, %{fails: 2, hits: 0}}}
+    assert out =~ ~r/FAIL\s+batch is from a portal before the single manifest format/
+    refute File.exists?(Path.join(lib, "ash"))
   end
 
   test "a tampered manifest is a FAIL and installs nothing", %{
@@ -1256,12 +1273,9 @@ defmodule Precompiled.CheckTest do
       %{env | candidates: [], installed: [:ash]}
     end
 
-    defp ash_packages(f, system_version) do
-      %{
-        "ash" => %{
-          "versions" => %{"3.5.2" => %{"builds" => [good_entry(f, "ash", system_version)]}}
-        }
-      }
+    defp ash_packages(f, system_version, build_over \\ %{}) do
+      entry = update_in(good_entry(f, "ash", system_version)["build"], &Map.merge(&1, build_over))
+      %{"ash" => %{"versions" => %{"3.5.2" => %{"builds" => [entry]}}}}
     end
 
     test "a new project on a warm cache downloads no manifest and no file", %{
@@ -1295,7 +1309,7 @@ defmodule Precompiled.CheckTest do
       run_capturing(Map.put(config, :content_override, [cdn]), env)
       assert_received {:report, {:ok, %{hits: 1}}}
       paths = Enum.map(F.requests(), & &1.path)
-      assert "/precompiled/v2/manifests/ash.json" in paths
+      assert "/precompiled/manifests/ash.json" in paths
       refute Enum.any?(paths, &String.contains?(&1, "by-sha"))
       assert Enum.any?(F.requests(), &(&1.port == cdn_port and &1.path =~ "/files/"))
 
@@ -1313,8 +1327,8 @@ defmodule Precompiled.CheckTest do
       run_capturing(config, env)
       assert_received {:report, {:ok, %{hits: 1}}}
       paths = Enum.map(F.requests(), & &1.path)
-      assert Enum.any?(paths, &String.starts_with?(&1, "/precompiled/v2/manifests/by-sha/"))
-      refute "/precompiled/v2/manifests/ash.json" in paths
+      assert Enum.any?(paths, &String.starts_with?(&1, "/precompiled/manifests/by-sha/"))
+      refute "/precompiled/manifests/ash.json" in paths
     end
 
     test "a build the batch still names is left alone, silently", %{
@@ -1353,6 +1367,196 @@ defmodule Precompiled.CheckTest do
       refute File.exists?(Path.join(lib, "ash"))
     end
 
+    # The compiler boundaries (Precompiled.OtpFloor). The build installed
+    # here records this VM's release; the runs after it say which release
+    # and compiler a compile here runs (the :otp_full and :compiler seams):
+    # `<major>.0.1` is before every shipped boundary, a patch on the fixed
+    # line (`<fix>.1`, a descendant in OTP's version tree) past it.
+    # `<major>.50` is past it only where the fix is a normal version (29.2):
+    # 27.50 is on another branch than 27.3.4.21, so not known to be with it.
+    defp past(), do: "#{shipped_fix()}.1"
+    defp before(), do: "#{System.otp_release()}.0.1"
+
+    defp floor_line(out, built, word, fix, running, side) do
+      text =
+        "built on OTP #{built}, #{word} the compiler fix in #{fix}; running #{running}, #{side} it"
+
+      assert out =~ ~r/ash 3\.5\.2\s+MISS\s+#{Regex.escape(text)}/
+    end
+
+    defp shipped_fix(), do: hd(Precompiled.OtpFloor.builtin()[System.otp_release()]).otp
+
+    test "a release past the compiler fix: the installed build is removed", %{
+      f: f,
+      config: config,
+      env: env,
+      lib: lib
+    } do
+      env = install_ash(f, config, env)
+      F.publish(f, ash_packages(f, "1.31.0"), sequence: 2)
+
+      out = run_capturing(config, env, otp_full: past(), compiler: nil)
+      assert_received {:report, {:ok, %{misses: 1}}}
+      floor_line(out, F.otp_compiler(), "before", shipped_fix(), past(), "with")
+      refute File.exists?(Path.join(lib, "ash"))
+    end
+
+    # The review's F1: a batch that raises a boundary adds one; the shipped
+    # one stays, so a user between the two never takes a build from before
+    # the shipped one.
+    test "a boundary the batch raised keeps the shipped one", %{
+      f: f,
+      config: config,
+      env: env,
+      lib: lib
+    } do
+      fresh = %{env | candidates: [hd(env.candidates)]}
+      env = install_ash(f, config, env)
+      otp = System.otp_release()
+      # A later fix on the same line: past() is before it.
+      raised = "#{shipped_fix()}.5"
+
+      F.publish(f, ash_packages(f, "1.31.0"),
+        sequence: 2,
+        batch_extra: %{"otp_compiler_floors" => %{otp => raised}}
+      )
+
+      out = run_capturing(config, env, otp_full: past(), compiler: nil)
+      assert_received {:report, {:ok, %{misses: 1, hits: 0}}}
+      floor_line(out, F.otp_compiler(), "before", shipped_fix(), past(), "with")
+      refute File.exists?(Path.join(lib, "ash"))
+
+      # Past the raised one too: that one decides as well.
+      past_raised = "#{raised}.1"
+      between = %{"otp_compiler" => "#{shipped_fix()}.4"}
+
+      F.publish(f, ash_packages(f, "1.31.0", between),
+        sequence: 3,
+        batch_extra: %{"otp_compiler_floors" => %{otp => raised}}
+      )
+
+      out = run_capturing(config, fresh, otp_full: past_raised, compiler: nil)
+      assert_received {:report, {:ok, %{misses: 1}}}
+      floor_line(out, "#{shipped_fix()}.4", "before", raised, past_raised, "with")
+    end
+
+    # The review's F4: same side both ways. A build compiled past the fix
+    # does not stand in for a compile before it.
+    test "a release before the compiler fix takes no build compiled past it", %{
+      f: f,
+      config: config,
+      env: env
+    } do
+      F.publish(f, ash_packages(f, "1.31.0", %{"otp_compiler" => past()}))
+      env = %{env | candidates: [hd(env.candidates)]}
+
+      out = run_capturing(config, env, otp_full: before(), compiler: nil)
+      assert_received {:report, {:ok, %{misses: 1}}}
+      floor_line(out, past(), "with", shipped_fix(), before(), "before")
+
+      run_capturing(config, env, otp_full: past(), compiler: nil)
+      assert_received {:report, {:ok, %{hits: 1}}}
+    end
+
+    # The review's F2: with no fresh batch, or no manifest to read, an
+    # installed build is not rechecked, but the shipped boundaries need no
+    # batch: one on the other side of one from this release is removed.
+    test "no batch: the source is unreachable", %{f: f, config: config, env: env, lib: lib} do
+      env = install_ash(f, config, env)
+      unreachable = %{config | source: "http://127.0.0.1:1/precompiled"}
+
+      out = run_capturing(unreachable, env, otp_full: before(), compiler: nil)
+      assert_received {:report, {:ok, %{fails: 1}}}
+      assert out =~ "1 installed build kept, not rechecked"
+      assert File.exists?(Path.join(lib, "ash/ebin/Elixir.X.beam"))
+
+      out = run_capturing(unreachable, env, otp_full: past(), compiler: nil)
+      assert_received {:report, {:ok, %{lines: [line]}}}
+      assert %{name: "ash", status: :miss, reason: {:toolchain_otp_compiler, _}} = line
+      floor_line(out, F.otp_compiler(), "before", shipped_fix(), past(), "with")
+      refute File.exists?(Path.join(lib, "ash"))
+    end
+
+    test "no batch: offline, the manifest no longer cached", %{
+      f: f,
+      config: config,
+      env: env,
+      lib: lib
+    } do
+      env = install_ash(f, config, env)
+      File.rm_rf!(Path.join(config.home, "manifests"))
+      File.mkdir_p!(Path.join(config.home, "manifests"))
+      offline = Map.put(config, :offline, true)
+
+      out = run_capturing(offline, env, otp_full: before(), compiler: nil)
+      assert out =~ ~r/ash 3\.5\.2\s+KEPT\s+offline: manifest not cached/
+      assert File.exists?(Path.join(lib, "ash/ebin/Elixir.X.beam"))
+      assert_received {:report, {:ok, _}}
+
+      out = run_capturing(offline, env, otp_full: past(), compiler: nil)
+      assert_received {:report, {:ok, %{misses: 1}}}
+      floor_line(out, F.otp_compiler(), "before", shipped_fix(), past(), "with")
+      refute File.exists?(Path.join(lib, "ash"))
+    end
+
+    # The review's R1: a boundary the batch added at install still holds
+    # when no batch can be read later. The build and the first run are
+    # past the shipped boundary and before the batch's.
+    test "no batch: the boundaries an install was matched under still hold", %{
+      f: f,
+      config: config,
+      env: env,
+      lib: lib
+    } do
+      otp = System.otp_release()
+      fix = shipped_fix()
+      added = "#{fix}.5"
+
+      F.publish(f, ash_packages(f, "1.31.0", %{"otp_compiler" => "#{fix}.1"}),
+        batch_extra: %{"otp_compiler_floors" => %{otp => added}}
+      )
+
+      run_capturing(config, %{env | candidates: [hd(env.candidates)]},
+        otp_full: "#{fix}.2",
+        compiler: nil
+      )
+
+      assert_received {:report, {:ok, %{hits: 1}}}
+      prov = Path.join(lib, "ash/.mix/precompiled.json") |> File.read!() |> :json.decode()
+      assert List.last(prov["otp_floors"][otp]) == %{"otp" => added}
+
+      env = %{env | candidates: [], installed: [:ash]}
+      unreachable = %{config | source: "http://127.0.0.1:1/precompiled"}
+
+      run_capturing(unreachable, env, otp_full: "#{fix}.3", compiler: nil)
+      assert_received {:report, {:ok, %{fails: 1}}}
+      assert File.exists?(Path.join(lib, "ash/ebin/Elixir.X.beam"))
+
+      out = run_capturing(unreachable, env, otp_full: added, compiler: nil)
+      assert_received {:report, {:ok, %{misses: 1}}}
+      floor_line(out, "#{fix}.1", "before", added, added, "with")
+      refute File.exists?(Path.join(lib, "ash"))
+    end
+
+    test "no batch: an install that recorded no compiler release is removed", %{
+      f: f,
+      config: config,
+      env: env,
+      lib: lib
+    } do
+      env = install_ash(f, config, env)
+      prov = Path.join(lib, "ash/.mix/precompiled.json")
+      doc = prov |> File.read!() |> :json.decode()
+      assert doc["otp_compiler"] == F.otp_compiler()
+      File.write!(prov, :json.encode(Map.delete(doc, "otp_compiler")))
+
+      unreachable = %{config | source: "http://127.0.0.1:1/precompiled"}
+      out = run_capturing(unreachable, env, otp_full: before(), compiler: nil)
+      assert_received {:report, {:ok, %{misses: 1}}}
+      floor_line(out, "?", "not known whether with or before", shipped_fix(), before(), "before")
+      refute File.exists?(Path.join(lib, "ash"))
+    end
+
     test "same batch, an older Elixir: the installed build is removed", %{
       f: f,
       config: config,
@@ -1375,7 +1579,14 @@ defmodule Precompiled.CheckTest do
     } do
       env = install_ash(f, config, env)
       ash = {:hex, :ash, "3.5.2", "i", [:mix], [{:jason, "~> 1.4", []}], "hexpm", "ASHOUTER"}
-      out = run_capturing(config, %{env | lock: %{env.lock | ash: ash}})
+
+      env = %{
+        env
+        | lock: %{env.lock | ash: ash},
+          present_deps: %{env.present_deps | ash: [:jason]}
+      }
+
+      out = run_capturing(config, env)
       assert_received {:report, {:ok, %{misses: 1}}}
       assert out =~ ~r/ash 3\.5\.2\s+MISS\s+built without jason, lock has 1\.4\.5/
       refute File.exists?(Path.join(lib, "ash"))
@@ -1593,7 +1804,8 @@ defmodule Precompiled.CheckTest do
       release = fn series ->
         %{
           "toolchain" => %{"package" => tc, "version" => series <> ".0", "series" => series},
-          "otp" => otp <> ".9",
+          # Below every compiler floor (Precompiled.OtpFloor), as the build's.
+          "otp" => otp <> ".0.1",
           "libs" => libs
         }
       end
@@ -1691,7 +1903,7 @@ defmodule Precompiled.CheckTest do
                |> File.read!()
                |> :json.decode()
 
-      assert sha == new_sha["manifests_v2"]["ash"]
+      assert sha == new_sha["manifests"]["ash"]
     end
 
     test "a new portal run of the same inputs does not churn the installed bytes", %{

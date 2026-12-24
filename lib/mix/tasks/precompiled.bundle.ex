@@ -12,7 +12,7 @@ defmodule Mix.Tasks.Precompiled.Bundle do
   facts, and copies only what that plan needs.
 
       mix precompiled.bundle PKG[@REQ]... --out DIR (--system NAME@VSN | --pure) \\
-        --otp N --elixir V [--cpu C] [--source URL] [--root FILE]
+        --otp RELEASE --elixir V [--cpu C] [--source URL] [--root FILE]
       mix precompiled.bundle PKG[@REQ]... --out DIR --device-report FILE \\
         [--source URL] [--root FILE]
 
@@ -22,8 +22,8 @@ defmodule Mix.Tasks.Precompiled.Bundle do
       root when it chains from the trusted one, else the trusted root
       itself (`--root`, or the root this library ships);
     * `batch.json` - the signed batch, byte for byte as verified;
-    * `v2/manifests/<pkg>.json` - for each planned package, the exact bytes
-      the batch's hash names (`manifests/<pkg>.json` for a format-1 one);
+    * `manifests/<pkg>.json` - for each planned package, the exact bytes
+      the batch's hash names;
     * `files/<sha256>` - every file of every planned build.
 
   Every byte is checked against its signed hash before it is written, and
@@ -33,7 +33,14 @@ defmodule Mix.Tasks.Precompiled.Bundle do
   The device facts come from the flags: `--system` (or `--pure` for a
   device with no Nerves system, which takes `pure_elixir` builds only),
   `--otp`, `--elixir` and `--cpu` (default `aarch64-unknown-linux-gnu`),
-  with `kernel`, `stdlib`, `elixir`, `logger` and `crypto` present. Or they
+  with `kernel`, `stdlib`, `elixir`, `logger` and `crypto` present. `--otp`
+  is the device's full OTP release (`29.2`, as in its
+  `releases/<major>/OTP_VERSION`), not the major alone: which builds a
+  device takes depends on the side of a compiler fix its release is on.
+  A device report names its full release (`otp_full`, null when the device
+  could not read it) and its compiler application's version (`compiler`);
+  the plan reads them as the device does, and a report with neither plans
+  no build of a major with a compiler fix. Or they
   come from `--device-report FILE`, the JSON that
   `Precompiled.install(..., dry_run: true, report: path)` writes on the
   device: its system, OTP, Elixir, CPU and present apps, so the bundle
@@ -76,7 +83,6 @@ defmodule Mix.Tasks.Precompiled.Bundle do
   @base_apps [:kernel, :stdlib, :elixir, :logger, :crypto]
   @package ~r/\A[a-z][a-z0-9_]*\z/
   @sha ~r/\A[0-9a-f]{64}\z/
-  @manifest_paths ["v2/manifests", "manifests"]
   @max_manifest_bytes 67_108_864
   @max_report_bytes 1_048_576
   @max_closure 25
@@ -171,7 +177,19 @@ defmodule Mix.Tasks.Precompiled.Bundle do
 
   defp flags_env!(opts) do
     system = system!(opts[:system], opts[:pure])
-    otp = opts[:otp] || Mix.raise("precompiled.bundle: --otp N is required")
+    otp_full = opts[:otp] || Mix.raise("precompiled.bundle: --otp RELEASE is required")
+
+    otp =
+      case String.split(otp_full, ".") do
+        [major, _ | _] when major != "" ->
+          major
+
+        _ ->
+          Mix.raise(
+            "precompiled.bundle: --otp takes the device's full OTP release (29.2), got #{otp_full}"
+          )
+      end
+
     elixir = opts[:elixir] || Mix.raise("precompiled.bundle: --elixir V is required")
 
     present =
@@ -183,6 +201,7 @@ defmodule Mix.Tasks.Precompiled.Bundle do
     %Env{
       system: system,
       otp: otp,
+      otp_full: otp_full,
       elixir: elixir,
       cpu: opts[:cpu] || @default_cpu,
       present: present,
@@ -258,6 +277,8 @@ defmodule Mix.Tasks.Precompiled.Bundle do
          platform: string_or_nil(e["platform"]),
          arch: string_or_nil(e["arch"]),
          otp: otp,
+         otp_full: string_or_nil(e["otp_full"]),
+         compiler: string_or_nil(e["compiler"]),
          elixir: elixir,
          cpu: cpu,
          present: present,
@@ -367,11 +388,15 @@ defmodule Mix.Tasks.Precompiled.Bundle do
   end
 
   # Wraps a fetch so the bytes Trust verifies are the bytes the bundle
-  # holds: whatever it returned last is kept in this process.
+  # holds: every root document it returned (root.json, and roots/{N}.json
+  # on a walk) is kept in this process, the batch it returned last.
   defp record(:root, fetch) do
     fn url ->
       result = fetch.(url)
-      with {:ok, body} <- result, do: Process.put({__MODULE__, :root}, body)
+
+      with {:ok, body} <- result,
+           do: Process.put({__MODULE__, :root}, [body | Process.get({__MODULE__, :root}, [])])
+
       result
     end
   end
@@ -391,11 +416,25 @@ defmodule Mix.Tasks.Precompiled.Bundle do
     end
   end
 
-  # The served root when Trust adopted it (newer, chained); else the trusted
-  # root's own bytes, which the batch then verified under.
+  # The fetched document of the root Trust adopted (newer, chained), found
+  # by its payload: a walk also fetched the roots before it. Else the
+  # trusted root's own bytes, which the batch then verified under.
   defp root_bytes(trusted_bytes, trusted, in_use) do
-    served = recorded(:root)
-    if in_use != trusted, do: elem(served, 1), else: trusted_bytes
+    fetched = Process.delete({__MODULE__, :root}) || []
+
+    with true <- in_use != trusted,
+         body when is_binary(body) <- Enum.find(fetched, &(root_payload(&1) == in_use)) do
+      body
+    else
+      _ -> trusted_bytes
+    end
+  end
+
+  defp root_payload(body) do
+    %{"payload" => p} = :json.decode(body)
+    :json.decode(Base.url_decode64!(p, padding: false))
+  rescue
+    _ -> nil
   end
 
   ## The plan
@@ -430,7 +469,8 @@ defmodule Mix.Tasks.Precompiled.Bundle do
       # and an app that is neither present nor planned has none set.
       config: fn _app, _path -> :error end,
       loaded: [],
-      pin: nil
+      pin: nil,
+      otp_floors: Precompiled.OtpFloor.floors(Map.get(batch, :otp_compiler_floors))
     }
 
     opts = [
@@ -487,22 +527,23 @@ defmodule Mix.Tasks.Precompiled.Bundle do
   # The bytes whose sha256 the batch names for this package: by its hash
   # where the source has by-sha paths, else by its name; any other bytes
   # are refused.
-  defp manifest!(staging, %{app: app, manifest: %{sha: sha, path: path}}, config) do
+  defp manifest!(staging, %{app: app, manifest: %{sha: sha}}, config) do
     name = Atom.to_string(app)
+    dir = Fetch.manifest_dir()
 
-    if path not in @manifest_paths or not (name =~ @package) or not (sha =~ @sha),
+    if not (name =~ @package) or not (sha =~ @sha),
       do: Mix.raise("precompiled.bundle: #{name}: unexpected manifest reference")
 
     by_sha =
       if config.by_sha,
-        do: for(o <- config.content ++ [config.source], do: "#{o}/#{path}/by-sha/#{sha}.json"),
+        do: for(o <- config.content ++ [config.source], do: "#{o}/#{dir}/by-sha/#{sha}.json"),
         else: []
 
-    urls = by_sha ++ ["#{config.source}/#{path}/#{name}.json"]
+    urls = by_sha ++ ["#{config.source}/#{dir}/#{name}.json"]
     opts = [max_bytes: @max_manifest_bytes] ++ Fetch.content_opts(config)
 
     case first_verified(urls, opts, sha, nil) do
-      {:ok, bytes} -> write!(staging, "#{path}/#{name}.json", bytes)
+      {:ok, bytes} -> write!(staging, "#{dir}/#{name}.json", bytes)
       {:fail, why} -> Mix.raise("precompiled.bundle: manifest #{name}: #{why}")
     end
   end

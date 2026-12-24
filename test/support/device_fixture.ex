@@ -4,7 +4,7 @@
 #
 defmodule Precompiled.DeviceFixture do
   @moduledoc false
-  # Builders for the device layer's tests: format-2 build entries and
+  # Builders for the device layer's tests: manifest build entries and
   # manifests, a running device (Device.Env) and a Device.Rules context.
 
   alias Precompiled.Device.Env
@@ -25,6 +25,8 @@ defmodule Precompiled.DeviceFixture do
       %{
         "elixir" => Map.get(opts, :elixir, "1.20.3"),
         "otp" => Map.get(opts, :otp, "29"),
+        # Before the compiler fix, as env/1's device.
+        "otp_compiler" => Map.get(opts, :otp_compiler, "29.1.3"),
         "dep_env" => "prod",
         "system_version" => Map.get(opts, :system_version),
         "deps" => Map.get(opts, :deps, %{}),
@@ -33,7 +35,7 @@ defmodule Precompiled.DeviceFixture do
         "run_id" => Map.get(opts, :run_id, "r1"),
         "mix_target" => "host"
       }
-      |> drop_nil(["elixir", "package_checksum"])
+      |> drop_nil(["elixir", "package_checksum", "otp_compiler"])
       |> then(fn b ->
         if is_nil(opts[:declared]), do: b, else: Map.put(b, "declared", opts[:declared])
       end)
@@ -62,7 +64,7 @@ defmodule Precompiled.DeviceFixture do
   @spec manifest(%{String.t() => [map()]}) :: map()
   def manifest(versions) do
     %{
-      "format" => 2,
+      "format" => 3,
       "versions" => Map.new(versions, fn {v, builds} -> {v, %{"builds" => builds}} end)
     }
   end
@@ -76,16 +78,42 @@ defmodule Precompiled.DeviceFixture do
       |> Map.merge(present)
       |> Map.new(fn {app, vsn} -> {app, %{vsn: vsn, loaded?: true}} end)
 
+    # One VM gives both: a major with another major's full release is no
+    # device, and the compiler boundaries would read its side as unknown.
+    if Keyword.has_key?(rest, :otp) and not Keyword.has_key?(rest, :otp_full),
+      do: raise(ArgumentError, "env/1: :otp given without :otp_full; use host_env/1")
+
     struct!(
       %Env{
         system: {"nerves_system_rpi4", "2.2.1"},
         otp: "29",
+        otp_full: "29.1.3",
+        compiler: nil,
         elixir: "1.20.3",
         cpu: "aarch64-unknown-linux-gnu",
         present: present,
         mounts: []
       },
       rest
+    )
+  end
+
+  @doc """
+  This VM as the device: its OTP major and full release, its compiler
+  application, Elixir and CPU, no Nerves system. What publish_app/5's
+  builds were compiled on.
+  """
+  @spec host_env(keyword()) :: Env.t()
+  def host_env(overrides \\ []) do
+    env(
+      [
+        system: nil,
+        otp: System.otp_release(),
+        otp_full: Precompiled.OtpFloor.running_otp(),
+        compiler: Precompiled.OtpFloor.running_compiler(),
+        elixir: System.version(),
+        cpu: to_string(:erlang.system_info(:system_architecture))
+      ] ++ overrides
     )
   end
 
@@ -226,7 +254,7 @@ defmodule Precompiled.DeviceFixture do
 
   @doc """
   Compiles a real app with `compile_app/5` into `<dir>/src`, stores its
-  files with `Fixture.file/2`, and returns a format-2 `pure_elixir` build
+  files with `Fixture.file/2`, and returns a manifest `pure_elixir` build
   for it on this VM's Elixir and OTP, with package checksum `sum-<app>`.
 
   Options:
@@ -303,6 +331,7 @@ defmodule Precompiled.DeviceFixture do
     build(
       elixir: System.version(),
       otp: System.otp_release(),
+      otp_compiler: Precompiled.OtpFloor.running_otp(),
       checksum: "sum-#{app}",
       deps: dep_map,
       run_id: "r-#{app}-#{vsn}",
@@ -372,15 +401,15 @@ defmodule Precompiled.DeviceFixture do
 
     Fixture.publish(fixture, packages, publish_opts)
     bundle = Path.join(dir, "bundle")
-    File.mkdir_p!(Path.join([bundle, "v2", "manifests"]))
+    File.mkdir_p!(Path.join(bundle, "manifests"))
     File.mkdir_p!(Path.join(bundle, "files"))
     write_json!(Path.join(bundle, "root.json"), own[:root_env] || Fixture.get(:root))
     write_json!(Path.join(bundle, "batch.json"), Fixture.get(:batch))
-    stored = Fixture.get(:manifests_v2)
+    stored = Fixture.get(:manifests)
     files = Fixture.get(:files)
 
     for {name, manifest} <- packages do
-      File.write!(Path.join([bundle, "v2", "manifests", name <> ".json"]), stored[name])
+      File.write!(Path.join([bundle, "manifests", name <> ".json"]), stored[name])
 
       for {_v, %{"builds" => builds}} <- manifest["versions"],
           b <- builds,
@@ -417,9 +446,9 @@ defmodule Precompiled.DeviceFixture do
   end
 
   @doc """
-  A build entry the portal served (the public format-2 manifests of
+  A build entry the portal served (the public manifests of
   2026-11-29, batch 3380), its file shas kept: the firmware-judged
-  `builds_with_inputs` entry of `circuits_gpio` 2.3.1 or `circuits_i2c`
+  entry with compile inputs of `circuits_gpio` 2.3.1 or `circuits_i2c`
   2.1.1 for `nerves_system_rpi3` 2.2.4. Both carry a `set_by: "nerves"`
   `CROSSCOMPILE` item and a `mix_target` item; circuits_i2c's also a
   `set_by: "build"` item with recorded inputs. `:circuits_uart_rpi3` is
@@ -487,6 +516,7 @@ defmodule Precompiled.DeviceFixture do
         "native" => true,
         "otp" => "29",
         "otp_full" => "29.1.3",
+        "otp_compiler" => "29.1.3",
         "package_checksum" => "22af71092b9c81e6156f77354b3a860a530dc08c48806fb249cb87d82acf7dd6",
         "portable" => true,
         "run_id" => "circuits_gpio-2.3.1-1795991062916",
@@ -611,6 +641,7 @@ defmodule Precompiled.DeviceFixture do
         "native" => true,
         "otp" => "29",
         "otp_full" => "29.1.3",
+        "otp_compiler" => "29.1.3",
         "package_checksum" => "b57f7f0a3344d21a58d025b76ab17bc441ee3bc568b93d98016242f047823537",
         "portable" => true,
         "run_id" => "circuits_i2c-2.1.1-1795991066476",
@@ -716,6 +747,7 @@ defmodule Precompiled.DeviceFixture do
         "native" => true,
         "otp" => "29",
         "otp_full" => "29.1.3",
+        "otp_compiler" => "29.1.3",
         "package_checksum" => "a3a4b82bfe4df9b6c7d1626ece9b630a3d8ab3efde589bd1039e364c958e8b2a",
         "portable" => true,
         "run_id" => "circuits_uart-1.7.0-1795991062916",

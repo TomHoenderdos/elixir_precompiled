@@ -17,7 +17,7 @@ Each step is verified by the one above it:
 
 ```
 root.json        shipped in this library (priv/precompiled/root.json)
-   │ names the signing key of
+   │ names the batch key of
    ▼
 batch.json       signed index, published every 15 minutes
    │ names the SHA-256 of
@@ -28,7 +28,8 @@ manifest         one per package: its builds and their files
 file             a beam, .app or priv file
 ```
 
-- The root is an Ed25519 key, valid until 2027-10-22.
+- The root (version 2) names two Ed25519 root keys, threshold 1, one
+  batch key and one offline key; it is valid until 2027-12-07.
 - Plain `http` sources are refused, except on loopback.
 
 ## Relocated installs (0.9.0)
@@ -89,6 +90,11 @@ in config only.
   source, or a miss. It can never cause a wrong install.
 - Redirects are followed only within the same origin, or to a listed
   content origin.
+- A content origin, even one a signed batch names, can cost availability
+  or see which hashes a client fetches, but cannot change what is
+  installed: every file and by-sha manifest is used only if it matches the
+  hash the signed chain names, and only `https` origins are taken from a
+  batch.
 
 ## Batch checks
 
@@ -103,16 +109,13 @@ A batch must pass all of these, on top of its signature:
 | Future | `issued` more than 5 minutes ahead of your clock | `clock: ...` |
 | Lifetime | valid for more than 30 days past `issued` | `batch lifetime over 30 days ...` |
 | Format | `issued` does not parse | `batch malformed` |
+| Manifest format | carries `manifests_v2`: signed by a portal before the single manifest format | `batch is from a portal before the single manifest format` |
 | Your clock | earlier than the moment this library was built | `clock is before ...` |
 
 A batch the source never delivered (a network error, a 4xx or 5xx, a
 refused redirect) is reported as `batch unavailable: <why>`.
 
 Every refusal falls back to compiling.
-
-`clock_offset_seconds` shifts the client's idea of "now" for these checks.
-It is for tests only: it is read only from project config, never from an
-environment variable.
 
 ### Caching and going offline
 
@@ -171,6 +174,17 @@ Rotation follows [TUF](https://theupdateframework.io):
   its threshold, and carry a higher version;
 - only the root in use must be unexpired, so an old root that expires
   after a newer one was adopted does not break the chain.
+- when the served root is more than one version ahead, the client walks
+  `roots/{N}.json` upward first (at most 64 steps); a missing step is
+  reported in one line:
+
+  ```
+  precompiled: the source serves root version 4, but roots/3.json is missing or does not follow root version 2; staying on root version 2
+  ```
+
+- every root after version 1 carries `issued`; one that lives more than
+  400 days, or is issued more than 5 minutes ahead of the clock, is
+  refused.
 
 Once a root is adopted, its version becomes a floor. If the stored roots
 go missing (deleted, truncated, rolled back), the run reports an error
@@ -187,13 +201,23 @@ as a warning and treated as 0.
 
 ## Who you are trusting today
 
-> **Today the root and batch roles share one Ed25519 key, threshold 1,
-> held online by the portal.** Whoever controls the portal host can rotate
-> the root and ship code to every opted-in host and device, until a
-> library release ships a new root.
+The root shipped with this release names two root keys, either of which
+can sign a new root, and one batch key. The root keys are kept offline:
+no portal host holds one. The batch key is online on the host that signs
+a batch every 15 minutes. Whoever controls that host can sign batches
+until the next root names a new batch key, which online clients follow
+within an hour; they cannot sign a root, so they cannot keep their access
+past that rotation or change which keys a release trusts.
 
-The proposals for splitting the roles are in the compatibility
-repository's `docs/PRECOMPILED_SIGNING_PROPOSALS.md`.
+The root also names one offline key, kept offline like the root keys,
+which signs only the `offline.json` of an offline bundle, honoured from a
+`file://` source only (see
+[Bundles](device.md#bundles-installing-with-no-network)). It cannot sign
+a root or a batch.
+
+A root lives one year and is re-signed every six months. A release keeps
+working past its shipped root's expiry as long as the source serves the
+signed successors.
 
 ## Trust on the device
 

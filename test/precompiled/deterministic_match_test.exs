@@ -3,11 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 defmodule Precompiled.DeterministicMatchTest do
-  # Builds compiled with ERL_COMPILER_OPTIONS=deterministic: listed under a
-  # version's `deterministic` object, taken only by a project whose own
+  # Builds compiled with ERL_COMPILER_OPTIONS=deterministic: siblings, which
+  # carry `build.erl_compiler_options`, taken only by a project whose own
   # ERL_COMPILER_OPTIONS is exactly `[deterministic]`, which takes nothing else.
   use ExUnit.Case, async: true
-  alias Precompiled.{Manifest, Match}
+  alias Precompiled.Match
 
   @moduletag :tmp_dir
 
@@ -16,6 +16,7 @@ defmodule Precompiled.DeterministicMatchTest do
   @build %{
     "elixir" => "1.20.3",
     "otp" => "29",
+    "otp_compiler" => "29.0",
     "dep_env" => "prod",
     "system_version" => nil,
     "deps" => %{},
@@ -34,15 +35,10 @@ defmodule Precompiled.DeterministicMatchTest do
       "build" => build
     }
 
-  defp doc(version),
-    do: %{"format" => 2, "versions" => %{"3.5.2" => version}}
+  defp doc(builds),
+    do: %{"format" => 3, "versions" => %{"3.5.2" => %{"builds" => builds}}}
 
-  defp both(),
-    do:
-      doc(%{
-        "builds" => [pe(@build, "plain")],
-        "deterministic" => %{"builds" => [pe(@sibling, "det")]}
-      })
+  defp both(), do: doc([pe(@build, "plain"), pe(@sibling, "det")])
 
   defp ctx(dir, value, over \\ []) do
     env = %{"HOME" => dir, "ERL_COMPILER_OPTIONS" => value}
@@ -56,6 +52,7 @@ defmodule Precompiled.DeterministicMatchTest do
         system: {"host", ""},
         elixir: "1.20.3",
         otp: "29",
+        otp_full: "29.0",
         dep_env: "prod",
         config: fn _app, _path -> :error end,
         prefer: nil,
@@ -108,26 +105,31 @@ defmodule Precompiled.DeterministicMatchTest do
        %{tmp_dir: dir} do
     assert both() |> Match.select(ctx(dir, nil)) |> sha() == "plain"
 
-    misplaced = doc(%{"builds" => [pe(@sibling, "det")]})
-
-    assert {:miss, %{code: :erl_compiler_options, text: text}} =
-             Match.select_reason(misplaced, ctx(dir, nil))
-
-    assert text == "built with ERL_COMPILER_OPTIONS=deterministic, this project is not"
+    assert {:miss, %{code: :not_built_version}} =
+             Match.select_reason(doc([pe(@sibling, "det")]), ctx(dir, nil))
   end
 
+  # A sibling's options other than exactly [deterministic] (none such is
+  # written) is no build of a deterministic project either.
   test "a deterministic project never takes a build made without the option", %{tmp_dir: dir} do
-    plain_listed = doc(%{"builds" => [], "deterministic" => %{"builds" => [pe(@build, "plain")]}})
+    assert {:miss, %{code: :deterministic_not_built}} =
+             Match.select_reason(doc([pe(@build, "plain")]), ctx(dir, "deterministic"))
 
-    assert {:miss, %{code: :erl_compiler_options, text: text}} =
-             Match.select_reason(plain_listed, ctx(dir, "deterministic"))
+    for options <- [[], ["deterministic", "debug_info"], "deterministic"] do
+      odd = pe(Map.put(@build, "erl_compiler_options", options), "odd")
 
-    assert text == "ERL_COMPILER_OPTIONS is deterministic, this build was made without it"
+      assert {:miss, %{code: :erl_compiler_options, text: text}} =
+               Match.select_reason(doc([odd]), ctx(dir, "deterministic")),
+             inspect(options)
+
+      assert text == "ERL_COMPILER_OPTIONS is deterministic, this build was made without it"
+      assert {:miss, %{code: :not_built_version}} = Match.select_reason(doc([odd]), ctx(dir, nil))
+    end
   end
 
   test "no sibling of a built version is its own reason; an unbuilt version stays one",
        %{tmp_dir: dir} do
-    built = doc(%{"builds" => [pe(@build, "plain")]})
+    built = doc([pe(@build, "plain")])
 
     assert {:miss, %{code: :deterministic_not_built, args: ["3.5.2"], text: text}} =
              Match.select_reason(built, ctx(dir, "deterministic"))
@@ -135,7 +137,7 @@ defmodule Precompiled.DeterministicMatchTest do
     assert text == "no ERL_COMPILER_OPTIONS=deterministic build of 3.5.2 yet"
 
     assert {:miss, %{code: :not_built_version}} =
-             Match.select_reason(doc(%{"builds" => []}), ctx(dir, "deterministic"))
+             Match.select_reason(doc([]), ctx(dir, "deterministic"))
   end
 
   test "any other value misses as before, siblings or not", %{tmp_dir: dir} do
@@ -146,43 +148,17 @@ defmodule Precompiled.DeterministicMatchTest do
     end
   end
 
-  test "a sibling under builds_closure is read only with the env's closure", %{tmp_dir: dir} do
-    closure =
-      doc(%{
-        "builds" => [],
-        "deterministic" => %{"builds" => [], "builds_closure" => [pe(@sibling, "det")]}
-      })
+  test "a closure-only sibling is read only with the env's closure", %{tmp_dir: dir} do
+    sibling = Map.put(pe(@sibling, "det"), "closure_only", true)
+
+    none = ctx(dir, "deterministic", env_closure: nil)
 
     assert {:miss, %{code: :deterministic_not_built}} =
-             Match.select_reason(
-               put_in(closure, ["versions", "3.5.2", "builds"], [pe(@build, "p")]),
-               ctx(dir, "deterministic")
-             )
+             Match.select_reason(doc([pe(@build, "p"), sibling]), none)
 
-    assert closure |> Match.select(ctx(dir, "deterministic", env_closure: [])) |> sha() == "det"
-  end
+    assert {:miss, %{code: :not_built_version}} = Match.select_reason(doc([sibling]), none)
 
-  describe "manifest normalization" do
-    test "keeps a well-formed deterministic object and drops a malformed one" do
-      assert {:ok, %{"versions" => %{"3.5.2" => %{"deterministic" => %{"builds" => [_]}}}}} =
-               Manifest.normalize(both())
-
-      for bad <- [[], "x", %{}, %{"builds" => "x"}, %{"builds" => [], "builds_with_inputs" => 1}] do
-        assert {:ok, %{"versions" => %{"3.5.2" => version}}} =
-                 Manifest.normalize(doc(%{"builds" => [], "deterministic" => bad}))
-
-        refute Map.has_key?(version, "deterministic"), inspect(bad)
-      end
-
-      assert {:ok, %{"versions" => %{"3.5.2" => %{"deterministic" => lists}}}} =
-               Manifest.normalize(
-                 doc(%{
-                   "builds" => [],
-                   "deterministic" => %{"builds" => [], "builds_closure" => 1}
-                 })
-               )
-
-      assert lists == %{"builds" => []}
-    end
+    assert doc([sibling]) |> Match.select(ctx(dir, "deterministic", env_closure: [])) |> sha() ==
+             "det"
   end
 end

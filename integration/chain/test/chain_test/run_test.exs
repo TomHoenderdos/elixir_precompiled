@@ -294,11 +294,11 @@ defmodule ChainTest.RunTest do
     end
 
     test "verified independently: the sequence passes and integrity uses that batch", ctx do
-      v2 = %{"jason" => String.duplicate("c", 64)}
+      manifests = %{"jason" => String.duplicate("c", 64)}
 
       File.write!(
         Path.join(ctx.served, "batches/9.json"),
-        Signed.batch(ctx.key, sequence: 9, manifests_v2: v2)
+        Signed.batch(ctx.key, sequence: 9, manifests: manifests)
       )
 
       {code, _} = main_at(ctx, steps(self(), %{trust: ctx.trust, build: ctx.build}))
@@ -310,7 +310,7 @@ defmodule ChainTest.RunTest do
       assert class_of(doc, "trust/client_verdict") == "pass"
       assert doc["meta"]["batch_sequence_step1"] == 7
       assert doc["meta"]["batch_sequence_step2"] == 9
-      assert_received {:integrity, %{trust: %{sequence: 9, manifests_v2: ^v2}}}
+      assert_received {:integrity, %{trust: %{sequence: 9, manifests: ^manifests}}}
     end
 
     defp assert_rerun_run(ctx, code) do

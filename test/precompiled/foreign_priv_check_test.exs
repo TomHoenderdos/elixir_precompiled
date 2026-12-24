@@ -43,6 +43,7 @@ defmodule Precompiled.ForeignPrivCheckTest do
       ],
       lock: %{kino: @kino, kino_vega_lite: @writer},
       dep_sources: %{kino: @kino, kino_vega_lite: @writer},
+      present_deps: %{kino: [], kino_vega_lite: [:kino]},
       system: {"host", ""},
       build_lib: lib,
       deps_path: Path.join(dir, "deps"),
@@ -91,6 +92,7 @@ defmodule Precompiled.ForeignPrivCheckTest do
         %{
           "elixir" => System.version(),
           "otp" => to_string(:erlang.system_info(:otp_release)),
+          "otp_compiler" => Precompiled.OtpFloor.running_otp(),
           "system_version" => nil,
           "run_id" => "r",
           "image_digest" => "d",
@@ -146,12 +148,12 @@ defmodule Precompiled.ForeignPrivCheckTest do
       %{
         "kino" => %{
           "versions" => %{
-            "0.19.1" => %{"builds" => [], "foreign_priv" => %{"builds" => List.wrap(kino)}}
+            "0.19.1" => %{"builds" => List.wrap(kino)}
           }
         },
         "kino_vega_lite" => %{
           "versions" => %{
-            "0.1.13" => %{"builds" => [], "foreign_priv" => %{"builds" => List.wrap(writer)}}
+            "0.1.13" => %{"builds" => List.wrap(writer)}
           }
         }
       },
@@ -324,21 +326,18 @@ defmodule Precompiled.ForeignPrivCheckTest do
     F.publish(f, %{
       "kino" => %{
         "versions" => %{
-          "0.19.1" => %{"builds" => [], "foreign_priv" => %{"builds" => [kino_entry(f)]}}
+          "0.19.1" => %{"builds" => [kino_entry(f)]}
         }
       },
       "kino_vega_lite" => %{
         "versions" => %{
-          "0.1.13" => %{"builds" => [], "foreign_priv" => %{"builds" => [writer_entry(f)]}}
+          "0.1.13" => %{"builds" => [writer_entry(f)]}
         }
       },
       "kino_twin" => %{
         "versions" => %{
           "1.0.0" => %{
-            "builds" => [],
-            "foreign_priv" => %{
-              "builds" => [writer_entry(f, "twin", "kino_twin", "1.0.0", "TOUTER")]
-            }
+            "builds" => [writer_entry(f, "twin", "kino_twin", "1.0.0", "TOUTER")]
           }
         }
       }
@@ -348,7 +347,8 @@ defmodule Precompiled.ForeignPrivCheckTest do
       env
       | candidates: env.candidates ++ [%{name: :kino_twin, version: "1.0.0", lock_entry: @twin}],
         lock: Map.put(env.lock, :kino_twin, @twin),
-        dep_sources: Map.put(env.dep_sources, :kino_twin, @twin)
+        dep_sources: Map.put(env.dep_sources, :kino_twin, @twin),
+        present_deps: Map.put(env.present_deps, :kino_twin, [:kino])
     }
 
     {{:ok, report}, out} = run(env)
@@ -402,16 +402,16 @@ defmodule Precompiled.ForeignPrivCheckTest do
     F.publish(f, %{
       "kino" => %{
         "versions" => %{
-          "0.19.1" => %{"builds" => [], "foreign_priv" => %{"builds" => [kino_entry(f)]}}
+          "0.19.1" => %{"builds" => [kino_entry(f)]}
         }
       },
       "kino_vega_lite" => %{
         "versions" => %{
-          "0.1.13" => %{"builds" => [], "foreign_priv" => %{"builds" => [writer_entry(f)]}}
+          "0.1.13" => %{"builds" => [writer_entry(f)]}
         }
       },
       "kino_twin" => %{
-        "versions" => %{"1.0.0" => %{"builds" => [], "foreign_priv" => %{"builds" => [twin]}}}
+        "versions" => %{"1.0.0" => %{"builds" => [twin]}}
       }
     })
 
@@ -419,7 +419,8 @@ defmodule Precompiled.ForeignPrivCheckTest do
       env
       | candidates: env.candidates ++ [%{name: :kino_twin, version: "1.0.0", lock_entry: @twin}],
         lock: Map.put(env.lock, :kino_twin, @twin),
-        dep_sources: Map.put(env.dep_sources, :kino_twin, @twin)
+        dep_sources: Map.put(env.dep_sources, :kino_twin, @twin),
+        present_deps: Map.put(env.present_deps, :kino_twin, [:kino])
     }
 
     {{:ok, report}, out} = run(env)
@@ -583,14 +584,14 @@ defmodule Precompiled.ForeignPrivCheckTest do
     {{:ok, _}, _} = run(env)
     publish(f, kino_entry(f, "a newer kino beam"), writer_entry(f), 2)
     {config, batch} = fetch_batch!()
-    kino_sha = batch.manifests_v2["kino"]
-    assert {:ok, _} = Fetch.manifest(config, "kino", kino_sha, "v2/manifests")
+    kino_sha = batch.manifests["kino"]
+    assert {:ok, _} = Fetch.manifest(config, "kino", kino_sha)
 
     File.rm!(
       Path.join([
         System.get_env("PRECOMPILED_HOME"),
         "manifests",
-        batch.manifests_v2["kino_vega_lite"] <> ".json"
+        batch.manifests["kino_vega_lite"] <> ".json"
       ])
     )
 

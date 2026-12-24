@@ -4,12 +4,23 @@
 #
 defmodule Precompiled.HostNative do
   @moduledoc false
-  # Host-native builds (`config :precompiled, host_native: true`): a
-  # package's beams and priv libraries built on a Linux glibc machine of one
-  # triple, served to another machine of that triple. This module reads the
-  # running machine (its triple, full OTP version, NIF version and library
+  # Host-native builds: a package's beams and priv libraries built on a
+  # Linux glibc machine of one triple, served to another machine of that
+  # triple. This module reads the running machine (its triple, raw system
+  # architecture, full OTP version, NIF version, word size and library
   # dirs) and holds the rules only those builds have; Match applies them
   # with the rules every host build passes.
+  #
+  # 1.0.0: an exact-origin build (`exact: true`) is read on every Linux
+  # glibc host project unless it set `host_native: false`: it records what
+  # its NIF downloader picked the archive by (the raw system_architecture
+  # and NIF version as system_info items, which CompileInputs compares with
+  # this VM's byte for byte; the TARGET_* and force-build variables and
+  # config as env and compile_env items) and the one archive it selected,
+  # which every origin names and this project's own checksum file pins. The
+  # user's own compile then picks the same archive and extracts the same
+  # bytes. Any other build is read only with the `host_native: true` opt-in
+  # and is ABI-compatible, not byte-identical.
   #
   # The `.so` of a package that downloads its own NIF (rustler_precompiled,
   # evision) is the upstream release file, pinned by the package's own
@@ -26,7 +37,8 @@ defmodule Precompiled.HostNative do
           system_architecture: String.t(),
           otp_full: String.t() | nil,
           nif_version: String.t(),
-          lib_roots: [Path.t()]
+          wordsize: String.t(),
+          lib_roots: [Path.t()] | :lazy
         }
 
   # The ldconfig -p flag each triple's own libraries carry (glibc's
@@ -51,8 +63,129 @@ defmodule Precompiled.HostNative do
       system_architecture: arch,
       otp_full: otp_full(),
       nif_version: List.to_string(:erlang.system_info(:nif_version)),
-      lib_roots: if(triple, do: lib_roots(triple), else: [])
+      wordsize: Integer.to_string(:erlang.system_info(:wordsize)),
+      # Resolved on first use (`roots/2`): `ldconfig -p` runs only when a
+      # host-native build's needs are checked, not on every run.
+      lib_roots: :lazy
     }
+  end
+
+  @doc false
+  # The host's library dirs: the given list, or for `:lazy` lib_roots/2 of
+  # its triple, run once per process (`:cache` names the slot, `:ldconfig`
+  # a reader of its output, `:dir?`: tests) and none without a triple.
+  @spec roots(map(), keyword()) :: [Path.t()]
+  def roots(host, opts \\ [])
+  def roots(%{lib_roots: roots}, _opts) when is_list(roots), do: roots
+
+  def roots(%{triple: triple}, opts) when is_binary(triple) do
+    key = {__MODULE__, :lib_roots, triple, Keyword.get(opts, :cache)}
+
+    case Process.get(key) do
+      nil ->
+        ldconfig =
+          case Keyword.fetch(opts, :ldconfig) do
+            {:ok, read} when is_function(read, 0) -> [ldconfig: read.()]
+            {:ok, output} -> [ldconfig: output]
+            :error -> []
+          end
+
+        roots = lib_roots(triple, ldconfig ++ Keyword.take(opts, [:dir?]))
+        Process.put(key, roots)
+        roots
+
+      roots ->
+        roots
+    end
+  end
+
+  def roots(_host, _opts), do: []
+
+  @doc false
+  # Whether a build is an exact-origin one: `exact` is `true`, nothing else.
+  @spec exact?(term()) :: boolean()
+  def exact?(%{"exact" => true}), do: true
+  def exact?(_b), do: false
+
+  @doc false
+  # The record an exact-origin build is taken by: a selection naming one
+  # archive, its sum and URL, which every origin names, and exactly one
+  # system_info item each for system_architecture and nif_version whose
+  # values are the build's own fields. Anything else is a malformed entry:
+  # the portal serves no exact build without it.
+  @spec exact_reason(map()) :: :ok | {:miss, Reason.t()}
+  def exact_reason(b) do
+    with %{"archive" => archive, "archive_sha256" => sum, "url" => url}
+         when is_binary(archive) and is_binary(sum) and is_binary(url) <- b["selection"],
+         [_ | _] = origins <- b["origins"],
+         true <- Enum.all?(origins, &named?(&1, archive, sum)),
+         {:ok, arch} <- system_info_item(b["compile_inputs"], "system_architecture"),
+         {:ok, nif} <- system_info_item(b["compile_inputs"], "nif_version"),
+         true <- arch == b["system_architecture"] and nif == b["nif_version"],
+         true <- targets_unset?(b["selection"]["downloader"], b["compile_inputs"]) do
+      :ok
+    else
+      _ -> malformed()
+    end
+  end
+
+  # The TARGET_* variables a downloader overrides its target by, each read
+  # on the builder and recorded unset there: the env items then make a user
+  # who sets one miss. An exact build whose record lacks one is malformed.
+  @targets %{
+    "rustler_precompiled" => ~w(TARGET_ARCH TARGET_VENDOR TARGET_OS TARGET_ABI),
+    "elixir_make" => ~w(TARGET_ARCH TARGET_OS TARGET_ABI)
+  }
+
+  defp targets_unset?(downloader, items) when is_map_key(@targets, downloader) do
+    unset =
+      for %{"kind" => "env", "name" => name, "set_by" => "host", "value" => v} <- items,
+          Precompiled.CompileInputs.no_default?(v),
+          do: name
+
+    Enum.all?(@targets[downloader], &(&1 in unset))
+  end
+
+  defp targets_unset?(_downloader, _items), do: false
+
+  defp named?(%{"archive" => archive, "archive_sha256" => sum}, archive, sum), do: true
+  defp named?(_origin, _archive, _sum), do: false
+
+  defp system_info_item(items, key) when is_list(items) do
+    case for(%{"kind" => "system_info", "key" => ^key, "value" => v} <- items, do: v) do
+      [value] when is_binary(value) -> {:ok, value}
+      _ -> :error
+    end
+  end
+
+  defp system_info_item(_items, _key), do: :error
+
+  @doc false
+  # An exact-origin build's NIF version must be this VM's own: the
+  # downloader picked its archive by it.
+  @spec nif_exact_reason(term(), term()) :: :ok | {:miss, Reason.t()}
+  def nif_exact_reason(built, running) when is_binary(built) and is_binary(running) do
+    if built == running,
+      do: :ok,
+      else: {:miss, Reason.new(:nif_version_differs, [built, running])}
+  end
+
+  def nif_exact_reason(_built, _running), do: malformed()
+
+  @doc false
+  # This host's values for a build's system_info items (CompileInputs).
+  @spec system_info(map()) :: (String.t() -> String.t())
+  def system_info(host) do
+    fn
+      "system_architecture" ->
+        host.system_architecture
+
+      "nif_version" ->
+        host.nif_version
+
+      "wordsize" ->
+        Map.get_lazy(host, :wordsize, fn -> Precompiled.CompileInputs.system_info("wordsize") end)
+    end
   end
 
   @doc false
@@ -208,7 +341,7 @@ defmodule Precompiled.HostNative do
       end
     end
 
-    case Precompiled.Device.Libs.check(needs, host.lib_roots, read: read) do
+    case Precompiled.Device.Libs.check(needs, roots(host), read: read) do
       {:miss, %Reason{code: :needed_lib_missing, args: [soname]} = r} ->
         {:miss, %{r | text: "#{soname} missing on this machine"}}
 

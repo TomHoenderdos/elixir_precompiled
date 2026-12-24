@@ -27,7 +27,7 @@ end
 defmodule Precompiled.MixProject do
   use Mix.Project
 
-  @version "0.10.6"
+  @version "1.0.0"
   @source_url "https://github.com/TomHoenderdos/elixir_precompiled"
 
   @otp_release :erlang.system_info(:otp_release) |> List.to_integer()
@@ -73,17 +73,28 @@ defmodule Precompiled.MixProject do
     [preferred_envs: %{credo: :dev, docs: :docs, "hex.build": :docs, "hex.publish": :docs}]
   end
 
-  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  defp elixirc_paths(:test), do: if(root?(), do: ["lib", "test/support"], else: ["lib"])
   defp elixirc_paths(_), do: ["lib"]
 
   defp deps do
     [
       {:credo, "~> 1.6", only: :dev, runtime: false},
       {:dialyxir, "~> 1.0", only: :dev, runtime: false},
-      {:ex_doc, "~> 0.22", only: :docs, runtime: false},
-      {:bandit, "~> 1.0", only: :test},
-      {:plug, "~> 1.10", only: :test}
-    ] ++ igniter()
+      {:ex_doc, "~> 0.22", only: :docs, runtime: false}
+    ] ++ test_deps() ++ igniter()
+  end
+
+  # The test suite's own deps and support modules belong to this library's
+  # own test env only. A project may build this library as a dependency
+  # with `env: :test` (the chain harness's fixture does, so its test seams
+  # are compiled in); it then gets lib/ alone and no test deps. While a
+  # dependency's mix.exs is read, the parent project is on Mix's stack.
+  defp root?(), do: Mix.Project.get() == nil
+
+  defp test_deps() do
+    if root?(),
+      do: [{:bandit, "~> 1.0", only: :test}, {:plug, "~> 1.10", only: :test}],
+      else: []
   end
 
   # The installer task (mix igniter.install precompiled) needs
@@ -99,13 +110,22 @@ defmodule Precompiled.MixProject do
   defp docs do
     [
       main: "readme",
-      # Internal modules the public docs name for context. They stay hidden,
-      # so render these as plain code instead of warning about the link.
+      # Internal modules the public docs name for context, and those the
+      # CHANGELOG names from before 1.0, when more modules were public. They
+      # stay hidden, so render these as plain code instead of warning about
+      # the link.
       skip_code_autolink_to: [
         "Precompiled.Check",
+        "Precompiled.Config",
+        "Precompiled.Elf",
+        "Precompiled.Env",
         "Precompiled.Env.MixProject",
         "Precompiled.Env.MixInstall",
+        "Precompiled.Fetch",
+        "Precompiled.Host.run/1",
         "Precompiled.Manifest",
+        "Precompiled.Match",
+        "Precompiled.Trust",
         "Mix.Dep.ElixirSCM",
         "Mix.Hex.ensure_installed?/1"
       ],

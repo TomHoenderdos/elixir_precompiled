@@ -41,7 +41,7 @@ end
 
 defp deps do
   [
-    {:precompiled, "~> 0.10.0", runtime: false},
+    {:precompiled, "~> 1.0", runtime: false},
     ...
   ]
 end
@@ -114,11 +114,17 @@ device can be fixed (see
 
 `PRECOMPILED=0` turns it off.
 
-On a Linux glibc machine (x86_64 or aarch64),
-`config :precompiled, host_native: true` also installs host-native builds
-of NIF packages: beams and `.so` files built for this machine's triple,
-ABI-compatible with it rather than identical to your own compile, so off
-by default (see
+On a Linux glibc machine (x86_64 or aarch64) it also installs exact-origin
+host-native builds of NIF packages that download their `.so` at compile
+time (rustler_precompiled, elixir_make's cc_precompiler): beams and the
+upstream archive's files, built where everything the downloader picks the
+archive by (the raw `system_architecture`, the NIF version, the `TARGET_*`
+and force-build variables and config) equals your machine and project, and
+the archive is the one your own `deps/<package>` checksum file pins, so
+the files are the ones your own compile would extract.
+`config :precompiled, host_native: false` turns them off;
+`host_native: true` also takes host-native builds without that record,
+which are ABI-compatible rather than identical (see
 [Configuration](https://hexdocs.pm/precompiled/configuration.html)).
 
 On your build machine nothing is installed while something outside the
@@ -186,11 +192,10 @@ and names the systems that have one.
 
 The package is `precompiled`; the repository keeps its old name,
 `elixir_precompiled`. This library was called `nerves_precompiled` until
-v0.1.0; those old config keys and environment variables still work for
-one release (see [Configuration](https://hexdocs.pm/precompiled/configuration.html)).
-The interim `elixir_precompiled` names (app, modules,
-`ELIXIR_PRECOMPILED_*` variables, the cache dir) were never released and
-are not read.
+v0.1.0. Only the `precompiled` names are read: not the old config keys
+(`config :nerves_precompiled`, `config :nerves, :precompiled`) or
+environment variables (`NERVES_PRECOMPILED*`), and not the interim
+`elixir_precompiled` names, which were never released.
 
 ## License
 

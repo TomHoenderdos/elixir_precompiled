@@ -13,7 +13,7 @@ defmodule Precompiled.Device.PlanTest do
     do: fn name ->
       case map[name] do
         nil -> {:fail, "not in batch"}
-        m -> {:ok, m, %{sha: "sha-" <> name, path: "v2/manifests"}}
+        m -> {:ok, m, %{sha: "sha-" <> name, path: "manifests"}}
       end
     end
 
@@ -31,7 +31,7 @@ defmodule Precompiled.Device.PlanTest do
                   version: "2.5.6",
                   role: :requested,
                   target: "pure_elixir",
-                  manifest: %{sha: "sha-recon", path: "v2/manifests"},
+                  manifest: %{sha: "sha-recon", path: "manifests"},
                   deferred_env: []
                 }
               ]
@@ -338,16 +338,14 @@ defmodule Precompiled.Device.PlanTest do
              Enum.map(plan.installs, &{&1.app, &1.role})
   end
 
-  # 0.10.4: the served circuits_gpio 2.3.1 rpi3 build is listed only under
-  # builds_with_inputs, with a CROSSCOMPILE and a mix_target item.
+  # 0.10.4: the served circuits_gpio 2.3.1 rpi3 build, with its compile
+  # inputs: a CROSSCOMPILE and a mix_target item.
   describe "a firmware-judged build" do
     defp judged() do
       manifests(%{
         "circuits_gpio" => %{
-          "format" => 2,
-          "versions" => %{
-            "2.3.1" => %{"builds" => [], "builds_with_inputs" => [served(:circuits_gpio_rpi3)]}
-          }
+          "format" => 3,
+          "versions" => %{"2.3.1" => %{"builds" => [served(:circuits_gpio_rpi3)]}}
         }
       })
     end

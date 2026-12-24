@@ -10,7 +10,9 @@ precompiled build:
   ash builds carry);
 - `nerves_pack`, which brings `nerves_ssh`, so the next run can deploy again;
 - `nerves` (the `feat/precompiled` branch) and `precompiled` (this
-  repository, by path), which are never installed precompiled;
+  repository, by path, built with `env: :test` so a conformance case's
+  `clock_offset_seconds` takes effect), which are never installed
+  precompiled;
 - `chain_path_dep` (`deps_local/chain_path_dep`, one module), a path dep that
   is not Nerves tooling: never installed precompiled, whatever a batch names
   (the conformance case P5-path).

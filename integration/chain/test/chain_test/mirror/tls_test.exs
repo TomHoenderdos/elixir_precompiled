@@ -52,12 +52,12 @@ defmodule ChainTest.Mirror.TlsTest do
       assert Downgrade.transform("files/" <> @sha, "x", args) ==
                {:redirect, 302, {:scheme, "http"}}
 
-      assert Downgrade.transform("v2/manifests/jason.json", "m", args) == {200, "m"}
+      assert Downgrade.transform("manifests/jason.json", "m", args) == {200, "m"}
       assert Downgrade.transform("batch.json", "b", args) == {200, "b"}
 
       args = %{args | paths: :manifests}
 
-      assert Downgrade.transform("v2/manifests/jason.json", "m", args) ==
+      assert Downgrade.transform("manifests/jason.json", "m", args) ==
                {:redirect, 302, {:scheme, "http"}}
 
       assert Downgrade.transform("files/" <> @sha, "x", args) == {200, "x"}

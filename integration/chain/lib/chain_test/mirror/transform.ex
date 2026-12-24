@@ -97,9 +97,9 @@ defmodule ChainTest.Mirror.Transform do
       binary_part(bytes, i + 1, byte_size(bytes) - i - 1)
   end
 
-  @doc "Whether `path` is a manifest's: `manifests/<name>.json` or `v2/manifests/<name>.json`."
+  @doc "Whether `path` is a manifest's: `manifests/<name>.json`."
   @spec manifest_path?(String.t()) :: boolean()
-  def manifest_path?(path), do: path =~ ~r|\A(v2/)?manifests/[^/]+\.json\z|
+  def manifest_path?(path), do: path =~ ~r|\Amanifests/[^/]+\.json\z|
 
   @doc "Whether `path` is a file's: `files/<sha256>`."
   @spec file_path?(String.t()) :: boolean()

@@ -41,6 +41,7 @@ defmodule Precompiled.HexPackageTest do
         candidates: [%{name: :eini, version: "2.2.5", lock_entry: @lock_entry}],
         lock: %{eini: @lock_entry},
         dep_sources: %{eini: @lock_entry},
+        present_deps: %{eini: []},
         system: {"nerves_system_rpi4", "1.31.0"},
         build_lib: lib,
         deps_path: Path.join(dir, "deps")
@@ -82,6 +83,7 @@ defmodule Precompiled.HexPackageTest do
       "build" => %{
         "elixir" => System.version(),
         "otp" => to_string(:erlang.system_info(:otp_release)),
+        "otp_compiler" => Precompiled.OtpFloor.running_otp(),
         "system_version" => "1.31.0",
         "run_id" => "r",
         "image_digest" => "d",
@@ -137,7 +139,7 @@ defmodule Precompiled.HexPackageTest do
     other = build(f, "x", @eini_outer)
 
     {:ok, manifest} =
-      [other] |> package() |> Map.put("format", 2) |> Precompiled.Manifest.normalize()
+      [other] |> package() |> Map.put("format", 3) |> Precompiled.Manifest.normalize()
 
     ctx = %{
       name: "eini",
@@ -145,10 +147,11 @@ defmodule Precompiled.HexPackageTest do
       lock_entry: @lock_entry,
       lock: %{eini: @lock_entry},
       dep_sources: %{eini: @lock_entry},
-      env_closure: nil,
+      env_closure: [],
       system: {"nerves_system_rpi4", "1.31.0"},
       elixir: System.version(),
       otp: to_string(:erlang.system_info(:otp_release)),
+      otp_full: Precompiled.OtpFloor.running_otp(),
       dep_env: "prod",
       config: fn _, _ -> :error end
     }
@@ -160,7 +163,7 @@ defmodule Precompiled.HexPackageTest do
     {:ok, manifest} =
       [put_in(other, ["build", "package_checksum"], @beam_outer)]
       |> package()
-      |> Map.put("format", 2)
+      |> Map.put("format", 3)
       |> Precompiled.Manifest.normalize()
 
     assert {:ok, _entry, _} = Match.select_reason(manifest, ctx)

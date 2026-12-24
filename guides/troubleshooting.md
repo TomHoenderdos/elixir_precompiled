@@ -216,8 +216,16 @@ Without a usable batch, nothing installs and everything compiles.
 | `batch stale: ...`, `batch expired at ...` | The batch is too old. | Usually the source stopped publishing; try again later. |
 | `batch sequence N is older than M` | The source served an older batch than this machine already saw. | A rollback or a stale mirror; it is refused on purpose. |
 | `batch lifetime ...`, `batch malformed` | The batch is not valid. | Report it. |
+| `batch is from a portal before the single manifest format` | The source still serves a batch an older portal release signed; this client reads only the one manifest format. | Wait for the source's next batch after its upgrade; report it if it repeats. |
 
 See [Trust](trust.md#batch-checks) for every batch check.
+
+## A dependency fails: its manifest
+
+| Line | Meaning | What to do |
+| --- | --- | --- |
+| `FAIL  manifest format N not supported` | The manifest the batch names carries a `format` this client does not read. | Upgrade `precompiled`, or report it. |
+| `FAIL  manifest malformed` | The manifest has no `format`, or its versions are not build lists (the shape older portals served). | Report it if it repeats. |
 
 ## Working offline
 
@@ -226,6 +234,7 @@ See [Trust](trust.md#batch-checks) for every batch check.
 | `source unreachable (<why>); using the cached batch` | The network failed; a cached batch that still passes every check stood in. | Nothing. Files that are not in the cache miss straight away; the source is not asked again in that run. On a device, manifests kept in the store's document cache still plan, so a build in the store installs. |
 | `batch unavailable: offline, no cached batch` | `PRECOMPILED_OFFLINE=1` is set and this machine has no batch yet. | Run once online to fill the cache. |
 | `no fresh batch (<why>); N installed builds kept, not rechecked` | Earlier installs stay as they are. | Nothing; they are rechecked once a batch is available again. |
+| `offline document is from a signer before the single manifest format` | On a device: the bundle's `offline.json` was signed by a portal release before the one manifest format. | Build a new bundle with this client (`mix precompiled.bundle`) from the current portal, then sign that one. The signer refuses the old bundle: its batch is of the retired shape, and it already holds an `offline.json`. |
 
 ## Clock
 
@@ -321,7 +330,8 @@ dependency compiling from source; the code in brackets is the
 | Line | Meaning | What to do |
 | --- | --- | --- |
 | `MISS  built for nerves_system_rpi4 2.1.0 (toolchain 15.3), project has 2.3.0 (toolchain 15.4)` (`system_version_abi`) | The build has native code, and was made with another toolchain series (or another toolchain package) than your release uses. A `?` means that toolchain's series is not known. | Nothing to fix: a build for your release, or for one on the same series, will match once the portal has one. |
-| `MISS  built on OTP 28.2.0, release has 28.1.0` (`toolchain_otp_minor`) | The native build was made on a newer OTP than your release ships, or another OTP major. A `?` means one of the two is not recorded. | Nothing to fix; a build made on your OTP, or an older one of the same major, will match. Moving to a newer system release often helps. |
+| `MISS  built on OTP 28.2.0, release has 28.1.0` (`toolchain_otp_minor`) | The native build was made on a newer OTP than your release ships, on another branch of OTP's version tree (28.5.0.9 against 28.5.1), or on another OTP major. A `?` means one of the two is not recorded. | Nothing to fix; a build made on your OTP, or an older one of the same major, will match. Moving to a newer system release often helps. |
+| `MISS  built on OTP 28.5.0.2, before the compiler fix in 28.5.0.10; running 28.5.0.10, with it` (`toolchain_otp_compiler`) | The build was compiled on the other side of a compiler fix of your OTP major than your own compile (rule 3 in [What matches](matching.md#the-fine-print)), either way round, so it is not what your own compile produces. Any kind of build can miss this way. `OTP ?, not known whether with or before` means the build does not record the OTP that compiled it; `running ?, not known whether with or before it` that neither your compiler application nor your full OTP release could be read. `running compiler-10.0.9` names the compiler application where the release is unknown (a Nerves device). A release on another branch of OTP's version tree than the fix (`27.4` against `27.3.4.21`) is not known to hold it either. | Nothing to fix; it compiles from source until a build compiled on your side of the fix is published. |
 | `MISS  libssl.so.3 missing on target` (`needed_lib_missing`) | The native code needs a shared library your release does not have. On a device, the device itself lacks it. | Use a system release that includes the library, or let it compile from source. On a device, check the firmware's system. |
 | `MISS  libstdc++.so.6 lacks GLIBCXX_3.4.32` (`symbol_version_missing`) | Your release (or on a device, the device) has the library, but an older one that does not define a symbol version the native code needs. | As above: a newer system release, or a build made on yours. |
 | `MISS  nerves_system_rpi4 2.4.0 not yet known to the portal` (`system_unknown`) | The batch's systems table has no entry for your release, or not yet its libraries or OTP, so no native build from another release can be checked against it. | Wait: the portal records new releases of a system after they appear, and native builds start to match then. Builds made on your exact release still match now. |
@@ -334,14 +344,16 @@ exact release too: `{:error, {:libs, app, reason}}`.
 
 ### Host-native builds
 
-With `host_native: true` (see
-[What matches](matching.md#host-native-builds-opt-in)), a dependency no
-other build serves can miss on a host-native build:
+On a Linux glibc host (see
+[What matches](matching.md#host-native-builds)), a dependency no other
+build serves can miss on a host-native build:
 
 | Line | Meaning | What to do |
 | --- | --- | --- |
 | `MISS  built for x86_64-linux-gnu, this machine is aarch64-apple-darwin24.6.0` (`triple_differs`) | The build was made for another machine type or libc. macOS, musl and 32-bit hosts get no host-native builds. | Nothing to fix; it compiles from source. |
 | `MISS  built for NIF 2.17, this VM has 2.16` (`nif_version_newer`) | The build was made on an OTP whose NIF version your VM cannot load. | Move to a newer OTP of the same major, or let it compile. |
+| `MISS  built for NIF 2.17, this VM has 2.18` (`nif_version_differs`) | An exact-origin build: its downloader picked the archive by the builder's NIF version, which is not your VM's. | Nothing to fix; it compiles from source. |
+| `MISS  built where system_architecture is x86_64-pc-linux-gnu, this VM has x86_64-redhat-linux-gnu` (`system_info_differs`) | An exact-origin build: your VM's raw system architecture is not the builder's, so your own compile may pick another archive. | Nothing to fix; it compiles from source. |
 | `MISS  libx-1.0.0.tar.gz not in the package's checksum file` (`origin_unverified`) | The `.so` came from an archive the package's own checksum file under `deps/` does not pin with that sha256, or that file is missing or not a plain map. | Run `mix deps.get`; otherwise let it compile. |
 | `MISS  native library compiled by the build, not a checksum-pinned download` (`origin_unverified`) | The build's `.so` was compiled on the builder rather than downloaded from the package's upstream release; its compiler flags may have assumed the builder's CPU. | Nothing to fix; it compiles from source. |
 

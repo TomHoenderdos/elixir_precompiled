@@ -7,8 +7,8 @@ defmodule ChainTest.Mirror do
   A plain-HTTP server on 127.0.0.1 serving a snapshot directory
   (`ChainTest.Snapshot`) under the portal's URL layout:
 
-      /root.json  /batch.json  /batches/<n>.json
-      /manifests/<name>.json  /v2/manifests/<name>.json  /files/<sha256>
+      /root.json  /roots/<n>.json  /batch.json  /batches/<n>.json
+      /manifests/<name>.json  /files/<sha256>
 
   Any other path or a query string is a 404, a method other than GET a 405,
   a malformed request a 400; none of them reads a file. A routed path the
@@ -120,9 +120,10 @@ defmodule ChainTest.Mirror do
 
   @routes [
     ~r|\Aroot\.json\z|,
+    ~r|\Aroots/[1-9][0-9]{0,5}\.json\z|,
     ~r|\Abatch\.json\z|,
     ~r|\Abatches/[0-9]{1,12}\.json\z|,
-    ~r|\A(v2/)?manifests/[a-z][a-z0-9_]{0,63}\.json\z|,
+    ~r|\Amanifests/[a-z][a-z0-9_]{0,63}\.json\z|,
     ~r|\Afiles/[0-9a-f]{64}\z|
   ]
 

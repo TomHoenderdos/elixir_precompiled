@@ -52,22 +52,75 @@ defmodule Precompiled.Fixture do
            Map.put(roles, "offline", %{"keyids" => [k.keyid], "threshold" => 1})}
       end
 
-    :json.encode(%{"version" => version, "expires" => expires, "keys" => keys, "roles" => roles})
-    |> IO.iodata_to_binary()
+    doc = %{"version" => version, "expires" => expires, "keys" => keys, "roles" => roles}
+
+    # Every root after version 1 carries `issued`; the client caps
+    # `expires - issued` at 400 days. A year before `expires` keeps any
+    # expiry within that, and in the past for one at most a year ahead.
+    doc = if version >= 2, do: Map.put(doc, "issued", issued_for(expires)), else: doc
+
+    :json.encode(doc) |> IO.iodata_to_binary()
   end
 
-  # A bundle's offline.json: `packages_v2` (name => manifest sha) signed by
-  # `opts[:signers]`, the fixture's offline key by default.
+  defp issued_for(expires) do
+    case DateTime.from_iso8601(expires) do
+      {:ok, dt, _} -> dt |> DateTime.add(-365, :day) |> DateTime.to_iso8601()
+      _ -> expires
+    end
+  end
+
+  @doc "An ISO 8601 instant a year from now: the expiry of a root that must chain (version 2 and up)."
+  @spec in_a_year() :: String.t()
+  def in_a_year(),
+    do:
+      DateTime.utc_now()
+      |> DateTime.add(365, :day)
+      |> DateTime.truncate(:second)
+      |> DateTime.to_iso8601()
+
+  @doc """
+  A root of the shape the portal's key ceremony makes: `root`, `batch` and
+  `offline` key lists (`%{keyid, public}` each; `offline` may be `[]`),
+  threshold 1 each, and from version 2 an `issued` a year before `expires`
+  (`opts[:issued]` overrides it).
+  """
+  @spec split_root_payload([map()], [map()], [map()], String.t(), pos_integer(), keyword()) ::
+          binary()
+  def split_root_payload(root, batch, offline, expires, version, opts \\ []) do
+    entry = &{&1.keyid, %{"type" => "ed25519", "public" => b64(&1.public)}}
+    role = &%{"keyids" => Enum.map(&1, fn k -> k.keyid end), "threshold" => 1}
+    roles = %{"root" => role.(root), "batch" => role.(batch)}
+    roles = if offline == [], do: roles, else: Map.put(roles, "offline", role.(offline))
+
+    doc = %{
+      "version" => version,
+      "expires" => expires,
+      "keys" => Map.new(root ++ batch ++ offline, entry),
+      "roles" => roles
+    }
+
+    doc =
+      if version >= 2,
+        do: Map.put(doc, "issued", Keyword.get(opts, :issued, issued_for(expires))),
+        else: doc
+
+    :json.encode(doc) |> IO.iodata_to_binary()
+  end
+
+  # A bundle's offline.json: `packages` (name => manifest sha) signed by
+  # `opts[:signers]`, the fixture's offline key by default. `opts[:extra]`
+  # adds fields to the document.
   @spec offline_document(map(), map(), keyword()) :: binary()
-  def offline_document(fixture, packages_v2, opts \\ []) do
-    :json.encode(%{
+  def offline_document(fixture, packages, opts \\ []) do
+    %{
       "version" => 1,
       "kind" => "offline",
       "sequence" => Keyword.get(opts, :sequence, 1),
       "issued" => DateTime.utc_now() |> DateTime.to_iso8601(),
-      "manifests" => %{},
-      "manifests_v2" => packages_v2
-    })
+      "manifests" => packages
+    }
+    |> Map.merge(Keyword.get(opts, :extra, %{}))
+    |> :json.encode()
     |> IO.iodata_to_binary()
     |> sign(Keyword.get(opts, :signers) || [fixture.offline_key])
     |> :json.encode()
@@ -82,6 +135,10 @@ defmodule Precompiled.Fixture do
   @spec serve_root(map(), map()) :: map()
   def serve_root(fixture, root_env), do: put(:root, root_env) && fixture
 
+  @doc "Serves each envelope of `roots` (version => envelope map) at /precompiled/roots/<version>.json."
+  @spec serve_roots(map(), %{pos_integer() => map()}) :: map()
+  def serve_roots(fixture, roots), do: put(:roots, roots) && fixture
+
   # Rotates the served root to a freshly generated key, co-signed by the
   # fixture's original key so it chains from whatever root the caller
   # already trusts — the setup "a newer root signed by the current root is
@@ -90,7 +147,7 @@ defmodule Precompiled.Fixture do
   @spec rotate_root(map(), keyword()) :: map()
   def rotate_root(fixture, opts) do
     version = Keyword.fetch!(opts, :version)
-    expires = Keyword.get(opts, :expires, "2031-01-01T00:00:00Z")
+    expires = Keyword.get(opts, :expires, in_a_year())
     {pub, priv} = :crypto.generate_key(:eddsa, :ed25519)
     k2 = %{keyid: sha(pub), public: pub, private: priv}
     root = root_payload(k2.keyid, pub, expires, version)
@@ -98,29 +155,25 @@ defmodule Precompiled.Fixture do
     k2
   end
 
-  # `format: 2` (the default) stores each package as a format-2 document
-  # under :manifests_v2, named by the batch's "manifests_v2" map next to an
-  # empty "manifests"; `format: 1` stores today's documents under :manifests
-  # and the batch carries no "manifests_v2". `merge: true` keeps the other
-  # format's already-published names in the batch instead of replacing them
-  # with an empty map, so a second `publish/3` call can add packages in one
-  # format alongside packages an earlier call already published in the other.
+  # Stores each package as a manifest document (`"format": 3` unless it
+  # names its own, or as given with `raw: true`) under :manifests, named by
+  # the batch's "manifests" map. `merge: true` names every manifest
+  # published so far in the batch, so a second `publish/3` call adds
+  # packages beside an earlier call's.
   @spec publish(map(), map(), keyword()) :: map()
   def publish(fixture, packages, opts \\ []) do
-    {store, docs} =
-      case Keyword.get(opts, :format, 2) do
-        2 -> {:manifests_v2, Map.new(packages, fn {n, m} -> {n, Map.put_new(m, "format", 2)} end)}
-        1 -> {:manifests, packages}
-      end
+    raw? = Keyword.get(opts, :raw, false)
 
     hashes =
-      Map.new(docs, fn {name, manifest} ->
-        bytes = manifest |> :json.encode() |> IO.iodata_to_binary()
-        put_in_map(store, name, bytes)
+      Map.new(packages, fn {name, manifest} ->
+        doc = if raw?, do: manifest, else: Map.put_new(manifest, "format", 3)
+        bytes = doc |> :json.encode() |> IO.iodata_to_binary()
+        put_in_map(:manifests, name, bytes)
         {name, sha(bytes)}
       end)
 
-    maps = batch_maps(store, hashes, Keyword.get(opts, :merge, false))
+    named = if Keyword.get(opts, :merge, false), do: published_hashes(), else: hashes
+    maps = %{"manifests" => named}
 
     payload =
       %{
@@ -148,14 +201,47 @@ defmodule Precompiled.Fixture do
   @doc """
   A hand-built Match ctx in which Mix loads every lock entry from Hex as
   locked (0.9.1's closure source rule), unless it names its own
-  `:dep_sources`.
+  `:dep_sources`, and, unless it names its own `:env_closure` (nil
+  included), loads the package's closure as a Mix project does: the deps
+  each lock entry declares that the lock holds, transitively, from the
+  ctx's `lock_entry` for the package itself (Env.closure/2 over that tree).
   """
   @spec from_hex(map()) :: map()
   def from_hex(ctx) do
-    if Map.get(ctx, :dep_sources) == nil,
-      do: Map.put(ctx, :dep_sources, Map.get(ctx, :lock, %{})),
-      else: ctx
+    ctx =
+      if Map.get(ctx, :dep_sources) == nil,
+        do: Map.put(ctx, :dep_sources, Map.get(ctx, :lock, %{})),
+        else: ctx
+
+    if Map.has_key?(ctx, :env_closure),
+      do: ctx,
+      else: Map.put(ctx, :env_closure, lock_closure(ctx))
   end
+
+  defp lock_closure(%{name: name, lock: lock, lock_entry: entry}) when is_map(lock) do
+    app = String.to_atom(name)
+
+    tree =
+      lock
+      |> Map.new(fn {dep, e} -> {dep, lock_children(e, lock)} end)
+      |> Map.put(app, lock_children(entry, lock))
+
+    Precompiled.Env.closure(tree, app)
+  end
+
+  defp lock_closure(_ctx), do: nil
+
+  defp lock_children({:hex, _, _, _, _, declared, _, _}, lock) when is_list(declared),
+    do: for({dep, _req, _opts} <- declared, Map.has_key?(lock, dep), do: dep)
+
+  defp lock_children(_entry, _lock), do: []
+
+  @doc """
+  The OTP release a build made on this VM records as its compiler's
+  (`build.otp_compiler`): this VM's own (`Precompiled.OtpFloor`).
+  """
+  @spec otp_compiler() :: String.t()
+  def otp_compiler(), do: Precompiled.OtpFloor.running_otp() || raise("OTP_VERSION unreadable")
 
   @spec withdraw_batch() :: :ok
   def withdraw_batch(), do: put(:batch, nil)
@@ -209,15 +295,11 @@ defmodule Precompiled.Fixture do
 
   @spec tamper_manifest(map(), String.t()) :: :ok
   def tamper_manifest(_fixture, name) do
-    store =
-      Enum.find([:manifests_v2, :manifests], fn store ->
-        Agent.get(__MODULE__, &get_in(&1, [store, name])) != nil
-      end)
-
-    if store == nil, do: raise(ArgumentError, "no manifest #{name} to tamper")
+    if Agent.get(__MODULE__, &get_in(&1, [:manifests, name])) == nil,
+      do: raise(ArgumentError, "no manifest #{name} to tamper")
 
     Agent.update(__MODULE__, fn st ->
-      update_in(st, [store, name], fn <<c, rest::binary>> -> <<c + 1, rest::binary>> end)
+      update_in(st, [:manifests, name], fn <<c, rest::binary>> -> <<c + 1, rest::binary>> end)
     end)
   end
 
@@ -317,7 +399,7 @@ defmodule Precompiled.Fixture do
   defp reset(),
     do:
       Agent.update(__MODULE__, fn _ ->
-        %{manifests: %{}, manifests_v2: %{}, files: %{}, systems: %{}, release_docs: %{}}
+        %{manifests: %{}, files: %{}, systems: %{}, release_docs: %{}}
       end)
 
   @spec put(atom(), term()) :: :ok
@@ -326,18 +408,8 @@ defmodule Precompiled.Fixture do
   @spec put_in_map(atom(), term(), term()) :: :ok
   def put_in_map(k, key, v), do: Agent.update(__MODULE__, &put_in(&1, [k, key], v))
 
-  defp batch_maps(:manifests_v2, hashes, merge?),
-    do: %{"manifests" => other_hashes(:manifests, merge?), "manifests_v2" => hashes}
-
-  defp batch_maps(:manifests, hashes, false), do: %{"manifests" => hashes}
-
-  defp batch_maps(:manifests, hashes, true),
-    do: %{"manifests" => hashes, "manifests_v2" => other_hashes(:manifests_v2, true)}
-
-  defp other_hashes(_store, false), do: %{}
-
-  defp other_hashes(store, true) do
-    Agent.get(__MODULE__, &Map.get(&1, store, %{}))
+  defp published_hashes() do
+    Agent.get(__MODULE__, &Map.get(&1, :manifests, %{}))
     |> Map.new(fn {name, bytes} -> {name, sha(bytes)} end)
   end
 end

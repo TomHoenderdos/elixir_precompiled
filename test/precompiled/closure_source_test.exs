@@ -21,6 +21,7 @@ defmodule Precompiled.ClosureSourceTest do
   @build %{
     "elixir" => "1.20.3",
     "otp" => "29",
+    "otp_compiler" => "29.0",
     "dep_env" => "prod",
     "system_version" => nil,
     "run_id" => "r",
@@ -49,6 +50,7 @@ defmodule Precompiled.ClosureSourceTest do
         system: {"host", ""},
         elixir: "1.20.3",
         otp: "29",
+        otp_full: "29.0",
         dep_env: "prod",
         config: fn _app, _path -> :error end
       },
@@ -140,8 +142,10 @@ defmodule Precompiled.ClosureSourceTest do
       assert r.text =~ "(a path dependency)"
     end
 
-    test "the lock alone decides the closure (no env closure): the source still counts" do
-      assert {:miss, %Reason{code: :closure_source, args: ["spark", "2.7.8"]}} =
+    # The closure rule runs first: with no env closure nothing is taken,
+    # whatever the sources say.
+    test "no env closure misses before the source rule" do
+      assert {:miss, %Reason{code: :closure_unknown}} =
                select(env_closure: nil, dep_sources: %{@lock | spark: :git})
     end
 
@@ -174,22 +178,22 @@ defmodule Precompiled.ClosureSourceTest do
                Match.select_reason(@manifest, Map.delete(ctx([]), :dep_sources))
     end
 
-    # The rule is one of build_rules/3, which every list's rules take
+    # The rule is one of build_rules/3, which every kind's rules take
     # (host-native ones too, after their triple).
-    test "a build in any list takes the rule: world, foreign and relocated alike" do
+    test "a build of any kind takes the rule: world, foreign and relocated alike" do
       [build] = get_in(@manifest, ["versions", "3.5.2", "builds"])
 
-      for version <- [
-            %{"builds_with_inputs" => [build]},
-            %{"builds_closure" => [build]},
-            %{"foreign_priv" => %{"builds" => [build]}},
-            %{"relocated" => %{"builds" => [build]}}
+      for entry <- [
+            put_in(build, ["build", "compile_inputs"], []),
+            Map.put(build, "closure_only", true),
+            put_in(build, ["build", "foreign_priv_target"], "kino"),
+            Map.put(build, "relocation", %{})
           ] do
-        m = put_in(@manifest, ["versions", "3.5.2"], version)
+        m = put_in(@manifest, ["versions", "3.5.2"], %{"builds" => [entry]})
 
         assert {:miss, %Reason{code: :closure_source}} =
                  Match.select_reason(m, ctx(dep_sources: %{@lock | spark: :path})),
-               inspect(version)
+               inspect(entry)
       end
     end
   end

@@ -39,13 +39,17 @@ defmodule Precompiled.Check do
           lines: [line()]
         }
 
-  # opts:
+  # opts are test seams, read only when this library is built in its own
+  # test env (seam/2); built as a dependency every run uses the defaults:
   # - `:config_fun`: how a compile_env key is looked up (default
   #   `CompileEnv.lookup/2`);
-  # - `:toolchain`: `{elixir, otp}` in place of the running ones. Test only:
-  #   it lets a test change the toolchain under an unchanged batch.
+  # - `:toolchain`: `{elixir, otp}` in place of the running ones: it lets a
+  #   test change the toolchain under an unchanged batch;
+  # - `:otp_full` and `:compiler`: the full OTP release and the compiler
+  #   application's version in place of this VM's (`OtpFloor.running/0`),
+  #   which the compiler boundaries read;
   # - `:native_host`: the machine host-native builds are matched against
-  #   (`HostNative.host/0`) in place of this one. Test only.
+  #   (`HostNative.host/0`) in place of this one.
   @spec check(map(), Env.t(), keyword()) :: :nothing_to_do | {:ok, report()}
   def check(config, %Env{} = env, opts \\ []) do
     # 0.10.0: each dep's exact module list, kept for the run.
@@ -105,7 +109,7 @@ defmodule Precompiled.Check do
     # this home mid-write keeps its own.
     Fetch.sweep_tmp(config, System.os_time(:second) - 3600)
     debug_skipped(skipped)
-    config_fun = config_view(Keyword.get(opts, :config_fun, &CompileEnv.lookup/2), env)
+    config_fun = config_view(seam(opts, :config_fun, fn -> &CompileEnv.lookup/2 end), env)
 
     # An excepted install is removed this run, so Mix compiles it: Phase B
     # places nothing into a kino that goes (0.8.0).
@@ -183,24 +187,50 @@ defmodule Precompiled.Check do
     end
   end
 
-  # The Elixir and OTP builds are matched against; `:toolchain` in opts
-  # stands in for the running ones (tests).
+  # The Elixir and OTP builds are matched against, and the full OTP release
+  # the compiler floor reads (nil when unreadable); the `:toolchain` and
+  # `:otp_full` seams stand in for the running ones.
   defp with_toolchain(config, opts) do
-    Map.put(
-      config,
+    config
+    |> Map.put(
       :toolchain,
-      Keyword.get(opts, :toolchain) ||
+      seam(opts, :toolchain, fn ->
         {System.version(), to_string(:erlang.system_info(:otp_release))}
+      end)
     )
+    |> Map.put(:otp_full, seam(opts, :otp_full, &Precompiled.OtpFloor.running_otp/0))
+    |> Map.put(:compiler, seam(opts, :compiler, &Precompiled.OtpFloor.running_compiler/0))
   end
 
-  # The machine host-native builds are matched against, read once per run
-  # and only with the opt-in on a host project: no Nerves system, MIX_TARGET
-  # host. Otherwise none, and no host-native build is ever read.
+  # A test seam's value, else `default`'s. The client re-review's R8: only
+  # when this library is built in its own test env (as Relocate's
+  # relocation_prefix).
+  if Mix.env() == :test do
+    defp seam(opts, key, default), do: Keyword.get_lazy(opts, key, default)
+  else
+    defp seam(_opts, _key, default), do: default.()
+  end
+
+  # The machine host-native builds are matched against, read once per run on
+  # a host project (no Nerves system, MIX_TARGET host): with the opt-in
+  # (`host_native: true`) always, its `opt_in` set, so every build is read;
+  # by default (1.0.0) only on a machine of a host-native triple (Linux
+  # glibc x86_64 or aarch64), where exact-origin builds are read. With
+  # `host_native: false`, or anywhere else, none, and no host-native build is
+  # ever read.
   defp with_native_host(config, env, opts) do
-    if Map.get(config, :host_native) == true and host_project?(env),
-      do: Map.put(config, :native_host, Keyword.get_lazy(opts, :native_host, &HostNative.host/0)),
-      else: Map.delete(config, :native_host)
+    mode = Map.get(config, :host_native)
+
+    host =
+      if mode != false and host_project?(env),
+        do: seam(opts, :native_host, &HostNative.host/0)
+
+    cond do
+      host == nil -> Map.delete(config, :native_host)
+      mode == true -> Map.put(config, :native_host, Map.put(host, :opt_in, true))
+      is_binary(host.triple) -> Map.put(config, :native_host, Map.put(host, :opt_in, false))
+      true -> Map.delete(config, :native_host)
+    end
   end
 
   defp host_project?(env),
@@ -228,6 +258,10 @@ defmodule Precompiled.Check do
           config
           |> Map.put(:content, Map.get(config, :content_override) || batch.content)
           |> Map.put(:by_sha, is_list(batch.content))
+          |> Map.put(
+            :otp_floors,
+            Precompiled.OtpFloor.floors(Map.get(batch, :otp_compiler_floors))
+          )
 
         # 0.10.0: what the project holds, for a build's probe items, the
         # installed ones' recheck included.
@@ -275,13 +309,28 @@ defmodule Precompiled.Check do
   # installed writer is kept only as kept_writer/4 decides: kino settled
   # (installed and kept here, or Mix-built and current, and not removed)
   # and its archives on disk.
+  #
+  # Except across a compiler boundary: the shipped boundaries need no batch,
+  # and an installed build on the other side of one from what a compile
+  # here runs is removed (installed_floor/3).
   defp refused_lines(candidates, installed, removed, config, env, why) do
+    {installed, floored} =
+      Enum.reduce(installed, {[], []}, fn dep, {keep, floored} ->
+        case installed_floor(dep, config, env) do
+          :ok -> {keep ++ [dep], floored}
+          {:miss, r} -> {keep, floored ++ [revoke(dep, env, revoke_line(dep, :miss, r))]}
+        end
+      end)
+
+    removed = removed ++ Enum.map(floored, & &1.name)
+
     outcomes =
       Map.merge(Map.new(candidates, &{&1.name, :missed}), Map.new(installed, &{&1.name, :kept}))
 
     state = fn -> target_state(outcomes, removed, env) end
 
     Enum.map(candidates, &revoke_line(&1, :fail, Reason.of_batch_error(why))) ++
+      floored ++
       Enum.map(installed, fn dep ->
         case recorded_foreign(env.build_lib, dep.name) do
           nil ->
@@ -353,7 +402,7 @@ defmodule Precompiled.Check do
   # provenance: removed, so Mix compiles it from source in this same run.
   defp recheck(installed, batch, env) do
     Enum.reduce(installed, {[], []}, fn dep, {revoked, replaced} ->
-      {sha, _path} = manifest_ref(batch, package(dep))
+      sha = batch.manifests[package(dep)]
 
       case recheck_one(
              dep,
@@ -858,7 +907,7 @@ defmodule Precompiled.Check do
     installed_sha = Map.get(candidate, :installed_sha)
 
     try do
-      {sha, path} = manifest_ref(batch, package(candidate))
+      sha = batch.manifests[package(candidate)]
 
       # A fresh candidate: Mix compiles it unless it is installed now, so a
       # provenance file left by an earlier install must not vouch for
@@ -869,7 +918,7 @@ defmodule Precompiled.Check do
         with sha when is_binary(sha) <-
                sha || {:miss, Reason.new(:not_in_batch, [], "not in batch")},
              {:ok, manifest} <-
-               config |> Fetch.manifest(package(candidate), sha, path) |> Reason.of_manifest(),
+               config |> Fetch.manifest(package(candidate), sha) |> Reason.of_manifest(),
              reads = scan_reads(config, env, sname, candidate.lock_entry),
              :ok <- scan_in_time(reads),
              match_ctx = ctx(candidate, env, config, config_fun, reads),
@@ -878,11 +927,12 @@ defmodule Precompiled.Check do
             put_foreign(
               %{
                 sha: sha,
-                path: path,
+                path: Fetch.manifest_dir(),
                 sequence: batch.sequence,
                 files_sha256: Match.files_hash(entry),
                 source: Map.get(config, :source)
-              },
+              }
+              |> Map.merge(otp_provenance(entry, match_ctx)),
               entry
             )
 
@@ -903,7 +953,7 @@ defmodule Precompiled.Check do
           result =
             result
             |> unreachable(replacing? and sha == installed_sha)
-            |> verify_kept(candidate, env, config_fun)
+            |> verify_kept(candidate, config, env, config_fun)
 
           if replacing? and not stays?(result), do: _ = remove(env.build_lib, sname)
           line_and_outcome(result, line_for(base, result), candidate, env)
@@ -915,6 +965,15 @@ defmodule Precompiled.Check do
         {crashed(candidate, env, inspect(reason)), :missed}
     end
   end
+
+  # The release that compiled an install and the compiler boundaries it
+  # was matched under (the batch's may have added to the shipped ones),
+  # for a run with no batch to recheck it against (installed_floor/3).
+  defp otp_provenance(entry, match_ctx),
+    do: %{
+      otp_compiler: Precompiled.OtpFloor.built(entry),
+      otp_floors: Precompiled.OtpFloor.to_json(Match.otp_floors(match_ctx))
+    }
 
   # 0.8.0: a build that places archives into kino waits for Phase B.
   defp place_or_defer(candidate, entry, provenance, label, {config, env, config_fun}) do
@@ -970,19 +1029,36 @@ defmodule Precompiled.Check do
 
   defp scan_in_time(_reads), do: :ok
 
-  # Kept without a recheck, the installed .app is still read against
-  # today's config, as keep/4 reads it for a rechecked build.
-  defp verify_kept({:kept_unchecked, _} = kept, candidate, env, config_fun) do
+  # Kept without a recheck, the installed build is still held to the
+  # shipped compiler boundaries (installed_floor/3), and its .app read
+  # against today's config, as keep/4 reads it for a rechecked build.
+  defp verify_kept({:kept_unchecked, _} = kept, candidate, config, env, config_fun) do
     sname = Atom.to_string(candidate.name)
     app = Path.join([env.build_lib, sname, "ebin", sname <> ".app"])
 
-    case verify_app(app, sname, candidate.version, config_fun) do
-      :ok -> kept
+    with :ok <- installed_floor(candidate, config, env),
+         :ok <- verify_app(app, sname, candidate.version, config_fun) do
+      kept
+    else
+      {:miss, %Reason{}} = miss -> miss
       fail -> Reason.of_install(fail)
     end
   end
 
-  defp verify_kept(result, _candidate, _env, _config_fun), do: result
+  defp verify_kept(result, _candidate, _config, _env, _config_fun), do: result
+
+  # An installed build, kept with no batch or manifest to recheck it
+  # against, judged by the compiler boundaries alone: the shipped ones and
+  # those its install was matched under (its provenance), the release its
+  # provenance records as its compiler's (none recorded is unknown)
+  # against what a compile here runs.
+  defp installed_floor(dep, config, env) do
+    {_elixir, otp} = config.toolchain
+    running = %{otp: Map.get(config, :otp_full), compiler: Map.get(config, :compiler)}
+    built = provenance_field(env.build_lib, dep.name, "otp_compiler")
+    floors = Precompiled.OtpFloor.floors(provenance_value(env.build_lib, dep.name, "otp_floors"))
+    Precompiled.OtpFloor.check(built, running, otp, floors)
+  end
 
   # A replaced install that neither stayed nor hit is removed: Mix compiles
   # it.
@@ -1086,6 +1162,9 @@ defmodule Precompiled.Check do
       system: env.system || {"host", ""},
       elixir: elixir,
       otp: otp,
+      otp_full: Map.get(config, :otp_full),
+      compiler: Map.get(config, :compiler),
+      otp_floors: Map.get(config, :otp_floors) || Precompiled.OtpFloor.builtin(),
       dep_env: Map.get(candidate, :dep_env, "prod"),
       config: config_fun,
       getenv: &System.get_env/1,
@@ -1375,8 +1454,8 @@ defmodule Precompiled.Check do
     with {:ok, atom} <- existing_atom(app),
          {:hex, _, _, _, _, _, _, _} = entry <- env.lock[atom],
          [candidate] <- Env.hex_candidates(env.lock, [atom], Map.get(env, :dep_envs) || %{}),
-         {sha, mpath} when is_binary(sha) <- manifest_ref(run.batch, package(candidate)) do
-      case Fetch.manifest(config, package(candidate), sha, mpath) do
+         sha when is_binary(sha) <- run.batch.manifests[package(candidate)] do
+      case Fetch.manifest(config, package(candidate), sha) do
         {:ok, manifest} -> matched_modules(app, entry, candidate, manifest, run, path)
         # Re-review R5: a manifest this run could not fetch is no answer
         # for the next run.
@@ -1546,17 +1625,6 @@ defmodule Precompiled.Check do
     do: Atom.to_string(pkg)
 
   defp package(%{name: name}), do: Atom.to_string(name)
-
-  # A batch that carries the v2 map names the format-2 document; otherwise
-  # the format-1 one, which Manifest translates.
-  defp manifest_ref(%{manifests_v2: v2} = batch, name) when is_map(v2) do
-    case v2[name] do
-      nil -> {batch.manifests[name], "manifests"}
-      sha -> {sha, "v2/manifests"}
-    end
-  end
-
-  defp manifest_ref(batch, name), do: {batch.manifests[name], "manifests"}
 
   @doc false
   # Release-stripped beams (no debug_info chunk) still load and run, but

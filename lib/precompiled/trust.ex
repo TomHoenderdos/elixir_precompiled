@@ -3,23 +3,22 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 defmodule Precompiled.Trust do
-  @moduledoc """
-  The trust chain's top: a root document shipped with this library names the
-  keys allowed to sign batches; a batch names every manifest by hash. Both
-  travel in an envelope signed over raw bytes. Sequence numbers only go up.
-
-  Every entry point here parses attacker-reachable input (a shipped file, a
-  cached file, or whatever a server hands back), so every helper is written
-  to return an error tuple instead of raising, and the public functions that
-  touch the network or disk also carry a function-level `rescue` as a second
-  line of defense. A raise caught there is reported as this library
-  crashing (`"trust check crashed: "`), never as the input being refused.
-
-  A batch read from a bundle (`bundle: true`) is bounded by its own expiry
-  instead of the 24 h staleness rule. A bundle's `offline.json`
-  (`verify_offline/3`) has no expiry at all, and on that path the root's
-  expiry is not checked either (`offline: true`).
-  """
+  @moduledoc false
+  # The trust chain's top: a root document shipped with this library names the
+  # keys allowed to sign batches; a batch names every manifest by hash. Both
+  # travel in an envelope signed over raw bytes. Sequence numbers only go up.
+  #
+  # Every entry point here parses attacker-reachable input (a shipped file, a
+  # cached file, or whatever a server hands back), so every helper is written
+  # to return an error tuple instead of raising, and the public functions that
+  # touch the network or disk also carry a function-level `rescue` as a second
+  # line of defense. A raise caught there is reported as this library
+  # crashing (`"trust check crashed: "`), never as the input being refused.
+  #
+  # A batch read from a bundle (`bundle: true`) is bounded by its own expiry
+  # instead of the 24 h staleness rule. A bundle's `offline.json`
+  # (`verify_offline/3`) has no expiry at all, and on that path the root's
+  # expiry is not checked either (`offline: true`).
 
   alias Precompiled.Output
 
@@ -28,17 +27,31 @@ defmodule Precompiled.Trust do
   @root_expired "expired at "
   @clock_before "clock is before "
   @issued_ahead "clock: batch issued at "
+  @root_issued_ahead "clock: root issued at "
   @stale "batch stale: issued "
   @batch_expired "batch expired at "
 
+  # A batch or offline document signed before the single manifest format.
+  @retired_batch "batch is from a portal before the single manifest format"
+  @retired_offline "offline document is from a signer before the single manifest format"
+
+  # The most roots/{N}.json one update_root/4 fetches.
+  @max_walk 64
+
   @doc false
   # True for a refusal the clock explains: an expired batch or root, a
-  # batch issued in the future or more than 24 h ago, a clock before this
+  # batch or root issued in the future, a batch issued more than 24 h ago, a clock before this
   # library's build. A device whose clock is not NTP-synchronized names
   # the clock for these.
   @spec clock_refusal?(String.t()) :: boolean()
   def clock_refusal?(why) when is_binary(why) do
-    String.starts_with?(why, [@clock_before, @issued_ahead, @stale, @batch_expired]) or
+    String.starts_with?(why, [
+      @clock_before,
+      @issued_ahead,
+      @root_issued_ahead,
+      @stale,
+      @batch_expired
+    ]) or
       String.starts_with?(why, "cached root " <> @root_expired) or
       (String.starts_with?(why, "root document at ") and
          String.contains?(why, " " <> @root_expired))
@@ -128,8 +141,9 @@ defmodule Precompiled.Trust do
 
   @doc """
   Where the batch sequence and adopted roots live for this source: under
-  `config.home`, named by the source URL and the shipped root's first root
-  key, so two sources (or two trust anchors) never share replay state.
+  `config.home`, named by the source URL and the smallest keyid of the
+  shipped root's root role, so two sources (or two trust anchors) never
+  share replay state.
   Always keyed by the SHIPPED root, so a rotation keeps the same dir.
   `config[:state_key]`, when set, names it instead of the source URL: the
   sources that share one key (a device's network source and its bundles)
@@ -138,14 +152,17 @@ defmodule Precompiled.Trust do
   @spec state_dir(map(), root()) :: Path.t()
   def state_dir(config, shipped_root) do
     key = Map.get(config, :state_key) || config.source
-    hash = sha256_hex(key <> "|" <> first_root_keyid(shipped_root))
+    hash = sha256_hex(key <> "|" <> smallest_root_keyid(shipped_root))
     Path.join(config.home, binary_part(hash, 0, 16))
   end
 
-  defp first_root_keyid(%{"roles" => %{"root" => %{"keyids" => [id | _]}}}) when is_binary(id),
-    do: id
+  # The smallest keyid of the root role: list order is not part of what a
+  # root means, so it must not move the state dir. A one-key root gives the
+  # same name as the first-keyid rule before it.
+  defp smallest_root_keyid(%{"roles" => %{"root" => %{"keyids" => ids}}}) when is_list(ids),
+    do: ids |> Enum.filter(&is_binary/1) |> Enum.min(fn -> "" end)
 
-  defp first_root_keyid(_), do: ""
+  defp smallest_root_keyid(_), do: ""
 
   # The shipped file was verified by `load_root/1`; here it only names the
   # dir and seeds the chain fold.
@@ -182,7 +199,8 @@ defmodule Precompiled.Trust do
   """
   @spec load_root(map(), keyword()) :: {:ok, root()} | {:error, String.t()}
   def load_root(config, opts \\ []) do
-    with {:ok, shipped} <- read_shipped(config.root_path) do
+    with {:ok, shipped} <-
+           read_shipped(config.root_path, if(offline?(opts), do: nil, else: now(config))) do
       dir = state_dir(config, shipped)
       {root, adopted} = fold_chain(shipped, read_chain(dir))
 
@@ -196,7 +214,7 @@ defmodule Precompiled.Trust do
   end
 
   defp expiry_outcome(config, root, adopted) do
-    case check_expiry(expires_of(root)) do
+    case check_expiry(expires_of(root), now(config)) do
       :ok ->
         {:ok, root}
 
@@ -222,12 +240,24 @@ defmodule Precompiled.Trust do
 
   defp version_regression(_dir, _root), do: :ok
 
-  defp read_shipped(path) do
+  # The shipped root's dates are judged like a served root's (root_dates/2):
+  # `now` is nil on the offline path, where no clock is read.
+  defp read_shipped(path, now) do
     with {:ok, body} <- File.read(path),
          {:ok, env} <- safe_decode(body),
          {:ok, payload} <- self_verify(env),
-         {:ok, root} <- safe_decode(payload) do
-      {:ok, root}
+         {:ok, %{} = root} <- safe_decode(payload) do
+      case root_dates(root, now) do
+        :ok ->
+          {:ok, root}
+
+        {:error, {:ahead, issued}} ->
+          {:error, "#{@root_issued_ahead}#{issued} is in the future (root document at #{path})"}
+
+        {:error, :dates} ->
+          {:error,
+           "root document at #{path} is invalid: no issued time, or a lifetime over 400 days"}
+      end
     else
       _ -> {:error, "root document at #{path} is invalid"}
     end
@@ -249,7 +279,7 @@ defmodule Precompiled.Trust do
   defp fold_chain(shipped, envs) do
     {root, adopted} =
       Enum.reduce_while(envs, {shipped, []}, fn env, {current, adopted} ->
-        case chain_step(env, current) do
+        case chain_step(env, current, nil) do
           {:ok, next} -> {:cont, {next, [env | adopted]}}
           :error -> {:halt, {current, adopted}}
         end
@@ -259,26 +289,20 @@ defmodule Precompiled.Trust do
   end
 
   # A root may follow `current` when it verifies under its own root role and
-  # under current's, and is newer.
-  defp chain_step(env, current) do
+  # under current's, is newer, and its dates hold (root_dates/2). `now` is
+  # nil where no clock is read: the fold of roots already adopted, and the
+  # offline path.
+  defp chain_step(env, current, now) do
     {keys, t} = root_keys(current, "root")
 
     with {:ok, payload} <- self_verify(env),
-         {:ok, root} <- safe_decode(payload),
+         {:ok, %{} = root} <- safe_decode(payload),
          true <- newer?(root, current),
+         :ok <- root_dates(root, now),
          {:ok, _} <- verify_envelope(env, keys, t) do
       {:ok, root}
     else
       _ -> :error
-    end
-  end
-
-  # A served root becomes the root in use, so it must also be unexpired,
-  # except on the offline path, where root expiry plays no part.
-  defp adopt(env, current, offline?) do
-    with {:ok, root} <- chain_step(env, current),
-         :ok <- if(offline?, do: :ok, else: check_expiry(expires_of(root))) do
-      {:ok, root}
     end
   end
 
@@ -298,14 +322,16 @@ defmodule Precompiled.Trust do
   defp expires_of(%{"expires" => e}) when is_binary(e), do: e
   defp expires_of(_), do: nil
 
-  defp check_expiry(exp) when is_binary(exp) do
+  # Judged on now/1, the clock batches are judged on, so a clock offset
+  # moves root and batch expiry together.
+  defp check_expiry(exp, now) when is_binary(exp) do
     case DateTime.from_iso8601(exp) do
-      {:ok, dt, _} -> if DateTime.compare(dt, DateTime.utc_now()) == :gt, do: :ok, else: :error
+      {:ok, dt, _} -> if DateTime.compare(dt, now) == :gt, do: :ok, else: :error
       _ -> :error
     end
   end
 
-  defp check_expiry(_), do: :error
+  defp check_expiry(_, _now), do: :error
 
   defp newer?(root, trusted) do
     with %{"version" => rv} when is_integer(rv) <- root,
@@ -318,13 +344,18 @@ defmodule Precompiled.Trust do
 
   @doc """
   Adopt the source's served root when it chains from `root` (the root in
-  use), appending it to `roots.json` and recording its version as the
-  floor `load_root/1` will not go back below. Anything else keeps `root`.
+  use), walking `roots/{v+1}.json` upward first when it claims to be more
+  than one version ahead (at most 64 steps). Every step must chain; only
+  the root reached last must be unexpired. Adopted roots are appended to
+  `roots.json` and the version reached is recorded as the floor
+  `load_root/1` will not go back below. A gap on the wire is reported in
+  one line. Anything else keeps `root`.
 
   With `offline: true`, for a bundle's `root.json` read to verify its
   `offline.json`, a root that chains is adopted even when it has expired
-  (see `load_root/2`). The online path then chains from it to a newer,
-  unexpired root before it judges expiry (`Precompiled.Check`).
+  (see `load_root/2`), and nothing is walked: a bundle holds only its
+  `root.json`. The online path then chains from it to a newer, unexpired
+  root before it judges expiry (`Precompiled.Check`).
   """
   @spec update_root(
           map(),
@@ -347,7 +378,7 @@ defmodule Precompiled.Trust do
             _ =
               write_atomic(state_dir(config), "root_checked", Integer.to_string(unix_now(config)))
 
-        adopt_served(config, root, body, offline?(opts))
+        adopt_served(config, root, body, fetch, offline?(opts))
 
       _ ->
         {:ok, root}
@@ -356,15 +387,92 @@ defmodule Precompiled.Trust do
     _ -> {:ok, root}
   end
 
-  defp adopt_served(config, root, body, offline?) do
+  # The served root, reached from `root` in one step, or, when it claims to
+  # be more than one version ahead (a root-key rotation since `root`), by
+  # walking `roots/{v+1}.json` upward first. Every step must chain (TUF
+  # 5.3); only the root the walk ends on must be unexpired. A bundle
+  # (`offline?`) holds only its root.json: no walk, and no clock.
+  defp adopt_served(config, root, body, fetch, offline?) do
     with {:ok, env} when is_map(env) <- safe_decode(body),
-         {:ok, candidate} <- adopt(env, root, offline?),
+         {:ok, served} <- claimed_version(env) do
+      {last, steps} = if offline?, do: {root, []}, else: walk(config, root, served, fetch)
+      {last, steps} = final_step(config, env, last, steps, offline?)
+      if not offline?, do: report_gap(served, last, root)
+      persist(config, root, last, steps, offline?)
+    else
+      _ -> {:ok, root}
+    end
+  end
+
+  # The version a served root claims, read before it is verified: it only
+  # plans the walk.
+  defp claimed_version(env) do
+    with {:ok, payload} <- decode_payload(env),
+         {:ok, %{"version" => v}} when is_integer(v) <- safe_decode(payload) do
+      {:ok, v}
+    else
+      _ -> :error
+    end
+  end
+
+  defp walk(config, %{"version" => current} = root, served, fetch) when is_integer(current) do
+    last_to_try = min(served - 1, current + @max_walk)
+    now = now(config)
+
+    Enum.reduce_while((current + 1)..last_to_try//1, {root, []}, fn v, {at, steps} ->
+      with {:ok, body} <- fetch.(config.source <> "/roots/#{v}.json"),
+           {:ok, env} when is_map(env) <- safe_decode(body),
+           {:ok, %{"version" => ^v} = next} <- chain_step(env, at, now) do
+        {:cont, {next, steps ++ [env]}}
+      else
+        _ -> {:halt, {at, steps}}
+      end
+    end)
+  end
+
+  defp walk(_config, root, _served, _fetch), do: {root, []}
+
+  defp final_step(config, env, last, steps, offline?) do
+    case chain_step(env, last, if(offline?, do: nil, else: now(config))) do
+      {:ok, next} -> {next, steps ++ [env]}
+      :error -> {last, steps}
+    end
+  end
+
+  # Roots are contiguous on the wire: a served root more than one version
+  # past where the walk stopped means a missing or broken roots/{N}.json,
+  # unless the walk stopped at its step limit. That line promises nothing:
+  # the steps are adopted only when the root at the limit is unexpired
+  # (persist/5).
+  defp report_gap(served, %{"version" => v}, %{"version" => from})
+       when is_integer(v) and is_integer(from) and served > v + 1 do
+    if v == from + @max_walk,
+      do:
+        Output.warning(
+          "precompiled: the source serves root version #{served}; the root walk reached " <>
+            "its limit of #{@max_walk} steps at root version #{v}"
+        ),
+      else:
+        Output.warning(
+          "precompiled: the source serves root version #{served}, but roots/#{v + 1}.json is " <>
+            "missing or does not follow root version #{v}; staying on root version #{v}"
+        )
+  end
+
+  defp report_gap(_served, _last, _from), do: :ok
+
+  # Every step is adopted, or none: the root the steps end on must be
+  # unexpired (the offline path judges no expiry).
+  defp persist(_config, root, _last, [], _offline?), do: {:ok, root}
+
+  defp persist(config, root, last, steps, offline?) do
+    with :ok <- if(offline?, do: :ok, else: check_expiry(expires_of(last), now(config))),
          shipped = shipped_root(config),
          dir = state_dir(config, shipped),
          {_, adopted} = fold_chain(shipped, read_chain(dir)),
-         :ok <- write_atomic(dir, "roots.json", :json.encode(adopted ++ [env])) do
-      write_root_version(dir, candidate["version"])
-      {:ok, candidate}
+         :ok <- write_atomic(dir, "roots.json", :json.encode(adopted ++ steps)) do
+      write_root_version(dir, last["version"])
+      {:ok, last}
     else
       _ -> {:ok, root}
     end
@@ -394,7 +502,7 @@ defmodule Precompiled.Trust do
   defp unix_now(config), do: DateTime.to_unix(now(config))
 
   # Keeps the higher of what was already stored and the newly adopted
-  # version, like `write_state/2`. A failure here must not unwind the root
+  # version, like `write_state/3`. A failure here must not unwind the root
   # this call already adopted and is about to return, so it is only logged.
   defp write_root_version(dir, version) do
     stored = read_counter(Path.join(dir, "root_version"), "root version")
@@ -422,6 +530,7 @@ defmodule Precompiled.Trust do
   @max_age_seconds 24 * 3600
   @max_future_skew_seconds 300
   @max_lifetime_seconds 30 * 86_400
+  @max_root_lifetime_seconds 400 * 86_400
   # A clock earlier than the moment this library was compiled is wrong; the
   # freshness checks cannot be trusted on it.
   @clock_floor DateTime.utc_now() |> DateTime.truncate(:second)
@@ -445,6 +554,25 @@ defmodule Precompiled.Trust do
     )
   end
 
+  # Every root after version 1 carries `issued`, lives more than 0 and at
+  # most 400 days, and, where a clock is read (`now` not nil), is not issued
+  # more than 300 s ahead of it. Version 1 never had `issued` and needs none:
+  # it is only ever a shipped anchor, never a chain step (a step must be
+  # newer than the root before it).
+  defp root_dates(%{"version" => 1} = root, _now) when not is_map_key(root, "issued"), do: :ok
+
+  defp root_dates(root, now) do
+    with {:ok, issued} <- safe_parse_iso8601(root["issued"]),
+         {:ok, expires} <- safe_parse_iso8601(root["expires"]),
+         true <- DateTime.diff(expires, issued, :second) in 1..@max_root_lifetime_seconds do
+      if now != nil and DateTime.diff(issued, now, :second) > @max_future_skew_seconds,
+        do: {:error, {:ahead, root["issued"]}},
+        else: :ok
+    else
+      _ -> {:error, :dates}
+    end
+  end
+
   # :source_unreachable is set when the source could not be reached and
   # this is the cached batch.
   @type batch :: %{
@@ -452,10 +580,10 @@ defmodule Precompiled.Trust do
           optional(:offline) => true,
           required(:sequence) => integer(),
           required(:manifests) => %{String.t() => String.t()},
-          required(:manifests_v2) => %{String.t() => String.t()} | nil,
           required(:content) => [String.t()] | nil,
           required(:systems) => String.t() | nil,
-          optional(:release_index) => release_index() | nil
+          optional(:release_index) => release_index() | nil,
+          optional(:otp_compiler_floors) => %{String.t() => term()} | nil
         }
 
   @typedoc """
@@ -533,7 +661,7 @@ defmodule Precompiled.Trust do
 
       {:ok, body, etag} when is_binary(body) ->
         with {:ok, batch} <- verify_batch(config, root, body, dir) do
-          cache_batch(dir, body, etag, batch.sequence)
+          cache_batch(dir, body, etag, batch.sequence, role_tag(root))
           {:ok, batch}
         end
 
@@ -616,12 +744,13 @@ defmodule Precompiled.Trust do
   @doc false
   # The body first, then its ETag, each written atomically. An old ETag
   # left next to a new body names the old body's sha and is ignored.
-  # A concurrent run that already verified a newer sequence (the state
-  # file, re-read right before the write, is past this batch's) keeps its
-  # batch: this one would only be refused as older by the next run.
-  @spec cache_batch(Path.t(), binary(), String.t() | nil, integer()) :: :ok
-  def cache_batch(dir, body, etag, seq) do
-    if read_counter(Path.join(dir, "state"), "sequence") > seq,
+  # A concurrent run that already verified a newer sequence under the same
+  # batch role `tag` (the floor, re-read right before the write, is past
+  # this batch's) keeps its batch: this one would only be refused as older
+  # by the next run.
+  @spec cache_batch(Path.t(), binary(), String.t() | nil, integer(), String.t()) :: :ok
+  def cache_batch(dir, body, etag, seq, tag) do
+    if floor(dir, tag) > seq,
       do: :ok,
       else: write_cache(dir, body, etag)
   end
@@ -645,10 +774,11 @@ defmodule Precompiled.Trust do
 
   defp verify_batch(config, root, body, dir) do
     {keys, t} = root_keys(root, "batch")
+    tag = role_tag(root)
 
     with {:ok, payload} <- verify_envelope(body, keys, t) |> or_error("batch signature invalid"),
          {:ok, decoded} <- safe_decode(payload) |> or_error("batch malformed"),
-         {:ok, seq, issued, exp, manifests, v2, extra} <- batch_fields(decoded),
+         {:ok, seq, issued, exp, manifests, extra} <- batch_fields(decoded),
          now = now(config),
          :ok <- sane_clock(now),
          {:ok, issued_at} <- parse_instant(issued),
@@ -657,9 +787,9 @@ defmodule Precompiled.Trust do
          :ok <- lifetime(issued_at, expires_at),
          :ok <- fresh(issued_at, now, Map.get(config, :bundle, false)),
          :ok <- not_expired(expires_at, now),
-         :ok <- monotonic(dir, seq),
-         :ok <- write_state(dir, seq) do
-      {:ok, Map.merge(%{sequence: seq, manifests: manifests, manifests_v2: v2}, extra)}
+         :ok <- monotonic(dir, seq, tag),
+         :ok <- write_state(dir, seq, tag) do
+      {:ok, Map.merge(%{sequence: seq, manifests: manifests}, extra)}
     end
   end
 
@@ -703,23 +833,70 @@ defmodule Precompiled.Trust do
   end
 
   @doc false
-  # Written like roots.json, so a crash mid-write never leaves a torn
-  # sequence number behind. The floor is re-read right before the write and
-  # only ever raised: a run sharing this home that adopted a newer sequence
-  # since monotonic/2 looked keeps its floor.
-  @spec write_state(Path.t(), integer()) :: :ok | {:error, String.t()}
-  def write_state(dir, seq) do
-    stored = read_counter(Path.join(dir, "state"), "sequence")
+  # The batch role a floor belongs to: its sorted keyids and threshold.
+  @spec role_tag(root()) :: String.t()
+  def role_tag(root) do
+    {keys, t} = root_keys(root, "batch")
+    keys_tag(keys, t)
+  end
 
-    case write_atomic(dir, "state", Integer.to_string(max(stored, seq))) do
-      :ok -> :ok
+  # 16 hex of the sha256 of the sorted keyids, `|`, the threshold.
+  defp keys_tag(keys, t) do
+    ids = keys |> Map.keys() |> Enum.sort() |> Enum.join(",")
+    binary_part(sha256_hex(ids <> "|" <> to_string(t)), 0, 16)
+  end
+
+  @doc false
+  # The sequence floor for batches verified under the batch role `tag`. A
+  # floor another role set does not bind this one (TUF 5.3.11: a floor a
+  # revoked key pushed up must not outlive the key); a floor with no
+  # recorded role (written before 1.0) binds every role.
+  @spec floor(Path.t(), String.t()) :: non_neg_integer()
+  def floor(dir, tag), do: scoped_floor(dir, "state", "sequence", tag)
+
+  # A counter file and the `<name>_role` file next to it that names the role
+  # that set it: the counter, when that role is `tag` or none is recorded,
+  # else 0.
+  defp scoped_floor(dir, name, label, tag) do
+    stored = read_counter(Path.join(dir, name), label)
+
+    case File.read(Path.join(dir, name <> "_role")) do
+      {:ok, role} -> if String.trim(role) == tag, do: stored, else: 0
+      _ -> stored
+    end
+  end
+
+  # The counter first, then its role; never lowered within one role.
+  defp write_scoped(dir, name, label, seq, tag) do
+    stored = scoped_floor(dir, name, label, tag)
+
+    with :ok <- write_atomic(dir, name, Integer.to_string(max(stored, seq))),
+         :ok <- write_atomic(dir, name <> "_role", tag) do
+      :ok
+    else
       {:error, reason} -> {:error, "state dir unwritable: #{inspect(reason)}"}
     end
   end
 
-  # "manifests" names format-1 documents; "manifests_v2", when present,
-  # names format-2 ones under v2/manifests. Both live in a version-1 batch.
-  # "content" and "systems" are optional; a key not named here is ignored.
+  @doc false
+  # Written like roots.json, so a crash mid-write never leaves a torn
+  # sequence number behind. The floor is re-read right before the write and
+  # only ever raised within one batch role: a run sharing this home that
+  # adopted a newer sequence since monotonic/3 looked keeps its floor. The
+  # sequence is written first, then its role: a crash between the two
+  # leaves the old role's tag, so the new role reads a floor of 0 and is
+  # never refused, and the next write records both.
+  @spec write_state(Path.t(), integer(), String.t()) :: :ok | {:error, String.t()}
+  def write_state(dir, seq, tag), do: write_scoped(dir, "state", "sequence", seq, tag)
+
+  # "manifests" names the manifest documents (`Precompiled.Manifest`).
+  # "content", "systems", "release_index" and "otp_compiler_floors" are
+  # optional; any other key is ignored, except "manifests_v2": a portal
+  # before the single manifest format signed that map beside a "manifests"
+  # that names documents of the retired shape, so such a batch is refused
+  # whole rather than read.
+  defp batch_fields(%{"manifests_v2" => _}), do: {:error, @retired_batch}
+
   defp batch_fields(
          %{
            "version" => 1,
@@ -730,19 +907,14 @@ defmodule Precompiled.Trust do
          } = decoded
        )
        when is_integer(seq) and is_binary(issued) and is_binary(exp) and is_map(manifests) do
-    case Map.get(decoded, "manifests_v2") do
-      v2 when is_map(v2) or is_nil(v2) ->
-        extra = %{
-          content: content(Map.get(decoded, "content")),
-          systems: systems(Map.get(decoded, "systems")),
-          release_index: release_index(Map.get(decoded, "release_index"))
-        }
+    extra = %{
+      content: content(Map.get(decoded, "content")),
+      systems: systems(Map.get(decoded, "systems")),
+      release_index: release_index(Map.get(decoded, "release_index")),
+      otp_compiler_floors: otp_compiler_floors(Map.get(decoded, "otp_compiler_floors"))
+    }
 
-        {:ok, seq, issued, exp, manifests, v2, extra}
-
-      _ ->
-        {:error, "batch malformed"}
-    end
+    {:ok, seq, issued, exp, manifests, extra}
   end
 
   defp batch_fields(_), do: {:error, "batch malformed"}
@@ -775,6 +947,15 @@ defmodule Precompiled.Trust do
 
   defp release_index(_), do: nil
 
+  # The compiler boundaries the batch signs, OTP major => release,
+  # `{"otp", "compiler"}` or a list of those: kept by string key as they
+  # are, for Precompiled.OtpFloor.floors/1 to read (it adds only what it
+  # can, and never removes a boundary). Of any other shape, none.
+  defp otp_compiler_floors(floors) when is_map(floors),
+    do: for({k, v} <- floors, is_binary(k), into: %{}, do: {k, v})
+
+  defp otp_compiler_floors(_), do: nil
+
   defp https_origin?(o) when is_binary(o) do
     match?(%URI{scheme: "https", host: h} when is_binary(h) and h != "", URI.parse(o))
   rescue
@@ -795,7 +976,9 @@ defmodule Precompiled.Trust do
   a batch signature can never pass as an offline one. No clock is read: not
   for the document, which has no expiry, and not for the root. The document
   is held to its own sequence floor, `offline_state` in the state dir, apart
-  from the batch sequence, and the floor is raised to its sequence.
+  from the batch sequence, and the floor is raised to its sequence. Like
+  the batch floor, it belongs to the offline role that set it: a root that
+  replaces the offline role starts a new count.
 
   Returns the batch shape, with `content: nil`, `systems: nil` and
   `offline: true`.
@@ -843,14 +1026,13 @@ defmodule Precompiled.Trust do
   defp offline_doc(config, keys, t, body) do
     with {:ok, payload} <-
            verify_envelope(body, keys, t) |> or_error("offline document signature invalid"),
-         {:ok, seq, manifests, v2} <- offline_fields(safe_decode(payload)),
+         {:ok, seq, manifests} <- offline_fields(safe_decode(payload)),
          {:ok, dir} <- trusted_dir(config),
-         :ok <- offline_floor(dir, seq) do
+         :ok <- offline_floor(dir, seq, keys_tag(keys, t)) do
       {:ok,
        %{
          sequence: seq,
          manifests: manifests,
-         manifests_v2: v2,
          content: nil,
          systems: nil,
          offline: true
@@ -869,19 +1051,22 @@ defmodule Precompiled.Trust do
     _ -> {:error, "cannot read trusted root"}
   end
 
+  # An offline document a signer before the single manifest format wrote:
+  # refused whole, as such a batch is (`batch_fields/1`).
+  defp offline_fields({:ok, %{"manifests_v2" => _}}), do: {:error, @retired_offline}
+
   defp offline_fields(
          {:ok,
           %{
             "version" => 1,
             "kind" => "offline",
             "sequence" => seq,
-            "manifests" => manifests,
-            "manifests_v2" => v2
+            "manifests" => manifests
           }}
        )
-       when is_integer(seq) and seq > 0 and is_map(manifests) and is_map(v2) do
-    if plain_entries?(manifests) and plain_entries?(v2),
-      do: {:ok, seq, manifests, v2},
+       when is_integer(seq) and seq > 0 and is_map(manifests) do
+    if plain_entries?(manifests),
+      do: {:ok, seq, manifests},
       else: {:error, "offline document malformed"}
   end
 
@@ -896,22 +1081,18 @@ defmodule Precompiled.Trust do
     end)
   end
 
-  # Checked against the floor, then the floor is raised; like write_state/2
-  # it is re-read right before the write and never lowered.
-  defp offline_floor(dir, seq) do
-    path = Path.join(dir, "offline_state")
-    floor = read_counter(path, "offline sequence")
+  # Checked against the floor, then the floor is raised; like write_state/3
+  # it is re-read right before the write, never lowered, and belongs to the
+  # offline role that set it (`tag`, of the keys that count for it): a root
+  # that replaces the offline role, after a leak, starts a new count, so a
+  # floor the replaced key pushed up never freezes the new key's documents.
+  # A floor with no recorded role (written before 1.0) binds every role.
+  defp offline_floor(dir, seq, tag) do
+    floor = scoped_floor(dir, "offline_state", "offline sequence", tag)
 
-    if seq < floor do
-      {:error, "offline sequence #{seq} is below #{floor}"}
-    else
-      stored = read_counter(path, "offline sequence")
-
-      case write_atomic(dir, "offline_state", Integer.to_string(max(stored, seq))) do
-        :ok -> :ok
-        {:error, reason} -> {:error, "state dir unwritable: #{inspect(reason)}"}
-      end
-    end
+    if seq < floor,
+      do: {:error, "offline sequence #{seq} is below #{floor}"},
+      else: write_scoped(dir, "offline_state", "offline sequence", seq, tag)
   end
 
   defp or_error({:ok, _} = ok, _), do: ok
@@ -932,8 +1113,8 @@ defmodule Precompiled.Trust do
 
   defp safe_parse_iso8601(_), do: :error
 
-  defp monotonic(dir, seq) do
-    stored = read_counter(Path.join(dir, "state"), "sequence")
+  defp monotonic(dir, seq, tag) do
+    stored = floor(dir, tag)
     if seq >= stored, do: :ok, else: {:error, "batch sequence #{seq} is older than #{stored}"}
   end
 
