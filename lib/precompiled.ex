@@ -1944,7 +1944,7 @@ defmodule Precompiled do
       if done.nif?,
         do: [
           "NIF: resources opened before the replace now raise ArgumentError; " <>
-            "close or restart their holders"
+            "restart their holders (or drop the handles and garbage-collect)"
         ],
         else: []
 

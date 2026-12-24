@@ -546,8 +546,9 @@ A replace prints `REPLACED` and a `WARN` line for each consequence that
 applies:
 
 - **NIF resources.** A handle opened before the replace (a `Circuits.GPIO`
-  line, a Rustler resource) raises `ArgumentError` on every use. Close the
-  handles first, or restart their holders. New handles work.
+  line, a Rustler resource) raises `ArgumentError` on every use, `close/1`
+  too, which does not free it. Restart their holders (or drop the handles
+  and garbage-collect) to free them. New handles work.
 - **Funs of the old code.** `code changed: funs of the old code held
   elsewhere may fail` (telemetry handlers, Logger filters, ETS, GenServer
   state), when the new code differs from the old.
