@@ -151,6 +151,7 @@ defmodule Precompiled.ReplaceInstallTest do
     build(
       elixir: System.version(),
       otp: System.otp_release(),
+      otp_compiler: Precompiled.OtpFloor.running_otp(),
       checksum: "sum-#{app}",
       run_id: "r-#{app}",
       ebin: ebin,
