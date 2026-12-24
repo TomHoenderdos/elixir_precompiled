@@ -726,32 +726,7 @@ defmodule Precompiled.Device.LoaderReplaceTest do
       @describetag :cc
 
       test "replace runs load, not upgrade; restore runs load again", %{peer: peer, tmp_dir: dir} do
-        src = """
-        defmodule RepNif do
-          @on_load :init
-          # Compiling the fixture loads it in this VM, which has no :rep_nif.
-          def init do
-            case :code.priv_dir(:rep_nif) do
-              {:error, :bad_name} -> :ok
-              dir -> :erlang.load_nif(String.to_charlist(Path.join(List.to_string(dir), "rep_nif")), 0)
-            end
-          end
-          def hi, do: :erlang.nif_error(:not_loaded)
-          def counts, do: :erlang.nif_error(:not_loaded)
-        end
-        """
-
-        pair = ReplaceFixture.pair(dir, :rep_nif, "1.0.0", [src], firmware: :stripped)
-        so = build_nif(dir)
-
-        for root <- [pair.firmware, pair.build] do
-          File.mkdir_p!(Path.join(root, "priv"))
-          File.cp!(so, Path.join([root, "priv", "rep_nif.so"]))
-        end
-
-        :ok = boot(peer, pair, :rep_nif)
-        assert rpc(peer, RepNif, :hi, []) == :hi
-        assert nif_counts(peer) == {1, 0, 0}
+        pair = rep_nif(peer, dir)
 
         # Failed before the drop: the firmware NIF stays loaded, never loaded again.
         for stage <- [:stopped, :path_added] do
@@ -776,6 +751,64 @@ defmodule Precompiled.Device.LoaderReplaceTest do
         assert nif_counts(peer) == {3, 0, 2}
         firmware_loaded!(peer, :rep_nif, pair)
       end
+
+      test "a module loaded between the drop and the load: dropped again, the verified bytes load, never as an upgrade",
+           %{peer: peer, tmp_dir: dir} do
+        pair = rep_nif(peer, dir)
+        # The first window autoloads RepNif from the store ebin, as a busy caller can.
+        opts = replace_opts(peer, :rep_nif, pair, inject: {:window, window(peer, [1])})
+
+        assert {:ok, %{nif?: true}} = call(peer, :replace, [:rep_nif, pair.build, opts])
+        assert rpc(peer, RepNif, :hi, []) == :hi
+        store_loaded!(peer, :rep_nif, pair)
+        assert md5(peer, RepNif) == beam_md5(pair.build, RepNif)
+
+        if unquote(mode) == :interactive do
+          # Loads: firmware, the autoload, the final one; the one upgrade is the
+          # refused attempt over the autoloaded copy.
+          assert window_attempts(peer) == [1, 2]
+          assert nif_counts(peer) == {3, 1, 2}
+        else
+          # Embedded mode never autoloads: no window to lose.
+          assert window_attempts(peer) == [1]
+          assert nif_counts(peer) == {2, 0, 1}
+        end
+
+        assert :ok = call(peer, :deactivate, [:rep_nif, pair.build, false])
+        assert rpc(peer, RepNif, :hi, []) == :hi
+        firmware_loaded!(peer, :rep_nif, pair)
+      end
+
+      test "a load that fails with the module not loaded fails at once", %{
+        peer: peer,
+        tmp_dir: dir
+      } do
+        pair = rep_nif(peer, dir, build_so?: false)
+        opts = replace_opts(peer, :rep_nif, pair, inject: {:window, window(peer, [])})
+
+        assert {:error, {:replace_failed, :rep_nif, {:on_load_failed, RepNif, :on_load_failure}}} =
+                 call(peer, :replace, [:rep_nif, pair.build, opts])
+
+        assert window_attempts(peer) == [1]
+        assert rpc(peer, RepNif, :hi, []) == :hi
+        firmware_loaded!(peer, :rep_nif, pair)
+      end
+
+      if mode == :interactive do
+        test "an autoload in every window: refused after the last attempt, firmware restored",
+             %{peer: peer, tmp_dir: dir} do
+          pair = rep_nif(peer, dir)
+          opts = replace_opts(peer, :rep_nif, pair, inject: {:window, window(peer, :all)})
+
+          assert {:error,
+                  {:replace_failed, :rep_nif, {:on_load_failed, RepNif, :on_load_failure}}} =
+                   call(peer, :replace, [:rep_nif, pair.build, opts])
+
+          assert window_attempts(peer) == [1, 2, 3]
+          assert rpc(peer, RepNif, :hi, []) == :hi
+          firmware_loaded!(peer, :rep_nif, pair)
+        end
+      end
     end
   end
 
@@ -795,6 +828,65 @@ defmodule Precompiled.Device.LoaderReplaceTest do
       tries == 0 -> flunk("the prober did not run")
       true -> Process.sleep(10) && wait_rows(peer, n, tries - 1)
     end
+  end
+
+  # RepNif, whose NIF counts its callbacks, booted from the firmware copy.
+  # build_so?: false leaves the .so out of the build, so its on_load fails.
+  defp rep_nif(peer, dir, opts \\ []) do
+    build_so? = Keyword.get(opts, :build_so?, true)
+
+    src = """
+    defmodule RepNif do
+      @on_load :init
+      # Compiling the fixture loads it in this VM, which has no :rep_nif.
+      def init do
+        case :code.priv_dir(:rep_nif) do
+          {:error, :bad_name} -> :ok
+          dir -> :erlang.load_nif(String.to_charlist(Path.join(List.to_string(dir), "rep_nif")), 0)
+        end
+      end
+      def hi, do: :erlang.nif_error(:not_loaded)
+      def counts, do: :erlang.nif_error(:not_loaded)
+    end
+    """
+
+    pair = ReplaceFixture.pair(dir, :rep_nif, "1.0.0", [src], firmware: :stripped)
+    so = build_nif(dir)
+
+    for root <- [pair.firmware | if(build_so?, do: [pair.build], else: [])] do
+      File.mkdir_p!(Path.join(root, "priv"))
+      File.cp!(so, Path.join([root, "priv", "rep_nif.so"]))
+    end
+
+    :ok = boot(peer, pair, :rep_nif)
+    assert rpc(peer, RepNif, :hi, []) == :hi
+    assert nif_counts(peer) == {1, 0, 0}
+    pair
+  end
+
+  # The window fun for inject: records each RepNif attempt and autoloads
+  # RepNif from the code path on the attempts in `race` (:all for every one).
+  defp window(peer, race) do
+    race? = if race == :all, do: "true", else: "attempt in #{inspect(race)}"
+
+    peer_fun(peer, """
+    fn
+      RepNif, attempt ->
+        :persistent_term.put(:rep_window, :persistent_term.get(:rep_window, []) ++ [attempt])
+        if #{race?}, do: :code.ensure_loaded(RepNif)
+      _, _ ->
+        :ok
+    end
+    """)
+  end
+
+  defp window_attempts(peer), do: rpc(peer, :persistent_term, :get, [:rep_window, []])
+
+  defp md5(peer, mod), do: rpc(peer, mod, :module_info, [:md5])
+
+  defp beam_md5(root, mod) do
+    {:ok, {^mod, md5}} = :beam_lib.md5(File.read!(Path.join([root, "ebin", "#{mod}.beam"])))
+    md5
   end
 
   # load/upgrade/unload count into the OS environment, which both copies

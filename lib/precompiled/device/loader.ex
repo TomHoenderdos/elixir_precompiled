@@ -692,7 +692,7 @@ defmodule Precompiled.Device.Loader do
          :ok <- stage(opts, :path_added),
          :ok <- Enum.each(rec.dropped, &drop/1),
          :ok <- stage(opts, :dropped),
-         {:ok, nif?} <- load_fresh(loads),
+         {:ok, nif?} <- load_fresh(loads, opts),
          :ok <- stage(opts, :loaded),
          :ok <- load_app(app, props),
          :ok <- stage(opts, :app_loaded),
@@ -726,8 +726,21 @@ defmodule Precompiled.Device.Loader do
         {:error, why} -> {:error, {:replace_failed, app, why}}
       end
     end
+
+    # opts[:inject] = {:window, fun}: fun.(mod, attempt) runs between the drop and the load.
+    defp window(opts, mod, attempt) do
+      case opts[:inject] do
+        {:window, fun} when is_function(fun, 2) ->
+          _ = fun.(mod, attempt)
+          :ok
+
+        _ ->
+          :ok
+      end
+    end
   else
     defp inject(_opts, _stage), do: :ok
+    defp window(_opts, _mod, _attempt), do: :ok
     defp decided(_app, opts), do: stage(opts, :decided)
   end
 
@@ -760,22 +773,38 @@ defmodule Precompiled.Device.Loader do
     :ok
   end
 
-  # -on_load modules last; whatever loaded in the window is dropped first,
-  # so no load ever runs over a loaded module.
-  defp load_fresh(beams) do
+  # -on_load modules last; every load follows a drop of whatever loaded in the window.
+  defp load_fresh(beams, opts) do
     {late, early} = Enum.split_with(beams, fn {mod, _, bin} -> on_load?(mod, bin) end)
 
     result =
       Enum.reduce_while(early ++ late, :ok, fn {mod, file, bin}, :ok ->
-        :ok = drop(mod)
-
-        case :code.load_binary(mod, file, bin) do
-          {:module, ^mod} -> {:cont, :ok}
+        case load_dropped(mod, file, bin, opts, 1) do
+          :ok -> {:cont, :ok}
           {:error, why} -> {:halt, {:error, {:on_load_failed, mod, why}}}
         end
       end)
 
     with :ok <- result, do: {:ok, late != []}
+  end
+
+  # A few tries: each lost one means a caller autoloaded mod right after the drop.
+  @load_attempts 3
+
+  # Failed with mod loaded again: an autoload won the window, so drop it and load ours again.
+  defp load_dropped(mod, file, bin, opts, attempt) do
+    :ok = drop(mod)
+    :ok = window(opts, mod, attempt)
+
+    case :code.load_binary(mod, file, bin) do
+      {:module, ^mod} ->
+        :ok
+
+      {:error, why} ->
+        if attempt < @load_attempts and :code.is_loaded(mod) != false,
+          do: load_dropped(mod, file, bin, opts, attempt + 1),
+          else: {:error, why}
+    end
   end
 
   defp on_load?(mod, bin) do
@@ -827,7 +856,7 @@ defmodule Precompiled.Device.Loader do
       Enum.each(mods, &drop/1)
 
       with {:ok, beams} <- firmware_beams(rec.firmware, rec.dropped),
-           {:ok, _nif?} <- load_fresh(beams),
+           {:ok, _nif?} <- load_fresh(beams, []),
            :ok <- firmware_app(app),
            :ok <- Application.put_all_env([{app, rec.env}]),
            {:ok, _} <- start_with(app, rec.start_type) do
