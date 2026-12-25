@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.0-rc.1 - 2026-12-25
+
+* The first release candidate of v1.0.0: it holds every change listed under v1.0.0 below.
+
 ## v1.0.0 - unreleased
 
 * The compiler fix (OTP security release of 2026-12-09, CVE-2026-133560: 27.3.4.21, 28.5.0.10,

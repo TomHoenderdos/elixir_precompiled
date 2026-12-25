@@ -258,8 +258,8 @@ defmodule Precompiled.ReasonTest do
     end
   end
 
-  test "the release is 1.0.0" do
-    assert Mix.Project.config()[:version] == "1.0.0"
+  test "the release is 1.0.0-rc.1" do
+    assert Mix.Project.config()[:version] == "1.0.0-rc.1"
     assert File.read!("CHANGELOG.md") =~ "## v0.6.0"
   end
 end

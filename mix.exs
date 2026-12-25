@@ -27,7 +27,7 @@ end
 defmodule Precompiled.MixProject do
   use Mix.Project
 
-  @version "1.0.0"
+  @version "1.0.0-rc.1"
   @source_url "https://github.com/TomHoenderdos/elixir_precompiled"
 
   @otp_release :erlang.system_info(:otp_release) |> List.to_integer()
