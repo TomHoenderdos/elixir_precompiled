@@ -102,8 +102,11 @@ jobs:
         run: |
           set -euo pipefail
           base=https://raw.githubusercontent.com/TomHoenderdos/nerves_compatibility/main/apps/portal/priv/precompiled/roots
+          # A root the portal serves only on its second source sits in roots_next/ until the cut-over.
           for f in test/fixtures/portal_roots/*.json; do
-            curl -fsS --retry 3 "$base/$(basename "$f")" -o "$RUNNER_TEMP/root.json"
+            name=$(basename "$f")
+            curl -fsS --retry 3 "$base/$name" -o "$RUNNER_TEMP/root.json" \
+              || curl -fsS --retry 3 "${base}_next/$name" -o "$RUNNER_TEMP/root.json"
             cmp "$f" "$RUNNER_TEMP/root.json"
           done
           n=$(find test/fixtures/portal_roots -name '*.json' -exec basename {} .json \; | sort -n | tail -1)
