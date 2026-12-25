@@ -335,7 +335,9 @@ defmodule ChainTest.TrustTest do
     assert by["root_signature"].class == :pass
     assert by["root_expiry"].class == :pass
     assert by["served_root"].class == :miss
-    assert by["batch_signature"].class == :fail
+    # The shipped root is tiered: no signing key list, so no batch check runs.
+    assert by["signing_keys"].class == :fail
+    assert by["batch_signature"].class == :not_exercised
     assert info == nil
   end
 
