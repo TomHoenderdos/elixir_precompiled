@@ -49,9 +49,32 @@ defmodule Precompiled.InstallErrorTest do
                "Elixir 1.20.3"
 
     assert message({:firmware_version, :jason, "1.4.4", "~> 1.5"}) ==
-             ~s(the firmware has jason 1.4.4, which does not match "~> 1.5"; a device never ) <>
-               ~s(replaces an app its firmware has: change the requirement \(to "~> 1.4.4"\) ) <>
+             ~s(the firmware has jason 1.4.4, which does not match "~> 1.5"; a device does not ) <>
+               "replace an app its firmware has unless replace_existing_code asks for it, and " <>
+               ~s(then only at the firmware's version: change the requirement \(to "~> 1.4.4"\) ) <>
                "or update the firmware"
+
+    assert message({:replace_protected, :logger, :elixir}) ==
+             "logger is an app of Elixir, and is never replaced"
+
+    assert message({:replace_protected, :x, :caller}) =~ "the app this call runs in"
+
+    assert message({:code_differs, :recon, :recon_lib}) =~
+             "the firmware's :recon_lib of recon differs from the build"
+
+    # Refused before the swap, or undone after it: the firmware code is in place either way.
+    for why <- [:boom, {:no_firmware_file, :recon_lib}] do
+      assert message({:replace_failed, :recon, why}) ==
+               "replacing recon failed (#{inspect(why)}); the firmware code is in place"
+    end
+
+    pid = self()
+
+    assert message({:in_use, :recon_lib, [pid]}) ==
+             ":recon_lib is running in other processes (#{inspect(pid)}): " <>
+               "stop those processes and call again"
+
+    assert message({:restore_failed, :recon, :boom}) =~ "reboot to restore the firmware code"
 
     assert message({:installed_version, :kino, "0.14.2", "~> 0.15"}) ==
              ~s(kino 0.14.2, installed earlier in this VM, does not match "~> 0.15"; a loaded ) <>

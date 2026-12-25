@@ -8,10 +8,11 @@
 # the ssh forward still works. The disk image is made from the firmware when
 # it is missing or older than the firmware, and otherwise kept, so /data
 # survives a restart. The flags are those of the system's own
-# `mix nerves.gen.qemu`.
+# `mix nerves.gen.qemu`. MIX_ENV (default dev) names the firmware's env, as
+# for build_firmware.sh.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-fw="$here/fixture/_build/qemu_aarch64_dev/nerves/images/device_fixture.fw"
+fw="$here/fixture/_build/qemu_aarch64_${MIX_ENV:-dev}/nerves/images/device_fixture.fw"
 img="$here/_qemu/disk.img"
 # build_firmware.sh (Docker) keeps the system artifact under _qemu/home; a
 # native build (CI) uses Nerves' own artifacts dir.

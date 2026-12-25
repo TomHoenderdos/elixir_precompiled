@@ -3,5 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 [
-  inputs: ["{mix,.formatter}.exs", "{config,lib}/**/*.{ex,exs}", "rootfs_overlay/etc/iex.exs"]
+  inputs: [
+    "{mix,.formatter}.exs",
+    "{config,lib,lib_replace,rel}/**/*.{ex,exs}",
+    "rootfs_overlay/etc/iex.exs"
+  ]
 ]

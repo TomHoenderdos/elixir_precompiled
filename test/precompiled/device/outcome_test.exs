@@ -80,6 +80,33 @@ defmodule Precompiled.Device.OutcomeTest do
       assert Enum.all?(lines, &(&1["status"] == "fail" and &1["reason_code"] == "install_failed"))
     end
 
+    test "a replace or restore that failed blames its app, naming the inner failure" do
+      a = install(:demo_a, "1.0.0")
+      r = install(:demo_rep, "1.0.0")
+
+      for tag <- [:replace_failed, :restore_failed] do
+        why = {tag, :demo_rep, {:start_failed, :demo_rep, :boom}}
+        {lines, _lock} = Outcome.applied([a, r], {:error, why})
+
+        assert [
+                 %{
+                   "name" => "demo_a",
+                   "status" => "fail",
+                   "reason_code" => "install_failed",
+                   "detail" => "not installed: demo_rep failed"
+                 },
+                 %{
+                   "name" => "demo_rep",
+                   "status" => "fail",
+                   "reason_code" => "install_failed",
+                   "detail" => detail
+                 }
+               ] = lines
+
+        assert detail == "#{tag}: start_failed"
+      end
+    end
+
     test "a miss names the version it tried; a refused batch only exact versions" do
       reason = Reason.new(:toolchain_otp, ["28", "29"])
 
@@ -194,6 +221,44 @@ defmodule Precompiled.Device.OutcomeTest do
       assert {:error, :no_report} = Outcome.read(dir)
       File.write!(Path.join(dir, ".last-install.json"), ~s({"lines": 1}))
       assert {:error, :no_report} = Outcome.read(dir)
+    end
+  end
+
+  describe "replacements" do
+    @replacements [
+      %{
+        app: :recon,
+        version: "2.5.6",
+        mode: :stripped_only,
+        verdict: :replace,
+        classes: %{"stripped" => 8}
+      }
+    ]
+
+    test "go into the document" do
+      doc = Outcome.doc(facts([], %{replacements: @replacements}))
+
+      assert [
+               %{
+                 "app" => "recon",
+                 "version" => "2.5.6",
+                 "mode" => "stripped_only",
+                 "verdict" => "replace",
+                 "classes" => %{"stripped" => 8}
+               }
+             ] = doc["replacements"]
+    end
+
+    test "the payload never sends them" do
+      doc =
+        facts([], %{replacements: @replacements})
+        |> Outcome.doc()
+        |> :json.encode()
+        |> IO.iodata_to_binary()
+        |> :json.decode()
+
+      assert doc["replacements"] != []
+      refute Map.has_key?(Outcome.payload(doc, nil), "replacements")
     end
   end
 

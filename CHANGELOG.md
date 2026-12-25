@@ -89,6 +89,13 @@
 * A `system_info` item on a device is a miss; a device never reads host-native builds.
 * `ldconfig -p` runs only when a host-native build's libraries are checked, not on every run of
   a Linux host project.
+* `replace_existing_code: :no | :yes | :stripped_only | :missing_docs | :missing_debug` (default
+  `:no`), in `config :precompiled, :device` or as an option of `install/2` and `mix_install/2`,
+  replaces a firmware app with the portal build of the same version, so a stripped or tree-shaken
+  firmware copy gets its docs, debug info or functions back; `uninstall/2` restores the firmware
+  code and a reboot always does. New reasons: `{:replace_protected, app, why}`, `{:code_differs,
+  app, mod}`, `{:replace_failed, app, why}`, `{:restore_failed, app, why}`; `Precompiled.Installed`
+  has role `:replacement`. `install/2` has no `force:`; `mix_install/2` ignores Mix's.
 * Removed, with no replacement: the names from before the rename. `config :nerves_precompiled`,
   `config :nerves, :precompiled`, `NERVES_PRECOMPILED`, `NERVES_PRECOMPILED_HOME`,
   `NERVES_PRECOMPILED_DEBUG` and `NERVES_PRECOMPILED_OFFLINE` are no longer read; use

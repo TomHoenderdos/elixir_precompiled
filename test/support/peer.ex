@@ -10,7 +10,13 @@ defmodule Precompiled.TestPeer do
   # from the device layer fails there as it would on a device.
 
   @spec start_embedded() :: {pid(), node()}
-  def start_embedded() do
+  def start_embedded(), do: start([~c"-mode", ~c"embedded"])
+
+  # The same code path in interactive mode, where a call autoloads.
+  @spec start_interactive() :: {pid(), node()}
+  def start_interactive(), do: start([])
+
+  defp start(mode) do
     # A release ships consolidated protocols: this VM's go first, so they
     # are the ones loaded below.
     dirs =
@@ -20,7 +26,7 @@ defmodule Precompiled.TestPeer do
     pa = Enum.flat_map(dirs, &[~c"-pa", String.to_charlist(&1)])
 
     {peer, node} =
-      case :peer.start_link(%{connection: :standard_io, args: [~c"-mode", ~c"embedded" | pa]}) do
+      case :peer.start_link(%{connection: :standard_io, args: mode ++ pa}) do
         {:ok, peer} -> {peer, :nonode@nohost}
         {:ok, peer, node} -> {peer, node}
       end

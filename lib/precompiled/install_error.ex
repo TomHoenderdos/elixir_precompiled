@@ -36,7 +36,15 @@ defmodule Precompiled.InstallError do
       `config:` while an app the device has has compile-time reads that
       cannot be told (a firmware `.app` that does not read, or an app
       loaded from a store that this client did not activate in this VM);
-    * `{:start_failed, app, why}`, an app that did not start.
+    * `{:start_failed, app, why}`, an app that did not start;
+    * `{:replace_protected, app, :otp | :elixir | :installer | :caller}`, an
+      app `replace_existing_code` never replaces;
+    * `{:code_differs, app, mod}`, a firmware module that differs from the
+      build without being a reduced copy (only `:yes` replaces it);
+    * `{:replace_failed, app, why}`, a replace refused before its swap, or
+      failed and undone: the firmware code is in place;
+    * `{:restore_failed, app, why}`, one whose undo failed too: reboot to
+      restore the firmware code.
 
   `message` says it in words.
   """
@@ -85,8 +93,9 @@ defmodule Precompiled.InstallError do
       "this install declared it supports only Elixir #{req} but this device runs Elixir #{running}"
 
   def text({:firmware_version, app, vsn, req}) do
-    "the firmware has #{app} #{vsn}, which does not match #{inspect(req)}; a device never " <>
-      "replaces an app its firmware has: change the requirement (to #{inspect("~> " <> vsn)}) " <>
+    "the firmware has #{app} #{vsn}, which does not match #{inspect(req)}; a device does not " <>
+      "replace an app its firmware has unless replace_existing_code asks for it, and then only " <>
+      "at the firmware's version: change the requirement (to #{inspect("~> " <> vsn)}) " <>
       "or update the firmware"
   end
 
@@ -168,7 +177,39 @@ defmodule Precompiled.InstallError do
   end
 
   def text({:already_present, app, vsn}),
-    do: "the device already has #{app} #{vsn}, and nothing present is replaced"
+    do:
+      "the device already has #{app} #{vsn}, and replace_existing_code does not replace it " <>
+        "(it is :no, or the mode finds nothing to replace it for, or another version was asked)"
+
+  def text({:replace_protected, app, kind}) do
+    why =
+      case kind do
+        :otp -> "an app of OTP"
+        :elixir -> "an app of Elixir"
+        :installer -> "an app this library runs on or reads"
+        :caller -> "the app this call runs in, or whose code it runs"
+      end
+
+    "#{app} is #{why}, and is never replaced"
+  end
+
+  def text({:code_differs, app, mod}) do
+    "the firmware's #{inspect(mod)} of #{app} differs from the build without being a reduced " <>
+      "copy of it; only replace_existing_code: :yes replaces it"
+  end
+
+  def text({:replace_failed, app, why}),
+    do: "replacing #{app} failed (#{inspect(why)}); the firmware code is in place"
+
+  def text({:in_use, mod, pids}) when is_list(pids) do
+    "#{inspect(mod)} is running in other processes (#{Enum.map_join(pids, ", ", &inspect/1)}): " <>
+      "stop those processes and call again"
+  end
+
+  def text({:restore_failed, app, why}),
+    do:
+      "restoring the firmware code of #{app} failed (#{inspect(why)}); " <>
+        "reboot to restore the firmware code"
 
   def text({:module_loaded, mod, path}),
     do: "module #{inspect(mod)} is already loaded, from #{path}"

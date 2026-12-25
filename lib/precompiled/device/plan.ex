@@ -86,10 +86,12 @@ defmodule Precompiled.Device.Plan do
 
   defp step(app, req, pin, role, ctx, opts, state) do
     want = if pin, do: pin.version, else: req
+    replace? = role == :requested and app in Map.get(ctx, :replace, [])
+    role = if replace?, do: :replacement, else: role
 
     with :ok <- allowed(app, opts[:allow]),
          :new <- chosen(app, want, pin, role, state),
-         :absent <- present(app, want, ctx) do
+         :absent <- present(app, want, replace?, ctx) do
       plan_app(app, want, pin, role, ctx, opts, state)
     else
       {:chosen, state} -> {:next, state}
@@ -147,12 +149,16 @@ defmodule Precompiled.Device.Plan do
   defp promote(state, app, :requested),
     do: put_in(state.chosen[app].role, :requested)
 
+  defp promote(state, app, :replacement),
+    do: put_in(state.chosen[app].role, :replacement)
+
   defp promote(state, _app, :dependency), do: state
 
   # What this tool loaded in this VM is looked at first: the device was
   # read before taking the store's lock, so a concurrent call may have
-  # loaded it since. Anything else present is never replaced.
-  defp present(app, want, ctx) do
+  # loaded it since. Anything else present is never replaced, except a
+  # requested app the caller selected in ctx.replace: that plans as absent.
+  defp present(app, want, replace?, ctx) do
     case {ctx.active[app], ctx.env.present[app]} do
       {vsn, _} when is_binary(vsn) ->
         if version_ok?(vsn, want),
@@ -160,6 +166,9 @@ defmodule Precompiled.Device.Plan do
           else: {:error, {:already_present, app, vsn}}
 
       {nil, nil} ->
+        :absent
+
+      {nil, _info} when replace? ->
         :absent
 
       {nil, info} ->

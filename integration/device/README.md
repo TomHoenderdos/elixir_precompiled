@@ -94,6 +94,69 @@ EMBEDDED=1 DEVICE_TEST_PUBKEY="$(cat "$TMPDIR/device-test-key.pub")" ./build_fir
 DEVICE_TEST_MODE=embedded DEVICE_TEST_KEY="$TMPDIR/device-test-key" mix test --only qemu
 ```
 
+## Replace scenarios
+
+`test/replace_qemu_test.exs` (`--only qemu_replace`) proves
+`replace_existing_code` (guides/device.md, "Replacing a firmware app") on a
+firmware that already has the apps it replaces. It needs a firmware of its
+own:
+
+```bash
+MIX_ENV=prod DEVICE_FIXTURE=replace DEVICE_SHAKE=CircularBuffer.max_size/1 \
+  DEVICE_TEST_PUBKEY="$(cat "$TMPDIR/device-test-key.pub")" ./build_firmware.sh
+DEVICE_TEST_MIX_ENV=prod DEVICE_TEST_KEY="$TMPDIR/device-test-key" mix test --only qemu_replace
+```
+
+- `MIX_ENV` picks the firmware's env: `prod` strips every beam
+  (`strip_beams: true`), `dev` keeps `Docs`. `run_qemu.sh` boots the
+  firmware of `MIX_ENV`; the suite boots the one of `DEVICE_TEST_MIX_ENV`
+  (default `dev`), since its own `MIX_ENV` is `test`. Test 1 checks the
+  chunks that env leaves; the rest pass on both.
+- `DEVICE_FIXTURE=replace` adds `recon` 2.5.6, `circuits_gpio` 2.3.1,
+  `trie_hard` 0.3.0 (a Rustler NIF) with `rustler` and `rustler_precompiled`
+  to the firmware, and `lib_replace/`: `DeviceFixture.Prober`, a process in
+  the fixture app that calls `recon`, `circuits_gpio`, `trie_hard`,
+  `circular_buffer` and `property_table` every 20 ms, counts failures,
+  notes each change of the file their modules run from, and holds a
+  `TrieHard` resource made at boot. Without the variable the firmware is the
+  one `mix test --only qemu` needs, which installs `recon` and
+  `circuits_gpio` as new apps.
+- `DEVICE_SHAKE=Mod.fun/arity` is a release step (`fixture/rel/shake.exs`):
+  after the release is assembled and before the image is packed, it
+  recompiles `Mod` from the build's debug info without `fun/arity` and puts
+  it, stripped, over the release's copy. That is the firmware copy a tree
+  shaker leaves.
+
+The portal needs builds of those five apps and of `toolshed` 0.5.0 for
+`nerves_system_qemu_aarch64` 0.5.1, Elixir 1.20.3 and OTP 29. In order:
+
+1. The firmware's `circular_buffer` beams lack `Dbgi` and `Docs` (prod) or
+   only `Dbgi` (dev); its `CircularBuffer` has no `max_size/1`.
+2. `:stripped_only` replaces `circular_buffer` (`stripped 3, shaken 1`):
+   `Code.fetch_docs/1` and `IEx.break!/4` work on it.
+3. `:missing_docs` keeps `recon`: neither copy has `Docs`.
+4. `:missing_debug` replaces `recon`.
+5. `CircularBuffer.max_size/1` is back; the firmware file still lacks it.
+6. `:yes` replaces `circuits_gpio`; its NIF is mapped from the store and the
+   `WARN  NIF: ...` line is printed. qemu has no gpiochip, so a held GPIO
+   handle is not tested here.
+7. `:yes` replaces `trie_hard`: the prober's held resource raises
+   `ArgumentError`, a new one works, the VM keeps running.
+8. `property_table` under `:stripped_only`: `vintage_net` and
+   `nerves_uevent` keep their pids; over every replace the prober never saw
+   a module go back to a firmware file, and only its held trie failed.
+9. Refusals: `:logger` (`:elixir`), `:precompiled` (`:installer`),
+   `toolshed` under `:stripped_only` (`{:code_differs, :toolshed,
+   Toolshed.Impl}`), and `recon` while another process sleeps in its code
+   (`:in_use`; `force:` is not an install option). No app of this firmware
+   differs from its portal build by itself, so the test compiles a
+   `Toolshed.Impl` with the same exports and other bodies on the device and
+   loads it from a file on `/data` in place of the firmware's, as a fork's
+   copy would be; it loads the firmware's copy back afterwards.
+10. `uninstall/2` restores the firmware copy of every replaced app.
+11. After a reboot every app runs its firmware copy; a second replace loads
+    the build from the store's cache.
+
 ## A real device
 
 The same firmware builds for a Raspberry Pi (`MIX_TARGET=rpi4` or

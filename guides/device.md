@@ -6,8 +6,10 @@ with no Mix, no Hex and no compiler on the device. Something goes wrong in
 the field and you need `recon` or another diagnostic tool: install it on
 that device instead of shipping a debug firmware. It picks the build made
 for the device's own Nerves system and versions, checks every byte through
-the signed chain, loads it and starts it. It never replaces anything the
-firmware has, and nothing it installs is loaded at boot.
+the signed chain, loads it and starts it. It replaces an app the firmware has only when you
+ask for it with `replace_existing_code` (see
+[Replacing a firmware app](#replacing-a-firmware-app)), and nothing it
+installs or replaces is loaded at boot.
 
 ## Setup
 
@@ -215,7 +217,7 @@ The shim's `Mix.install/2` takes the deps and options
 `Precompiled.InstallError`, whose message says why in words:
 
 ```
-** (Precompiled.InstallError) the firmware has kino 0.14.2, which does not match "~> 0.15"; a device never replaces an app its firmware has: change the requirement (to "~> 0.14.2") or update the firmware
+** (Precompiled.InstallError) the firmware has kino 0.14.2, which does not match "~> 0.15"; a device does not replace an app its firmware has unless replace_existing_code asks for it, and then only at the firmware's version: change the requirement (to "~> 0.14.2") or update the firmware
 ```
 
 - **What the device has is skipped.** A dep the firmware has, or one this
@@ -290,8 +292,10 @@ has the full tables.
 ## What it refuses
 
 - **Anything the device already has.** An app the firmware has, loaded or
-  only shipped in the release, is never replaced: `install(:logger)`
-  returns `{:error, {:already_present, :logger, vsn}}`. Apps are matched by
+  only shipped in the release, is not replaced unless `replace_existing_code`
+  asks for it (see below): `install(:logger)` returns
+  `{:error, {:already_present, :logger, vsn}}`. OTP's and Elixir's apps are
+  never replaced, whatever the mode. Apps are matched by
   name and exact version: a build made against `nerves_ssh` 1.3.3 is
   refused on a device with 1.3.2 (`NO  built against nerves_ssh 1.3.3,
   device has 1.3.2`).
@@ -486,6 +490,93 @@ signer refuses the old bundle (its batch is of the retired shape, and it
 already holds an `offline.json`). The root this library ships (version 2) has
 an `offline` role.
 
+## Replacing a firmware app
+
+A firmware often has slimmed beams: `strip_beams` removes `Docs` and `Dbgi`,
+and a tree shaker removes functions nothing calls. To get docs, debug info
+or a removed function back without a firmware update, set
+`replace_existing_code`. `install/2` then replaces a requested app the
+firmware has with the portal build of the **same version**: it stops the
+app, drops its firmware modules, loads the verified build and starts the
+app again.
+
+```elixir
+# firmware config
+config :precompiled, :device, replace_existing_code: :stripped_only
+
+# per call; the call wins over the config
+Precompiled.install(:circuits_gpio, replace_existing_code: :yes)
+```
+
+| Value | A requested app the firmware has is replaced when |
+| --- | --- |
+| `:no` (default) | never: `{:error, {:already_present, app, vsn}}` |
+| `:yes` | always |
+| `:stripped_only` | the firmware copy is a reduced copy of the build (missing `Dbgi` or `Docs`, or tree-shaken: fewer exports or missing modules), with at least one such module |
+| `:missing_docs` | the firmware copy is a reduced copy and a module lacks the `Docs` chunk the build's module has |
+| `:missing_debug` | the firmware copy is a reduced copy and a module lacks the `Dbgi` chunk the build's module has (a `Dbgi` chunk with no debug info counts as missing) |
+
+Any other value is `{:error, {:bad_option, :replace_existing_code}}`.
+`Precompiled.mix_install/2` reads the same config and takes the same option.
+
+- Only requested apps are replaced, never closure members, and only at the
+  firmware's own version. Another version is `{:already_present, app, vsn}`.
+- `allow:` still applies.
+- A module whose code differs without being a reduced copy (another fork,
+  another compile) is `{:error, {:code_differs, app, mod}}`. Only `:yes`
+  replaces it.
+- When a selective mode finds nothing to add, the app is kept and the call
+  goes on: `recon 2.5.6  KEEP  firmware copy already has what the build has`.
+- Never replaced: OTP's apps, Elixir's apps, the apps this library runs
+  on or reads (itself, its runtime closure, `castore`,
+  `nerves_runtime`, `nerves_time`), and the app the call runs in or whose
+  code the calling process runs:
+  `{:error, {:replace_protected, app, :otp | :elixir | :installer | :caller}}`.
+  `mix_install/2` skips such a firmware dep, as without the option, but
+  for the `:caller` one, which it refuses too.
+- A call with `dry_run: true` shows what each app would do.
+- `force:` is not an option of `install/2`: an app whose code runs in a
+  process outside the app is `{:error, {:in_use, mod, pids}}`. Stop those
+  processes and call again. `mix_install/2` accepts Mix's `force:` and
+  ignores it.
+- An Erlang package has no `Docs` chunk in any build, so a replace gives it
+  debug info only. `IEx.break!` works on Elixir modules only.
+
+A replace prints `REPLACED` and a `WARN` line for each consequence that
+applies:
+
+- **NIF resources.** A handle opened before the replace (a `Circuits.GPIO`
+  line, a Rustler resource) raises `ArgumentError` on every use, `close/1`
+  too, which does not free it. Close such handles before the replace, or
+  afterwards restart their holders (or drop the handles and garbage-collect)
+  to free them. New handles work.
+- **Funs of the old code.** `code changed: funs of the old code held
+  elsewhere may fail` (telemetry handlers, Logger filters, ETS, GenServer
+  state), when the new code differs from the old.
+- **Downtime.** The app is stopped while it is swapped, and the state of its
+  processes is lost.
+- **Running dependents.** Firmware apps that depend on it keep running and
+  are named in a `WARN` line. They are not restarted.
+- **Dropped modules.** Under `:yes`, a firmware module the build does not
+  have is dropped and named on the `REPLACED` line. The firmware's ebin
+  stays on the code path, so in interactive mode the module loads again
+  from the firmware on its next use; in embedded mode a call to it raises
+  `UndefinedFunctionError`.
+
+The app restarts with the start type it had, and only if it ran.
+
+A failure while swapping restores the firmware code and returns
+`{:error, {:replace_failed, app, why}}`. When the restore fails too, the
+result is `{:error, {:restore_failed, app, why}}` and the output says
+`reboot to restore the firmware code`.
+
+`Precompiled.uninstall(app)` of a replaced app restores the firmware code,
+with the same in-use check (and its `force:`); `remove: true` deletes the
+store entry. Installed apps that need it keep running: the restore brings
+back the same version, so `cascade:` has no meaning here. Nothing is restored at boot: a reboot brings back the firmware
+code, and the store keeps the build as a cache, so a second replace needs no
+download. Restarting the dependents is not offered.
+
 ## Trust and CA certificates
 
 The device checks the same signed chain as the host: see
@@ -494,8 +585,9 @@ The device checks the same signed chain as the host: see
 
 ## Not supported
 
-- **Hot upgrades.** An app that is present is refused, never replaced:
-  no appups and no `code_change`.
+- **Hot upgrades.** An app that is present is replaced only by the build of
+  the same version, and only with `replace_existing_code`. Another version
+  is refused: no appups and no `code_change`.
 - **Surviving a firmware update.** Nothing is loaded at boot anyway. After
   an update a cached build is used only when it still matches the new
   firmware; the firmware itself should include what it needs.

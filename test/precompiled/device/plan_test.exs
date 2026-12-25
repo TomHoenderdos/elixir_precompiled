@@ -216,6 +216,39 @@ defmodule Precompiled.Device.PlanTest do
              Plan.build([{:recon, nil}], ours, manifest: m)
   end
 
+  test "a selected firmware app plans at its version with role :replacement" do
+    m = manifests(%{"recon" => manifest(%{"2.5.6" => [build()]})})
+    ctx = ctx(env: env(present: %{recon: "2.5.6"}), replace: MapSet.new([:recon]))
+
+    assert {:ok, %{installs: [%{app: :recon, version: "2.5.6", role: :replacement}]}} =
+             Plan.build([{:recon, "2.5.6"}], ctx, manifest: m)
+  end
+
+  test "a closure member the firmware has is never replaced" do
+    m =
+      manifests(%{
+        "poller" => manifest(%{"1.2.0" => [build(run_id: "p", deps: @tel)]}),
+        "telemetry" => manifest(%{"1.3.0" => [build(run_id: "t", checksum: "tsum")]})
+      })
+
+    base = [
+      env: env(present: %{telemetry: "1.3.0"}),
+      app_spec: spec(%{"p" => [:kernel, :telemetry]}),
+      replace: MapSet.new([:telemetry])
+    ]
+
+    assert {:ok, %{installs: [%{app: :poller, role: :requested}]}} =
+             Plan.build([{:poller, nil}], ctx(base), manifest: m)
+  end
+
+  test "without ctx.replace a firmware app is still already_present" do
+    m = manifests(%{"recon" => manifest(%{"2.5.6" => [build()]})})
+    ctx = ctx(env: env(present: %{recon: "2.5.6"}))
+
+    assert {:error, {:already_present, :recon, "2.5.6"}} =
+             Plan.build([{:recon, "2.5.6"}], ctx, manifest: m)
+  end
+
   test "our own loaded app counts even when the device was read before it was loaded" do
     m = manifests(%{"recon" => manifest(%{"2.5.6" => [build()]})})
     ours = ctx(active: %{recon: "2.5.6"})

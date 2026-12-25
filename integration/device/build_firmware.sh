@@ -6,7 +6,10 @@
 # Builds the qemu_aarch64 test firmware inside the worker image, which has the
 # Elixir, OTP, nerves_bootstrap and fwup the system needs. Needs
 # DEVICE_TEST_PUBKEY (the public key nerves_ssh accepts). EMBEDDED=1 builds a
-# firmware that boots with -mode embedded.
+# firmware that boots with -mode embedded. MIX_ENV (default dev) picks the
+# firmware's env: prod strips every beam, dev keeps Docs. DEVICE_FIXTURE=replace
+# adds the replace suite's apps and prober; DEVICE_SHAKE=Mod.fun/arity leaves
+# Mod tree-shaken in the release (README.md, "Replace scenarios").
 #
 # The image (ncc-worker:local, override with DEVICE_TEST_IMAGE) is built
 # locally from the portal repository; it is not published.
@@ -44,7 +47,9 @@ docker run --rm --user "$(id -u):$(id -g)" \
   -e HOME=/src/integration/device/_qemu/home \
   -e MIX_HOME=/home/nerves/.mix \
   -e HEX_HOME=/src/integration/device/_qemu/home/.hex \
-  -e MIX_TARGET="$target" -e DEVICE_TEST_PUBKEY -e EMBEDDED="${EMBEDDED:-}" \
+  -e MIX_TARGET="$target" -e MIX_ENV="${MIX_ENV:-dev}" -e DEVICE_TEST_PUBKEY \
+  -e EMBEDDED="${EMBEDDED:-}" -e DEVICE_FIXTURE="${DEVICE_FIXTURE:-}" \
+  -e DEVICE_SHAKE="${DEVICE_SHAKE:-}" \
   ${site_args[@]+"${site_args[@]}"} \
   -v "$repo:/src" -w /src/integration/device/fixture \
   --entrypoint sh "$image" -c 'mix deps.get && mix firmware'

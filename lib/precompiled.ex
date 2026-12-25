@@ -26,8 +26,9 @@ defmodule Precompiled do
   and the loaded apps as they were. The store is a cache and may change
   before a later step fails: least recently used entries can be evicted
   for room, and builds that verified and were committed stay in it,
-  unloaded, for a later call. Nothing is compiled, nothing unsigned is
-  loaded, and nothing already present is replaced.
+  unloaded, for a later call. Nothing is compiled and nothing unsigned is
+  loaded. An app the firmware has is replaced only when you ask for it with
+  `replace_existing_code`, and only by the build of the same version.
 
   It is available by default. Nothing runs on its own: only someone with a
   shell on the device calls it. The files stay in the store across reboots
@@ -66,6 +67,7 @@ defmodule Precompiled do
   | `:dir` | `/data/precompiled` | The store. Its trust state lives in `DIR/.trust`: a call with another `:dir` gets its own trust state (root chain and sequence floors), starting again from the shipped root. |
   | `:start` | `true` | Start the installed apps (`:temporary`) after loading them. |
   | `:closure` | `true` | Install absent runtime dependencies. An optional one (in the `.app`'s `optional_applications` or marked optional in the build's `declared`) is installed only when it is in the request, as in `install([:axon, :kino])`; otherwise the build installs without it and a line names it, and a build locked without it is preferred. `false` refuses with `{:needs, [...]}` instead. |
+  | `:replace_existing_code` | `:no` | Replace a requested app the firmware has with the portal build of the same version: `:no`, `:yes`, `:stripped_only`, `:missing_docs` or `:missing_debug` (see "Replacing a firmware app" in the device guide). A call value wins over the firmware's config. Any other value is `{:bad_option, :replace_existing_code}`. |
   | `:max_closure`, `:max_bytes` | 25, 64 MB | Bounds on the apps of one call and on the store's size. |
   | `:max_document_bytes` | 32 MB | Bound on the store's document cache (see Cache), counted apart from `:max_bytes`, so the store can take both; `0` keeps no documents. |
   | `:dry_run` | `false` | Select and plan, verify the trust chain, fetch the manifests and `.app` files only. Returns the plan, whose `transfer` says what it fetched and reused. It writes no entry, staging dir, document or eviction: only the trust state in `DIR/.trust`, and the store dir and its marker when they do not exist yet. |
@@ -96,8 +98,8 @@ defmodule Precompiled do
   Both are read from the firmware's config only: a call can neither pass,
   widen nor clear them. The same config may set the defaults of `source`,
   `content`, `root`, `cacerts_path`, `deadline_seconds`, `dir`,
-  `max_bytes`, `max_document_bytes`, `max_closure`, `start`, `closure` and
-  `quiet`; any other key there is ignored.
+  `max_bytes`, `max_document_bytes`, `max_closure`, `start`, `closure`,
+  `replace_existing_code` and `quiet`; any other key there is ignored.
 
   An online call does not wait for NTP: it goes ahead with the clock as it
   is, and the batch's own time checks (expiry, a future issue time, a
@@ -129,7 +131,21 @@ defmodule Precompiled do
         got furthest;
       * `{:needs, [{app, vsn}]}`, with `closure: false`;
       * `{:not_allowed, app}`;
-      * `{:already_present, app, vsn}`;
+      * `{:already_present, app, vsn}`, the firmware has it and the mode does
+        not replace it (or the version asked for is not the firmware's);
+      * `{:replace_protected, app, :otp | :elixir | :installer | :caller}`, an
+        app that is never replaced: OTP's, Elixir's, one this library runs
+        on or reads (itself, its runtime closure, `castore`,
+        `nerves_runtime`, `nerves_time`), or the one the call runs in or
+        whose code the calling process runs;
+      * `{:code_differs, app, mod}`, a selective mode found a firmware
+        module whose code differs without being a reduced copy of the
+        build's (only `:yes` replaces it);
+      * `{:replace_failed, app, why}`, the replace was refused before its
+        swap, or the swap failed and was undone: the firmware code is in
+        place;
+      * `{:restore_failed, app, why}`, the restore failed too: reboot to
+        restore the firmware code;
       * `{:module_loaded | :module_conflict, mod, path}`;
       * `{:noexec, mount}`;
       * `{:conflict, app, [vsn]}`, two versions of one app in one call;
@@ -179,6 +195,7 @@ defmodule Precompiled do
   alias Precompiled.Device.Outcome
   alias Precompiled.Device.Output
   alias Precompiled.Device.Plan
+  alias Precompiled.Device.Replace
   alias Precompiled.Device.Rules
   alias Precompiled.Device.Source
   alias Precompiled.Device.Store
@@ -195,7 +212,8 @@ defmodule Precompiled do
     max_document_bytes: 32 * 1_048_576,
     dry_run: false,
     quiet: false,
-    lock_retries: 60
+    lock_retries: 60,
+    replace_existing_code: :no
   ]
   @common_keys [:dir, :quiet]
   @install_keys @common_keys ++
@@ -210,6 +228,7 @@ defmodule Precompiled do
                     :max_bytes,
                     :max_document_bytes,
                     :dry_run,
+                    :replace_existing_code,
                     :report
                   ]
   # Test seams: they replace the device facts and the clock check, so a
@@ -297,8 +316,8 @@ defmodule Precompiled do
 
     * A dep the device has, in its firmware or installed earlier in this
       VM, is skipped when its version meets the requirement (any version
-      when none is given). Another version raises: nothing present is
-      replaced. OTP's versions read as OTP shortens them (`10.4` is
+      when none is given). Another version raises, unless
+      `replace_existing_code` replaces the dep at the firmware's version. OTP's versions read as OTP shortens them (`10.4` is
       `10.4.0`); a four-part one (`11.7.8.1`) is checked against no
       requirement.
     * Everything else installs in one `install/2` call, so its closure,
@@ -336,8 +355,12 @@ defmodule Precompiled do
   `:dir`, `:quiet`, ...), except `:dry_run`, `:report` and `:start`, which
   raise. The firmware's `:device` config applies as for `install/2`, but
   for its `start` default: `start_applications:` decides, as in
-  `Mix.install/2`. A call refused before it installs records that no
-  install ran, as `install/2` does, for `report/1`.
+  `Mix.install/2`. `replace_existing_code:` works as for `install/2`, from
+  the call or the config, but a firmware dep of OTP or Elixir, or one this
+  library runs on or reads, stays skipped instead of refused; a replaced
+  dep keeps the run state and start type it had. `force:` is accepted and
+  ignored. A call refused before it installs records that no install ran,
+  as `install/2` does, for `report/1`.
   """
   @spec mix_install([term()], keyword()) :: :ok
   def mix_install(deps, opts \\ []) do
@@ -392,6 +415,7 @@ defmodule Precompiled do
     installed = installed_apps()
 
     with {:ok, absent, skipped} <- MixInstall.present(deps, installed, env.present),
+         {:ok, absent, skipped} <- mix_replacing(absent, skipped, env, installed, merged),
          :ok <- config_ok(mix.config, installed, env),
          {:ok, config} <- install_config(absent, merged) do
       if is_function(merged[:before_put], 0), do: merged[:before_put].()
@@ -405,11 +429,36 @@ defmodule Precompiled do
       opts = Keyword.put(merged, :start, call_starts?)
 
       with {:ok, installed} <- locked_absent(absent, config, opts) do
-        ours = if call_starts?, do: [], else: Enum.map(installed, & &1.app) -- not_started
+        ours = if call_starts?, do: [], else: started_after(installed) -- not_started
         {:ok, ours ++ for({d, _vsn, _where} <- skipped, d.start?, do: d.app)}
       end
     else
       {:error, _} = error -> {:refused, error}
+    end
+  end
+
+  # A replacement keeps the run state and start type it had.
+  defp started_after(installed), do: for(i <- installed, i.role != :replacement, do: i.app)
+
+  # A firmware dep the mode replaces is installed (pinned to the firmware's
+  # version) instead of skipped; install/2's own path then replaces it. An
+  # app of OTP, Elixir or the installer stays skipped, as before the option.
+  defp mix_replacing(absent, skipped, env, installed, merged) do
+    mode = merged[:replace_existing_code]
+
+    firmware =
+      for {dep, _vsn, :firmware} = s <- skipped,
+          mode == :no or Replace.protected(dep.app, self()) in [nil, :caller],
+          do: {s, {dep.app, dep.req}}
+
+    case Replace.select(Enum.map(firmware, &elem(&1, 1)), env, installed, mode, self()) do
+      {:ok, %{replace: replace}} ->
+        moved = for {{dep, _, _} = s, _} <- firmware, fw = replace[dep.app], do: {s, fw}
+        pinned = for {{dep, _, _}, fw} <- moved, do: %{dep | req: fw.vsn}
+        {:ok, absent ++ pinned, skipped -- Enum.map(moved, &elem(&1, 0))}
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -547,6 +596,13 @@ defmodule Precompiled do
   need it, unless `cascade: true` (which unloads them first). Refuses
   `{:in_use, mod, pids}` while other processes run its code, unless
   `force: true`.
+
+  An app that replaced a firmware app is restored instead: its store
+  modules are dropped and the firmware's code loads and starts again, with
+  the start type it had, and `remove: true` then deletes the store entry.
+  Installed apps that need it are not in the way (the same version comes
+  back), so `cascade:` has no meaning there.
+  Nothing restores it at boot: a reboot brings the firmware code back.
 
   "In use" means code: processes running the app's modules, as
   `:code.soft_purge/1` sees them. Data is not detected: an open NIF
@@ -885,6 +941,7 @@ defmodule Precompiled do
     :lock_retries
   ]
   @optional [
+    :replace_existing_code,
     :report,
     :clock_synchronized?,
     :allow,
@@ -904,6 +961,9 @@ defmodule Precompiled do
   end
 
   defp ok?(key, v) when key in [:start, :closure, :dry_run, :quiet], do: is_boolean(v)
+
+  defp ok?(:replace_existing_code, v), do: v in Replace.modes()
+
   defp ok?(:dir, v), do: is_binary(v)
   defp ok?(:max_closure, v), do: is_integer(v) and v > 0
 
@@ -1027,42 +1087,148 @@ defmodule Precompiled do
   defp plan_and_install(requests, env, config, opts, memo) do
     entries = Store.list(config.dir)
     active = active(entries)
+    mode = opts[:replace_existing_code]
 
     record = fn facts ->
-      facts = Map.merge(facts, %{env: env, transfer: Transfer.totals(config.transfer)})
+      {ok?, facts} = Map.pop(facts, :ok?, false)
+
+      facts =
+        Map.merge(facts, %{
+          env: env,
+          transfer: Transfer.totals(config.transfer),
+          replacements: replacements(memo, requests, ok?)
+        })
+
       record(config.dir, opts, facts)
     end
 
-    with :ok <- not_present(requests, env, active) |> refused_early(opts) do
-      result =
-        with {:ok, batch} <-
-               config
-               |> Source.batch()
-               |> clock_refusal(config, opts)
-               |> refused(requests, record) do
-          config = Source.with_batch(config, batch)
-          ctx = ctx(env, config, batch, entries, active, memo, opts)
-          listed = listed(batch)
-          record = fn facts -> record.(Map.update(facts, :listed, listed, &(listed ++ &1))) end
+    with {:ok, selection} <- select(requests, env, active, mode, opts),
+         :ok <-
+           not_present(selection.requests, env, active, selection.replace) |> refused_early(opts) do
+      for app <- selection.kept, vsn = env.present[app].vsn do
+        selected(memo, app, vsn, mode, :keep)
+        say(opts, keep_line("#{app} #{vsn}"))
+      end
 
-          state = %{
-            env: env,
-            config: config,
-            batch: batch,
-            active: active,
-            opts: opts,
-            memo: memo,
-            lib_roots: ctx.lib_roots
-          }
+      for {app, fw} <- selection.replace, do: selected(memo, app, fw.vsn, mode, :replace)
 
-          planned(requests, ctx, state, record)
+      if selection.requests == [] do
+        all_kept(selection, env, config, opts, record, memo)
+      else
+        asked(selection, env, config, entries, active, memo, opts, record)
+      end
+    end
+  end
+
+  # Every request a firmware app with nothing to gain: the source is not asked.
+  defp all_kept(selection, env, config, opts, record, memo) do
+    if opts[:dry_run] do
+      present = for app <- selection.kept, do: {app, env.present[app].vsn}
+      plan = %Precompiled.Plan{present: present, transfer: Transfer.totals(config.transfer)}
+      dry_run(plan, env, opts, memo)
+    else
+      record.(%{lines: [], ok?: true})
+      {:ok, []}
+    end
+  end
+
+  defp asked(selection, env, config, entries, active, memo, opts, record) do
+    requests = selection.requests
+
+    result =
+      with {:ok, batch} <-
+             config
+             |> Source.batch()
+             |> clock_refusal(config, opts)
+             |> refused(requests, record) do
+        config = Source.with_batch(config, batch)
+        ctx = ctx(env, config, batch, entries, active, memo, opts, selection.replace)
+        listed = listed(batch)
+        record = fn facts -> record.(Map.update(facts, :listed, listed, &(listed ++ &1))) end
+
+        state = %{
+          env: env,
+          config: config,
+          batch: batch,
+          active: active,
+          opts: opts,
+          memo: memo,
+          lib_roots: ctx.lib_roots,
+          replace: selection.replace,
+          kept: selection.kept
+        }
+
+        planned(requests, ctx, state, record)
+      end
+
+    # What the call fetched and what the store gave it instead, once the
+    # source was asked, whatever it answered; a bundle counts nothing.
+    if config.transfer, do: say(opts, Output.transfer(Transfer.totals(config.transfer)))
+    result
+  end
+
+  defp select(requests, env, active, mode, opts) do
+    case Replace.select(requests, env, active, mode, self()) do
+      {:ok, selection} -> {:ok, selection}
+      error -> refused_early(error, opts)
+    end
+  end
+
+  # Each selected app's verdict, for the report document, in the run's table.
+  defp selected(memo, app, vsn, mode, verdict) do
+    r = %{app: app, version: vsn, mode: mode, verdict: verdict, classes: %{}}
+    :ets.insert(memo, {{:replacement, app}, r})
+  end
+
+  # A replace verdict of a call that failed did not replace: restored, or never swapped.
+  defp replacements(memo, requests, ok?) do
+    for {app, _req} <- requests, [{_, r}] <- [:ets.lookup(memo, {:replacement, app})] do
+      if not ok? and r.verdict == :replace, do: %{r | verdict: :failed}, else: r
+    end
+  end
+
+  defp selected(memo),
+    do: for({_, r} <- :ets.match_object(memo, {{:replacement, :_}, :_}), do: r) |> Enum.sort()
+
+  # The decision once the classes are known: :keep, :replace or :refused.
+  defp decided(memo, app, verdict, classes) do
+    case :ets.lookup(memo, {:replacement, app}) do
+      [{key, r}] -> :ets.insert(memo, {key, %{r | verdict: verdict, classes: counts(classes)}})
+      [] -> true
+    end
+  end
+
+  defp counts(classes) do
+    for {class, n} <- classes |> Map.values() |> Enum.frequencies(),
+        into: %{},
+        do: {Atom.to_string(class), n}
+  end
+
+  defp keep_line(name_vsn),
+    do: Output.line(name_vsn, "KEEP", "firmware copy already has what the build has")
+
+  # A firmware module the build's .app does not list: a selective mode
+  # refuses before anything is downloaded.
+  defp listed_ok(plan, state) do
+    Enum.find_value(plan.installs, :ok, fn
+      %{role: :replacement, app: app, build: build} ->
+        names =
+          for %{"path" => path} <- build["ebin"] || [],
+              is_binary(path) and String.ends_with?(path, ".beam"),
+              do: Path.basename(path, ".beam")
+
+        case Replace.listed(state.opts[:replace_existing_code], app, state.replace[app], names) do
+          :ok ->
+            nil
+
+          error ->
+            decided(state.memo, app, :refused, %{})
+            error
         end
 
-      # What the call fetched and what the store gave it instead, once the
-      # source was asked, whatever it answered; a bundle counts nothing.
-      if config.transfer, do: say(opts, Output.transfer(Transfer.totals(config.transfer)))
-      result
-    end
+      _install ->
+        nil
+    end)
   end
 
   defp planned(requests, ctx, %{config: config, batch: batch, opts: opts} = state, record) do
@@ -1073,16 +1239,20 @@ defmodule Precompiled do
       allow: Keyword.get(device_config(), :allow)
     ]
 
-    case Plan.build_coded(requests, ctx, plan_opts) do
-      {:ok, plan} ->
-        for i <- plan.installs, do: say(opts, plan_line(i))
-        for w <- plan.warnings, do: say(opts, Output.line("", "WARN", w))
-        for {app, dep} <- plan.skipped, do: say(opts, Output.skipped_optional(app, dep))
+    with {:ok, plan} <- Plan.build_coded(requests, ctx, plan_opts),
+         :ok <- listed_ok(plan, state) do
+      for i <- plan.installs, do: say(opts, plan_line(i))
+      for w <- plan.warnings, do: say(opts, Output.line("", "WARN", w))
+      for {app, dep} <- plan.skipped, do: say(opts, Output.skipped_optional(app, dep))
 
-        if opts[:dry_run],
-          do: dry_run(%{plan | transfer: Transfer.totals(config.transfer)}, state.env, opts),
-          else: plan |> apply_plan(state) |> applied(plan, ctx.systems, record)
-
+      if opts[:dry_run] do
+        kept = for app <- state.kept, do: {app, state.env.present[app].vsn}
+        plan = %{plan | present: plan.present ++ kept, transfer: Transfer.totals(config.transfer)}
+        dry_run(plan, state.env, opts, state.memo)
+      else
+        plan |> apply_plan(state) |> applied(plan, ctx.systems, record, state.memo)
+      end
+    else
       {:error, {:no_build, name, reason, version}} ->
         record.(%{lines: Outcome.missed(name, reason, version), systems: ctx.systems})
         {:error, {:no_build, name, reason.text}}
@@ -1131,8 +1301,35 @@ defmodule Precompiled do
 
   defp refused(result, _requests, _record), do: result
 
-  defp applied(result, plan, systems, record) do
-    {lines, lock} = Outcome.applied(plan.installs, result)
+  # A kept or refused replacement has no line: its verdict is in replacements.
+  defp applied({:error, why} = result, plan, systems, record, memo) do
+    if replace_refused?(why),
+      do: record.(%{lines: [], systems: systems}),
+      else: applied_lines(result, plan, systems, record, memo)
+
+    result
+  end
+
+  defp applied(result, plan, systems, record, memo),
+    do: applied_lines(result, plan, systems, record, memo)
+
+  # Refused before its swap changed anything, so no build was at fault.
+  defp replace_refused?({:code_differs, _app, _mod}), do: true
+  defp replace_refused?({:in_use, _mod, _pids}), do: true
+  defp replace_refused?({:replace_failed, _app, {:no_firmware_file, _mod}}), do: true
+  defp replace_refused?({:replace_failed, _app, {:kept_load_failed, _mod, _why}}), do: true
+  defp replace_refused?(_why), do: false
+
+  defp applied_lines(result, plan, systems, record, memo) do
+    installs =
+      Enum.reject(plan.installs, fn i ->
+        match?(
+          [{_, %{verdict: v}}] when v in [:keep, :refused],
+          :ets.lookup(memo, {:replacement, i.app})
+        )
+      end)
+
+    {lines, lock} = Outcome.applied(installs, result)
     targets = for i <- plan.installs, is_binary(i.target), uniq: true, do: i.target
 
     # The planned builds' own dependencies are names the source lists too.
@@ -1142,7 +1339,15 @@ defmodule Precompiled do
           name <- Map.keys(deps),
           do: name
 
-    record.(%{lines: lines, lock: lock, systems: systems, targets: targets, listed: deps})
+    record.(%{
+      lines: lines,
+      lock: lock,
+      systems: systems,
+      targets: targets,
+      listed: deps,
+      ok?: match?({:ok, _}, result)
+    })
+
     result
   end
 
@@ -1156,17 +1361,21 @@ defmodule Precompiled do
 
   # A requested app the device has, and that this library did not load,
   # is refused before anything is fetched.
-  defp not_present(requests, env, active) do
+  defp not_present(requests, env, active, replace) do
     Enum.find_value(requests, :ok, fn {app, _req} ->
       case {active[app], env.present[app]} do
-        {nil, %{vsn: vsn}} -> {:error, {:already_present, app, vsn}}
-        _ -> nil
+        {nil, %{vsn: vsn}} ->
+          if not Map.has_key?(replace, app), do: {:error, {:already_present, app, vsn}}
+
+        _ ->
+          nil
       end
     end)
   end
 
-  defp ctx(env, config, batch, entries, active, memo, opts) do
+  defp ctx(env, config, batch, entries, active, memo, opts, replace) do
     %{
+      replace: MapSet.new(Map.keys(replace)),
       env: env,
       app_spec:
         Source.app_spec_fun(config,
@@ -1204,14 +1413,14 @@ defmodule Precompiled do
 
   ## Dry run
 
-  defp dry_run(plan, env, opts) do
+  defp dry_run(plan, env, opts, memo) do
     case opts[:report] do
       nil -> {:ok, plan}
-      path -> with :ok <- write_report(path, plan, env), do: {:ok, plan}
+      path -> with :ok <- write_report(path, plan, env, memo), do: {:ok, plan}
     end
   end
 
-  defp write_report(path, plan, env) do
+  defp write_report(path, plan, env, memo) do
     report = %{
       "format" => 1,
       "env" => %{
@@ -1229,7 +1438,8 @@ defmodule Precompiled do
         "installs" => Enum.map(plan.installs, &install_json/1),
         "present" => Enum.map(plan.present, fn {app, vsn} -> [Atom.to_string(app), vsn] end),
         "warnings" => plan.warnings,
-        "bytes" => plan.bytes
+        "bytes" => plan.bytes,
+        "replacements" => Enum.map(selected(memo), &selected_json/1)
       }
     }
 
@@ -1239,11 +1449,21 @@ defmodule Precompiled do
     end
   end
 
+  # Each selected app's verdict before download: replace or keep.
+  defp selected_json(r) do
+    %{
+      "app" => Atom.to_string(r.app),
+      "version" => r.version,
+      "mode" => Atom.to_string(r.mode),
+      "verdict" => Atom.to_string(r.verdict)
+    }
+  end
+
   defp system_json({name, vsn}), do: %{"name" => name, "version" => vsn}
   defp system_json(nil), do: :null
 
   defp install_json(i) do
-    %{
+    json = %{
       "app" => Atom.to_string(i.app),
       "version" => i.version,
       "target" => i.target,
@@ -1251,6 +1471,9 @@ defmodule Precompiled do
       "bytes" => i.bytes,
       "manifest_sha256" => i.manifest.sha
     }
+
+    # The verdict before download; the classes need the build's beams.
+    if i.role == :replacement, do: Map.put(json, "verdict", "replace"), else: json
   end
 
   ## Stage, verify, commit, activate
@@ -1278,9 +1501,9 @@ defmodule Precompiled do
          # entries are victims, so this never touches what runs.
          :ok <- Store.evict(config.dir, victims),
          {:ok, placed} <- place_all(checked, state),
-         :ok <- verify_placed(placed, state),
+         {:ok, decided} <- verify_placed(placed, state),
          {:ok, committed} <- commit_all(placed, state),
-         {:ok, installed} <- activate_all(committed, state) do
+         {:ok, installed} <- activate_all(committed, decided, state) do
       for i <- installed, do: Store.touch(config.dir, i.app, i.version)
       ms = System.monotonic_time(:millisecond) - t0
       say(opts, summary_line(installed, ms))
@@ -1410,20 +1633,94 @@ defmodule Precompiled do
     end
   end
 
+  # Also decides each replacement from its verified beams: app =>
+  # {:replace, classes, firmware_only} or :keep. A kept build still
+  # commits, as cache.
   defp verify_placed(placed, state) do
-    Enum.find_value(placed, :ok, fn {install, {_kind, path}} ->
+    Enum.reduce_while(placed, {:ok, %{}}, fn {install, {_kind, path}}, {:ok, decided} ->
       with :ok <- elf(install, path, state.env.cpu),
            :ok <- libs(install, state),
-           :ok <- conflicts(install, path) do
-        nil
+           :ok <- conflicts(install, path, state),
+           {:ok, decided} <- decide(install, path, state, decided) do
+        {:cont, {:ok, decided}}
+      else
+        error -> {:halt, error}
       end
     end)
   end
 
-  defp conflicts(install, staging) do
-    case Loader.conflicts(install.app, install.version, Path.join(staging, "ebin")) do
+  defp conflicts(install, staging, state) do
+    ebin = Path.join(staging, "ebin")
+
+    result =
+      if install.role == :replacement,
+        do: Loader.replace_conflicts(install.app, ebin, state.replace[install.app].modules),
+        else: Loader.conflicts(install.app, install.version, ebin)
+
+    case result do
       :ok -> :ok
       {:error, why} -> {:error, reason(why)}
+    end
+  end
+
+  defp decide(%{role: :replacement, app: app} = install, path, state, decided) do
+    fw = state.replace[app]
+
+    with {:ok, beams} <- build_beams(install, path) do
+      classes = Replace.classify(fw, beams)
+
+      case Replace.verdict(state.opts[:replace_existing_code], app, classes, fw, beams) do
+        :replace ->
+          decided(state.memo, app, :replace, classes)
+          fw_only = for {mod, :differs} <- classes, not List.keymember?(beams, mod, 0), do: mod
+          {:ok, Map.put(decided, app, {:replace, classes, Enum.sort(fw_only)})}
+
+        :keep ->
+          decided(state.memo, app, :keep, classes)
+          say(state.opts, keep_line(name_vsn(install)))
+          {:ok, Map.put(decided, app, :keep)}
+
+        {:error, _} = error ->
+          decided(state.memo, app, :refused, classes)
+          error
+      end
+    end
+  end
+
+  defp decide(_install, _path, _state, decided), do: {:ok, decided}
+
+  # The build's beams, in its .app's order, each checked against the build.
+  defp build_beams(install, path) do
+    name = Atom.to_string(install.app)
+
+    with {:ok, bytes} <- verified(install, path, "ebin/#{name}.app"),
+         {:ok, props} <- parsed_app(bytes, name) do
+      Enum.reduce_while(props[:modules] || [], {:ok, []}, fn mod, {:ok, acc} ->
+        case verified(install, path, "ebin/#{mod}.beam") do
+          {:ok, bin} -> {:cont, {:ok, acc ++ [{mod, bin}]}}
+          error -> {:halt, error}
+        end
+      end)
+    end
+  end
+
+  defp parsed_app(bytes, name) do
+    case Source.parse_app(bytes, name) do
+      {:ok, props} -> {:ok, props}
+      _ -> {:error, {:fetch, name, "unreadable ebin/#{name}.app"}}
+    end
+  end
+
+  # A file of the build, read once and checked against its sha256 and size.
+  defp verified(install, path, rel) do
+    entry = Enum.find(install.build["ebin"] || [], &(&1["path"] == rel))
+
+    with %{"sha256" => sha, "size" => size} <- entry,
+         {:ok, bytes} <- File.read(Path.join(path, rel)),
+         true <- byte_size(bytes) == size and sha256(bytes) == sha do
+      {:ok, bytes}
+    else
+      _ -> {:error, {:fetch, Atom.to_string(install.app), "sha256 mismatch (#{rel})"}}
     end
   end
 
@@ -1508,13 +1805,15 @@ defmodule Precompiled do
   # half-done one is torn down with the rest (a deactivate with nothing
   # recorded does nothing). A rolled-back hit is only unloaded: its store
   # entry, verified before this call, is left as it was.
-  defp activate_all(committed, state) do
+  # A kept replacement is not activated.
+  defp activate_all(committed, decided, state) do
     result =
-      Enum.reduce_while(committed, {:ok, [], []}, fn {install, path, from_cache?},
-                                                     {:ok, done, out} ->
+      committed
+      |> Enum.reject(fn {install, _path, _cached?} -> decided[install.app] == :keep end)
+      |> Enum.reduce_while({:ok, [], []}, fn {install, path, from_cache?}, {:ok, done, out} ->
         done = done ++ [{install.app, path}]
 
-        case guarded(fn -> activate(install, path, from_cache?, state) end) do
+        case guarded(fn -> activate(install, path, from_cache?, decided, state) end) do
           {:ok, item} -> {:cont, {:ok, done, out ++ [item]}}
           {:error, why} -> {:halt, {:error, done, reason(why)}}
         end
@@ -1525,10 +1824,34 @@ defmodule Precompiled do
         {:ok, installed}
 
       {:error, done, why} ->
-        Loader.rollback(done)
+        rolled_back(done, why, state.opts)
         {:error, why}
     end
   end
+
+  # A replace whose own restore failed already tried it: not again.
+  defp rolled_back(done, why, opts) do
+    done =
+      case why do
+        {:restore_failed, app, inner} ->
+          say(opts, restore_failed_line(app, inner))
+          List.keydelete(done, app, 0)
+
+        _ ->
+          done
+      end
+
+    with {:error, failed} <- Loader.rollback(done) do
+      for {app, failure} <- failed do
+        inner = with {:restore_failed, _, inner} <- failure, do: inner
+        say(opts, restore_failed_line(app, inner))
+      end
+    end
+  end
+
+  defp restore_failed_line(app, why),
+    do:
+      "precompiled: #{app}: restore failed (#{inspect(why)}); reboot to restore the firmware code"
 
   defp guarded(fun) do
     fun.()
@@ -1538,7 +1861,38 @@ defmodule Precompiled do
     kind, why -> {:error, {:internal, Exception.format_banner(kind, why)}}
   end
 
-  defp activate(install, path, from_cache?, state) do
+  defp activate(%{role: :replacement} = install, path, from_cache?, decided, state) do
+    files = (install.build["ebin"] || []) ++ (install.build["priv"] || [])
+    {:replace, classes, fw_only} = decided[install.app]
+    mode = state.opts[:replace_existing_code]
+
+    with {:ok, app_items, all_items} <- app_compile_env(install, path),
+         {:ok, done} <-
+           Loader.replace(install.app, path,
+             files: files,
+             firmware: state.replace[install.app],
+             mode: mode,
+             classes: classes,
+             deferred: install.deferred_env ++ app_items,
+             config_fun: &CompileEnv.lookup/2,
+             matched_env: Rules.recorded_env(install.build) ++ all_items
+           ) do
+      name_vsn = name_vsn(install)
+      for w <- done.warnings, do: say(state.opts, Output.line(name_vsn, "WARN", w))
+      say(state.opts, Output.line(name_vsn, "REPLACED", replaced_detail(mode, classes, fw_only)))
+
+      for w <- consequences(done, mode, classes),
+          do: say(state.opts, Output.line(name_vsn, "WARN", w))
+
+      {:ok, installed_item(install, path, from_cache?, state)}
+    else
+      {:error, why} = error ->
+        if replace_refused?(why), do: decided(state.memo, install.app, :refused, classes)
+        error
+    end
+  end
+
+  defp activate(install, path, from_cache?, _decided, state) do
     # The priv files too: the loader re-hashes each one (a NIF's .so) just
     # before anything loads.
     files = (install.build["ebin"] || []) ++ (install.build["priv"] || [])
@@ -1559,20 +1913,52 @@ defmodule Precompiled do
       for w <- warnings, do: say(state.opts, Output.line(name_vsn(install), "WARN", w))
       detail = if from_cache?, do: "#{path} (cached)", else: path
       say(state.opts, Output.line(name_vsn(install), "OK", detail))
-
-      {:ok,
-       %Precompiled.Installed{
-         app: install.app,
-         version: install.version,
-         target: install.target,
-         path: path,
-         role: install.role,
-         bytes: install.bytes,
-         from_cache?: from_cache?,
-         loaded?: true,
-         batch_sequence: if(state.batch[:offline], do: nil, else: state.batch.sequence)
-       }}
+      {:ok, installed_item(install, path, from_cache?, state)}
     end
+  end
+
+  defp installed_item(install, path, from_cache?, state) do
+    %Precompiled.Installed{
+      app: install.app,
+      version: install.version,
+      target: install.target,
+      path: path,
+      role: install.role,
+      bytes: install.bytes,
+      from_cache?: from_cache?,
+      loaded?: true,
+      batch_sequence: if(state.batch[:offline], do: nil, else: state.batch.sequence)
+    }
+  end
+
+  # Spec 2.2: a firmware-only module (:yes) is dropped, and named.
+  defp replaced_detail(mode, classes, []), do: "#{mode}: #{Replace.summary(classes)}"
+
+  defp replaced_detail(mode, classes, fw_only),
+    do:
+      "#{replaced_detail(mode, classes, [])}; dropped #{Enum.map_join(fw_only, ", ", &inspect/1)}"
+
+  # Spec 5: what a replace can break that the client cannot detect.
+  defp consequences(done, mode, classes) do
+    nif =
+      if done.nif?,
+        do: [
+          "NIF: resources opened before the replace now raise ArgumentError; " <>
+            "restart their holders (or drop the handles and garbage-collect)"
+        ],
+        else: []
+
+    changed =
+      if mode == :yes or Enum.any?(classes, &match?({_, :shaken}, &1)),
+        do: ["code changed: funs of the old code held elsewhere may fail"],
+        else: []
+
+    dependents =
+      if done.dependents != [],
+        do: ["running dependents: #{Enum.join(done.dependents, ", ")}"],
+        else: []
+
+    nif ++ changed ++ dependents
   end
 
   # The compile_env the .app itself records, as the host checks it after
@@ -1582,12 +1968,9 @@ defmodule Precompiled do
   defp app_compile_env(install, path) do
     name = Atom.to_string(install.app)
     rel = "ebin/#{name}.app"
-    entry = Enum.find(install.build["ebin"] || [], &(&1["path"] == rel))
     loaded = for {app, _, _} <- Application.loaded_applications(), do: Atom.to_string(app)
 
-    with %{"sha256" => sha, "size" => size} <- entry,
-         {:ok, bytes} <- File.read(Path.join(path, rel)),
-         true <- byte_size(bytes) == size and sha256(bytes) == sha,
+    with {:ok, bytes} <- verified(install, path, rel),
          {:ok, props} <- Source.parse_app(bytes, name) do
       all = Match.compile_env_items(props)
       {:ok, for(%{"app" => a} = i <- all, a == name or a in loaded, do: i), all}
@@ -1608,6 +1991,7 @@ defmodule Precompiled do
     do: {:internal, "code path #{ebin}: #{inspect(why)}"}
 
   def reason({:bad_option, :files}), do: {:internal, "no file list for the loader"}
+  def reason({:replace_failed, app, why}), do: {:replace_failed, app, reason(why)}
   def reason(other), do: other
 
   ## Uninstall, under the store's lock
@@ -1627,10 +2011,13 @@ defmodule Precompiled do
   end
 
   # Other installs, loaded here, whose loaded .app (verified bytes, in
-  # memory) needs `app`.
+  # memory) needs `app`. A restore brings back the same version: none.
   defp dependants(app, entries, dir, opts, seen) do
+    restore? = Loader.replacement(app) != nil
+
     users =
       for e <- entries,
+          not restore?,
           e.app != app,
           loaded?(e),
           app in needed_apps(e.app),
@@ -1673,6 +2060,10 @@ defmodule Precompiled do
           say(opts, Output.line("#{app} #{e.version}", "NO", in_use_note(app)))
           error
 
+        {:error, {:restore_failed, _app, why}} = error ->
+          say(opts, restore_failed_line(app, why))
+          error
+
         error ->
           error
       end
@@ -1709,13 +2100,35 @@ defmodule Precompiled do
 
   defp role("requested"), do: :requested
   defp role("dependency"), do: :dependency
+  defp role("replacement"), do: :replacement
   defp role(_), do: nil
 
   defp list_line(i) do
     trust = if i.batch_sequence, do: "batch #{i.batch_sequence}", else: "offline"
-    state = if i.loaded?, do: "loaded", else: "cached"
-    Output.line("#{i.app} #{i.version}", "OK", "#{Output.kb(i.bytes)}, #{trust}, #{state}")
+
+    Output.line(
+      "#{i.app} #{i.version}",
+      "OK",
+      "#{Output.kb(i.bytes)}, #{trust}, #{list_state(i)}"
+    )
   end
+
+  defp list_state(%{loaded?: false}), do: "cached"
+
+  defp list_state(i) do
+    case Loader.replacement(i.app) do
+      %{mode: mode} -> "replaced (#{mode})"
+      nil -> "loaded"
+    end
+  end
+
+  defp plan_line(%{role: :replacement} = i),
+    do:
+      Output.line(
+        name_vsn(i),
+        "PLAN",
+        "#{i.target}, #{Output.kb(i.bytes)}, replaces firmware copy"
+      )
 
   defp plan_line(i),
     do: Output.line(name_vsn(i), "PLAN", "#{i.target}, #{Output.kb(i.bytes)}")
@@ -1737,7 +2150,8 @@ defmodule Precompiled do
       {:clock_unsynchronized, _} ->
         :ok
 
-      {:too_big, _needed, _free} ->
+      # The reboot line of a failed restore, too.
+      {tag, _, _} when tag in [:too_big, :restore_failed] ->
         :ok
 
       _ ->

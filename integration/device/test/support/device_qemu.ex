@@ -10,7 +10,9 @@ defmodule DeviceQemu do
 
   One guest at a time: its qemu pid lives in a process registered under
   this module's name, and `stop!/0` kills it. The guest's console goes to
-  `_qemu/qemu.log`.
+  `_qemu/qemu.log`. `DEVICE_TEST_MIX_ENV` (default `dev`) picks the
+  firmware `run_qemu.sh` boots, as `MIX_ENV` picked it for
+  `build_firmware.sh`; the harness's own `MIX_ENV` is `test`.
   """
 
   @here Path.expand("../..", __DIR__)
@@ -63,7 +65,8 @@ defmodule DeviceQemu do
       Port.open({:spawn_executable, "/bin/sh"}, [
         :binary,
         :exit_status,
-        args: ["-c", cmd, log, script | args]
+        args: ["-c", cmd, log, script | args],
+        env: [{~c"MIX_ENV", String.to_charlist(firmware_env())}]
       ])
 
     receive do
@@ -147,6 +150,10 @@ defmodule DeviceQemu do
 
   defp alive?(pid),
     do: match?({_, 0}, System.cmd("kill", ["-0", to_string(pid)], stderr_to_stdout: true))
+
+  @doc "The env of the firmware under test: `DEVICE_TEST_MIX_ENV`, default `dev`."
+  @spec firmware_env() :: String.t()
+  def firmware_env(), do: System.get_env("DEVICE_TEST_MIX_ENV", "dev")
 
   @doc "Whether the running guest was booted without a network."
   @spec offline?() :: boolean()

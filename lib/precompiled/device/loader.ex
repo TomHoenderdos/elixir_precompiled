@@ -8,8 +8,8 @@ defmodule Precompiled.Device.Loader do
   # section 6). Nothing here runs at boot: only an install or uninstall call
   # reaches it.
   #
-  # Serialization. activate/5, deactivate/3 and rollback/1 are safe only
-  # when every call runs under the store lock (Store.with_lock/2): the
+  # Serialization. activate/5, replace/3, deactivate/3 and rollback/1 are
+  # safe only when every call runs under the store lock (Store.with_lock/2): the
   # conflict checks, the record of what was loaded and the code path are
   # read and changed without any lock of their own.
   #
@@ -18,9 +18,17 @@ defmodule Precompiled.Device.Loader do
   # in-use check sees the same name. The release's own code always wins a
   # lookup.
   #
-  # Conflicts (6.2). Nothing is ever replaced: an app that is already
+  # Conflicts (6.2). activate/5 never replaces (replace/3 does): an app that is already
   # present, a module that is loaded, or a module the code path already
   # resolves is refused, both by conflicts/3 and again by activate/5.
+  #
+  # Replacement (replace_existing_code spec 4). replace/3 swaps a firmware
+  # app for its verified store build of the same version: decide with
+  # nothing changed, then stop, record, add_patha, drop, load, start with
+  # the old start type. Any failure after the decision restores the
+  # firmware copy (restore/3), as do deactivate/3 and rollback/1 for a
+  # replacement record. Never a load over a loaded module: a NIF would
+  # take its upgrade path. Lasts until reboot.
   #
   # Loading (6.3). The .app and every beam are read once and checked
   # against the build's file list (sha256 and size). The app is loaded from
@@ -60,6 +68,7 @@ defmodule Precompiled.Device.Loader do
   # until a forced uninstall.
 
   alias Precompiled.Device.Env
+  alias Precompiled.Device.Replace
   alias Precompiled.Device.Source
   alias Precompiled.Match
 
@@ -67,13 +76,24 @@ defmodule Precompiled.Device.Loader do
   # (opts[:matched_env]), set once the activation succeeded, for
   # matched_env/1. A record only this VM wrote, from the signed build and
   # its verified .app: never read back from the store's disk.
+  # A replacement adds what restore/3 needs: the firmware copy, the modules
+  # it dropped, the protocols it kept, the start type (nil: did not run)
+  # and env from before the swap, and the mode and classes for the report.
   @typep activation :: %{
-           ebin: Path.t(),
-           app?: boolean(),
-           modules: [module()],
-           started: [atom()],
-           env_loaded: [atom()],
-           matched_env: [map()] | nil
+           required(:kind) => :install | :replacement,
+           required(:ebin) => Path.t(),
+           required(:app?) => boolean(),
+           required(:modules) => [module()],
+           required(:started) => [atom()],
+           required(:env_loaded) => [atom()],
+           required(:matched_env) => [map()] | nil,
+           optional(:firmware) => Replace.firmware(),
+           optional(:dropped) => [module()],
+           optional(:kept) => [module()],
+           optional(:start_type) => :permanent | :transient | :temporary | nil,
+           optional(:env) => keyword(),
+           optional(:mode) => Replace.mode(),
+           optional(:classes) => %{module() => Replace.class()}
          }
 
   @doc "The config function for an install whose builds record no compile_env."
@@ -193,22 +213,21 @@ defmodule Precompiled.Device.Loader do
   # Everything after the code path changed: any error or raise tears down
   # what this call did.
   defp guarded(app, fun) do
-    result =
-      try do
-        fun.()
-      rescue
-        e -> {:error, {:internal, Exception.message(e)}}
-      catch
-        kind, why -> {:error, {:internal, Exception.format_banner(kind, why)}}
-      end
-
-    with {:error, _} <- result do
+    with {:error, _} = result <- safely(fun) do
       rec = record(app)
       _ = teardown(app, rec, true)
       _ = rec && stop_started(rec.started)
       _ = rec && unload_env_loaded(rec)
       result
     end
+  end
+
+  defp safely(fun) do
+    fun.()
+  rescue
+    e -> {:error, {:internal, Exception.message(e)}}
+  catch
+    kind, why -> {:error, {:internal, Exception.format_banner(kind, why)}}
   end
 
   ## Reading and checking
@@ -340,6 +359,7 @@ defmodule Precompiled.Device.Loader do
     else
       :ok =
         put_record(app, %{
+          kind: :install,
           ebin: ebin,
           app?: false,
           modules: modules,
@@ -484,46 +504,445 @@ defmodule Precompiled.Device.Loader do
   defp protocol_warnings(modules) do
     for mod <- modules,
         Code.ensure_loaded?(mod) and function_exported?(mod, :__impl__, 1),
-        proto <- [mod.__impl__(:protocol)],
-        consolidated?(proto) do
-      "#{inspect(proto)} impl for #{inspect(mod.__impl__(:for))} is not dispatched: " <>
+        proto = mod.__impl__(:protocol),
+        type = mod.__impl__(:for),
+        consolidated?(proto) and not listed?(proto, type) do
+      "#{inspect(proto)} impl for #{inspect(type)} is not dispatched: " <>
         "protocols are consolidated in this release"
     end
   end
 
   defp consolidated?(proto), do: Code.ensure_loaded?(proto) and Protocol.consolidated?(proto)
 
-  ## Deactivation
-
-  @spec deactivate(atom(), Path.t(), boolean()) ::
-          :ok | {:error, {:in_use, module(), [pid()]} | {:stop_failed, atom(), term()}}
-  def deactivate(app, path, force) do
-    ebin = Path.join(path, "ebin")
-
-    case record(app) do
-      %{ebin: ^ebin} = rec -> teardown(app, rec, force)
-      _ -> :ok
+  # A type the consolidation listed dispatches to its impl module by name.
+  defp listed?(proto, type) do
+    case proto.__protocol__(:impls) do
+      {:consolidated, types} -> type in types
+      _ -> false
     end
   end
 
-  @spec rollback([{atom(), Path.t()}]) :: :ok
-  def rollback(activated) do
-    for {app, path} <- Enum.reverse(activated) do
-      ebin = Path.join(path, "ebin")
+  ## Replacement
 
-      case record(app) do
-        %{ebin: ^ebin, started: started} = rec ->
-          with :ok <- teardown(app, rec, true) do
-            stop_started(started)
+  @doc false
+  # Every module of the staged .app the firmware app does not own
+  # (`fw_modules`) must be free, as for an install.
+  @spec replace_conflicts(atom(), Path.t(), [module()]) :: :ok | {:error, term()}
+  def replace_conflicts(app, ebin, fw_modules) do
+    with {:ok, bin} <- read(app, ebin, "#{app}.app"),
+         {:ok, props} <- parse_app(app, bin) do
+      foreign(props[:modules], fw_modules, nil)
+    end
+  end
+
+  defp foreign(modules, fw_modules, own_ebin),
+    do: Enum.find_value(modules -- fw_modules, :ok, &module_conflict(&1, own_ebin))
+
+  @doc false
+  # What this VM replaced `app` with, while it is replaced; nil otherwise.
+  @spec replacement(atom()) :: %{mode: Replace.mode(), classes: map(), lib_dir: Path.t()} | nil
+  def replacement(app) do
+    case record(app) do
+      %{kind: :replacement} = rec ->
+        %{mode: rec.mode, classes: rec.classes, lib_dir: rec.firmware.lib_dir}
+
+      _ ->
+        nil
+    end
+  end
+
+  @doc false
+  # Swaps the firmware copy of `app` for the verified build at `path`.
+  # opts: files and firmware (required), mode, classes, deferred,
+  # config_fun, matched_env; hook and inject are test seams.
+  @spec replace(atom(), Path.t(), keyword()) ::
+          {:ok, %{warnings: [String.t()], dependents: [atom()], nif?: boolean()}}
+          | {:error, term()}
+  def replace(app, path, opts) do
+    ebin = Path.join(path, "ebin")
+
+    with {:ok, files} <- files_opt(opts),
+         {:ok, fw} <- firmware_opt(app, opts),
+         :ok <- not_active(app),
+         {:ok, props, beams} <- read_verified(app, ebin, files),
+         :ok <- hook(opts, :verified),
+         {:ok, rec} <- decide(app, ebin, fw, props, opts),
+         :ok <- decided(app, opts) do
+      swap(app, rec, beams, props, opts)
+    end
+  end
+
+  defp firmware_opt(app, opts) do
+    case opts[:firmware] do
+      %{app: ^app, lib_dir: _, modules: mods, files: %{}, kept: kept} = fw
+      when is_list(mods) and is_list(kept) ->
+        {:ok, fw}
+
+      _ ->
+        {:error, {:bad_option, :firmware}}
+    end
+  end
+
+  # Step A: every check, and the snapshot, before anything changes.
+  defp decide(app, ebin, fw, props, opts) do
+    dropped = fw.modules -- fw.kept
+    loads = props[:modules] -- fw.kept
+
+    with :ok <- firmware_files(app, fw, dropped),
+         :ok <- foreign(props[:modules], fw.modules, ebin),
+         :ok <- path_free(ebin),
+         :ok <- in_use(app, Enum.uniq(dropped ++ loads)),
+         :ok <- load_kept(app, fw) do
+      {:ok,
+       %{
+         kind: :replacement,
+         ebin: ebin,
+         app?: false,
+         modules: loads,
+         started: [],
+         env_loaded: [],
+         matched_env: nil,
+         firmware: fw,
+         dropped: dropped,
+         kept: fw.kept,
+         start_type: start_type(app),
+         env: Application.get_all_env(app),
+         mode: Keyword.get(opts, :mode, :yes),
+         classes: Keyword.get(opts, :classes, %{})
+       }}
+    end
+  end
+
+  # The restore reloads every dropped module from its firmware file.
+  defp firmware_files(app, fw, dropped) do
+    case Enum.find(dropped, &(fw.files[&1] == nil)) do
+      nil -> :ok
+      mod -> {:error, {:replace_failed, app, {:no_firmware_file, mod}}}
+    end
+  end
+
+  # An unloaded kept protocol would otherwise autoload from the store's ebin.
+  defp load_kept(app, fw) do
+    Enum.reduce_while(fw.kept, :ok, fn mod, :ok ->
+      file = fw.files[mod]
+
+      with false <- :code.is_loaded(mod),
+           {:ok, bin} <- File.read(file),
+           {:module, ^mod} <- :code.load_binary(mod, file, bin) do
+        {:cont, :ok}
+      else
+        {:file, _} -> {:cont, :ok}
+        {:error, why} -> {:halt, {:error, {:replace_failed, app, {:kept_load_failed, mod, why}}}}
+      end
+    end)
+  end
+
+  defp path_free(ebin) do
+    if String.to_charlist(ebin) in :code.get_path(),
+      do: {:error, {:code_path, ebin, :already_present}},
+      else: :ok
+  end
+
+  # Stale old code that will not purge, then the stack scan.
+  defp in_use(app, mods) do
+    case Enum.find(mods, &(not :code.soft_purge(&1))) do
+      nil -> refuse_if_running(app, true, mods, false)
+      mod -> {:error, {:in_use, mod, old_code_pids(mod)}}
+    end
+  end
+
+  defp start_type(app) do
+    case List.keyfind(:application.info()[:started], app, 0) do
+      {^app, type} -> type
+      nil -> nil
+    end
+  end
+
+  # Step B. The record comes first, so a crash anywhere in it leaves what
+  # rollback/1 needs to restore.
+  defp swap(app, rec, beams, props, opts) do
+    :ok = put_record(app, rec)
+
+    case safely(fn -> swap_steps(app, rec, beams, props, opts) end) do
+      {:ok, _} = ok ->
+        ok
+
+      {:error, why} ->
+        rec = record(app)
+
+        case restore(app, rec, false) do
+          :ok ->
+            stop_started(rec.started)
             unload_env_loaded(rec)
-          end
+            {:error, {:replace_failed, app, why}}
+
+          {:error, {:restore_failed, _, again}} ->
+            {:error, {:restore_failed, app, again}}
+        end
+    end
+  end
+
+  defp swap_steps(app, rec, beams, props, opts) do
+    deferred = Keyword.get(opts, :deferred, [])
+    loads = Enum.filter(beams, fn {mod, _, _} -> mod in rec.modules end)
+
+    with :ok <- stop_app(app),
+         :ok <- stage(opts, :stopped),
+         :ok <- add_patha(rec.ebin),
+         :ok <- stage(opts, :path_added),
+         :ok <- Enum.each(rec.dropped, &drop/1),
+         :ok <- stage(opts, :dropped),
+         {:ok, nif?} <- load_fresh(loads, opts),
+         :ok <- stage(opts, :loaded),
+         :ok <- load_app(app, props),
+         :ok <- stage(opts, :app_loaded),
+         :ok <- Application.put_all_env([{app, rec.env}]),
+         :ok <- load_env_apps(app, deferred),
+         :ok <- deferred_env(app, deferred, Keyword.get(opts, :config_fun, &no_config/2)),
+         {:ok, started} <- start_with(app, rec.start_type) do
+      :ok = put_record(app, %{record(app) | started: started, matched_env: opts[:matched_env]})
+      {:ok, %{warnings: protocol_warnings(rec.modules), dependents: dependents(app), nif?: nif?}}
+    end
+  end
+
+  defp stage(opts, stage) do
+    :ok = hook(opts, stage)
+    inject(opts, stage)
+  end
+
+  # Test seam: opts[:inject] = {stage, why} fails the swap at `stage`; read
+  # only in this library's own test build. At :decided nothing changed yet.
+  if Mix.env() == :test do
+    defp inject(opts, stage) do
+      case opts[:inject] do
+        {^stage, why} -> {:error, why}
+        _ -> :ok
+      end
+    end
+
+    defp decided(app, opts) do
+      case stage(opts, :decided) do
+        :ok -> :ok
+        {:error, why} -> {:error, {:replace_failed, app, why}}
+      end
+    end
+
+    # opts[:inject] = {:window, fun}: fun.(mod, attempt) runs between the drop and the load.
+    defp window(opts, mod, attempt) do
+      case opts[:inject] do
+        {:window, fun} when is_function(fun, 2) ->
+          _ = fun.(mod, attempt)
+          :ok
 
         _ ->
           :ok
       end
     end
+  else
+    defp inject(_opts, _stage), do: :ok
+    defp window(_opts, _mod, _attempt), do: :ok
+    defp decided(_app, opts), do: stage(opts, :decided)
+  end
 
+  defp stop_app(app) do
+    case Application.stop(app) do
+      :ok -> unload(app)
+      {:error, {:not_started, ^app}} -> unload(app)
+      {:error, why} -> {:error, {:stop_failed, app, why}}
+    end
+  end
+
+  defp unload(app) do
+    case :application.unload(app) do
+      :ok -> :ok
+      {:error, {:not_loaded, ^app}} -> :ok
+      {:error, why} -> {:error, {:stop_failed, app, why}}
+    end
+  end
+
+  defp add_patha(ebin) do
+    if :code.add_patha(String.to_charlist(ebin)) == true,
+      do: :ok,
+      else: {:error, {:code_path, ebin, :bad_directory}}
+  end
+
+  defp drop(mod) do
+    _ = :code.purge(mod)
+    _ = :code.delete(mod)
+    _ = :code.purge(mod)
     :ok
+  end
+
+  # -on_load modules last; every load follows a drop of whatever loaded in the window.
+  defp load_fresh(beams, opts) do
+    {late, early} = Enum.split_with(beams, fn {mod, _, bin} -> on_load?(mod, bin) end)
+
+    result =
+      Enum.reduce_while(early ++ late, :ok, fn {mod, file, bin}, :ok ->
+        case load_dropped(mod, file, bin, opts, 1) do
+          :ok -> {:cont, :ok}
+          {:error, why} -> {:halt, {:error, {:on_load_failed, mod, why}}}
+        end
+      end)
+
+    with :ok <- result, do: {:ok, late != []}
+  end
+
+  # A few tries: each lost one means a caller autoloaded mod right after the drop.
+  @load_attempts 3
+
+  # Failed with mod loaded again: an autoload won the window, so drop it and load ours again.
+  defp load_dropped(mod, file, bin, opts, attempt) do
+    :ok = drop(mod)
+    :ok = window(opts, mod, attempt)
+
+    case :code.load_binary(mod, file, bin) do
+      {:module, ^mod} ->
+        :ok
+
+      {:error, why} ->
+        if attempt < @load_attempts and :code.is_loaded(mod) != false,
+          do: load_dropped(mod, file, bin, opts, attempt + 1),
+          else: {:error, why}
+    end
+  end
+
+  defp on_load?(mod, bin) do
+    case :erlang.prepare_loading(mod, bin) do
+      {:error, _} -> false
+      prepared -> :erlang.has_prepared_code_on_load(prepared)
+    end
+  end
+
+  defp start_with(_app, nil), do: {:ok, []}
+
+  defp start_with(app, type) do
+    case Application.ensure_all_started(app, type) do
+      {:ok, started} -> {:ok, started -- [app]}
+      {:error, why} -> {:error, {:start_failed, app, why}}
+    end
+  end
+
+  defp dependents(app) do
+    for {a, _, _} <- Application.started_applications(),
+        a != app,
+        app in (Application.spec(a, :applications) || []),
+        do: a
+  end
+
+  ## Restore (spec 4.2)
+
+  # check?: the in-use refusal of an uninstall without force. Once past
+  # it every purge is hard, so the app is never left without code.
+  defp restore(app, rec, check?) do
+    mods = Enum.filter(rec.modules, &ours?(&1, rec.ebin))
+
+    with :ok <- if(check?, do: in_use(app, mods), else: :ok) do
+      case safely(fn -> swap_back(app, rec, mods) end) do
+        :ok ->
+          _ = :persistent_term.erase({__MODULE__, app})
+          :ok
+
+        {:error, why} ->
+          {:error, {:restore_failed, app, why}}
+      end
+    end
+  end
+
+  # The path goes first, so an autoload in the window finds the firmware.
+  defp swap_back(app, rec, mods) do
+    with :ok <- stop_app(app) do
+      _ = :code.del_path(String.to_charlist(rec.ebin))
+      Enum.each(mods, &drop/1)
+
+      with {:ok, beams} <- firmware_beams(rec.firmware, rec.dropped),
+           {:ok, _nif?} <- load_fresh(beams, []),
+           :ok <- firmware_app(app),
+           :ok <- Application.put_all_env([{app, rec.env}]),
+           {:ok, _} <- start_with(app, rec.start_type) do
+        :ok
+      end
+    end
+  end
+
+  # A module already loaded from its own firmware file stays.
+  defp firmware_beams(fw, dropped) do
+    Enum.reduce_while(dropped, {:ok, []}, fn mod, {:ok, acc} ->
+      file = fw.files[mod]
+
+      cond do
+        file == nil ->
+          {:halt, {:error, {:no_firmware_file, mod}}}
+
+        :code.is_loaded(mod) == {:file, file} ->
+          {:cont, {:ok, acc}}
+
+        true ->
+          case File.read(file) do
+            {:ok, bin} -> {:cont, {:ok, acc ++ [{mod, file, bin}]}}
+            {:error, why} -> {:halt, {:error, {:firmware_read, mod, why}}}
+          end
+      end
+    end)
+  end
+
+  defp firmware_app(app) do
+    case :application.load(app) do
+      :ok -> :ok
+      {:error, {:already_loaded, ^app}} -> :ok
+      {:error, why} -> {:error, {:app_load_failed, app, why}}
+    end
+  end
+
+  ## Deactivation
+
+  @spec deactivate(atom(), Path.t(), boolean()) ::
+          :ok
+          | {:error,
+             {:in_use, module(), [pid()]}
+             | {:stop_failed, atom(), term()}
+             | {:restore_failed, atom(), term()}}
+  def deactivate(app, path, force) do
+    ebin = Path.join(path, "ebin")
+
+    case record(app) do
+      %{ebin: ^ebin, kind: :replacement} = rec -> restore(app, rec, not force)
+      %{ebin: ^ebin} = rec -> teardown(app, rec, force)
+      _ -> :ok
+    end
+  end
+
+  # Undoes the activations and replacements of one call, newest first. A
+  # replacement whose restore fails is listed; the rest are still undone.
+  @spec rollback([{atom(), Path.t()}]) :: :ok | {:error, [{atom(), term()}]}
+  def rollback(activated) do
+    failed =
+      for {app, path} <- Enum.reverse(activated),
+          {:error, why} <- [undo(app, Path.join(path, "ebin"))],
+          do: {app, why}
+
+    if failed == [], do: :ok, else: {:error, failed}
+  end
+
+  defp undo(app, ebin) do
+    case record(app) do
+      %{ebin: ^ebin, kind: :replacement} = rec ->
+        with :ok <- restore(app, rec, false) do
+          stop_started(rec.started)
+          unload_env_loaded(rec)
+        end
+
+      %{ebin: ^ebin, started: started} = rec ->
+        with :ok <- teardown(app, rec, true) do
+          stop_started(started)
+          unload_env_loaded(rec)
+        end
+
+        :ok
+
+      _ ->
+        :ok
+    end
   end
 
   # Newest first, and only what is still running.
@@ -550,7 +969,7 @@ defmodule Precompiled.Device.Loader do
   defp teardown(app, rec, force) do
     mods = Enum.filter(rec.modules, &ours?(&1, rec.ebin))
 
-    with :ok <- refuse_if_running(app, rec, mods, force),
+    with :ok <- refuse_if_running(app, rec.app?, mods, force),
          :ok <- unload_app(app, rec),
          :ok <- purge(mods, force) do
       _ = :code.del_path(String.to_charlist(rec.ebin))
@@ -571,15 +990,16 @@ defmodule Precompiled.Device.Loader do
 
   defp in_ebin?(file, ebin), do: is_list(file) and Path.dirname(to_string(file)) == ebin
 
-  defp refuse_if_running(_app, _rec, _mods, true), do: :ok
+  # own?: the app's own processes are not in the way (it is stopped first).
+  defp refuse_if_running(_app, _own?, _mods, true), do: :ok
 
-  defp refuse_if_running(app, rec, mods, false) do
+  defp refuse_if_running(app, own?, mods, false) do
     set = MapSet.new(mods)
 
     running =
       for pid <- Process.list(),
           pid != self(),
-          not (rec.app? and :application.get_application(pid) == {:ok, app}),
+          not (own? and :application.get_application(pid) == {:ok, app}),
           mod <- [running_module(pid, set)],
           mod,
           do: {mod, pid}
