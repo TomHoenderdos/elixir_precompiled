@@ -54,5 +54,9 @@ defmodule ChainTest.CompileInputsTest do
     refute CompileInputs.selectable?(build([item.(enc.({:ok, "u"}))]), @rpi4, set)
     refute CompileInputs.selectable?(build([item.(enc.(:other))]), @rpi4, unset)
     refute CompileInputs.selectable?(build([item.("not base64!")]), @rpi4, unset)
+
+    long = String.duplicate("t", 4096)
+    zipped = Base.url_encode64(:erlang.term_to_binary({:ok, long}, compressed: 9), padding: false)
+    refute CompileInputs.selectable?(build([item.(zipped)]), @rpi4, fn _ -> long end)
   end
 end

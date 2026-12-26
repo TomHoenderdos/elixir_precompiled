@@ -476,6 +476,7 @@ defmodule ChainTest.Integrity do
   # provenance names, when the installed files are exactly that build.
   defp check_selected({selected, eligible, builds}, reported, dir, name, ctx) do
     with problems when problems != [] <- problems(selected, dir, name, ctx),
+         true <- is_binary(reported),
          %{} = chosen <- Enum.find(eligible -- [selected], &(files_hash(&1) == reported)),
          [] <- problems(chosen, dir, name, ctx) do
       {:ok, chosen,

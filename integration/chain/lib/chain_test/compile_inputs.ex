@@ -57,6 +57,8 @@ defmodule ChainTest.CompileInputs do
   defp recorded(value) do
     with {:ok, bin} when byte_size(bin) <= @max_recorded_bytes <-
            Base.url_decode64(value, padding: false),
+         # A compressed term would get past the size cap.
+         false <- match?(<<131, 80, _::binary>>, bin),
          term = :erlang.binary_to_term(bin, [:safe]),
          true <- term == :error or match?({:ok, s} when is_binary(s), term) do
       {:ok, term}

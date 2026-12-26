@@ -483,6 +483,17 @@ defmodule ChainTest.IntegrityTest do
     assert detail =~ "ranks build pure_elixir run run-2 first"
   end
 
+  test "no recorded files_sha256 never matches a build whose file list has no hash", ctx do
+    newer = Map.put(@files, "ebin/Elixir.Jason.beam", "newer build")
+    older = Synthetic.build(@files, outer: @outer, run_id: "run-1")
+    no_mode = Map.update!(older, "ebin", &Enum.map(&1, fn f -> Map.delete(f, "mode") end))
+    builds = [no_mode, Synthetic.build(newer, outer: @outer, run_id: "run-2")]
+
+    assert Integrity.files_hash(no_mode) == nil
+    trust = arrange(ctx, builds, @files)
+    assert [%Result{class: :disagreement}] = run(ctx, trust)
+  end
+
   test "a provenance naming another build than the installed one is a disagreement", ctx do
     newer = Map.put(@files, "ebin/Elixir.Jason.beam", "newer build")
     third = Map.put(@files, "ebin/Elixir.Jason.beam", "third build")
