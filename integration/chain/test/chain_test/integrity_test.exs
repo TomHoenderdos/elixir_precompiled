@@ -31,11 +31,19 @@ defmodule ChainTest.IntegrityTest do
     Synthetic.serve_manifest(ctx.served, "manifests", "jason", bytes)
     sha = Keyword.get(opts, :sha, Synthetic.sha(bytes))
 
-    Synthetic.dep(ctx.build_lib, :jason, installed, :installed, %{
+    provenance = %{
       "manifest_sha256" => sha,
       "manifest_path" => "manifests",
       "batch_sequence" => 7
-    })
+    }
+
+    provenance =
+      case Keyword.fetch(opts, :chosen) do
+        {:ok, build} -> Map.put(provenance, "files_sha256", Integrity.files_hash(build))
+        :error -> provenance
+      end
+
+    Synthetic.dep(ctx.build_lib, :jason, installed, :installed, provenance)
 
     Synthetic.info(7, %{"jason" => sha})
   end
@@ -462,6 +470,45 @@ defmodule ChainTest.IntegrityTest do
     assert detail =~ "run-2"
   end
 
+  # The client's closure and compile_inputs rules are not
+  # repeated: another eligible build passes only as the one it recorded.
+  test "installed files of the eligible build the provenance names pass", ctx do
+    newer = Map.put(@files, "ebin/Elixir.Jason.beam", "newer build")
+    older = Synthetic.build(@files, outer: @outer, run_id: "run-1")
+    builds = [older, Synthetic.build(newer, outer: @outer, run_id: "run-2")]
+
+    trust = arrange(ctx, builds, @files, chosen: older)
+    assert [%Result{class: :pass, detail: detail}] = run(ctx, trust)
+    assert detail =~ "run-1, the build the client's provenance names"
+    assert detail =~ "ranks build pure_elixir run run-2 first"
+  end
+
+  test "a provenance naming another build than the installed one is a disagreement", ctx do
+    newer = Map.put(@files, "ebin/Elixir.Jason.beam", "newer build")
+    third = Map.put(@files, "ebin/Elixir.Jason.beam", "third build")
+    other = Synthetic.build(third, outer: @outer, run_id: "run-0")
+
+    builds = [
+      other,
+      Synthetic.build(@files, outer: @outer, run_id: "run-1"),
+      Synthetic.build(newer, outer: @outer, run_id: "run-2")
+    ]
+
+    trust = arrange(ctx, builds, @files, chosen: other)
+    assert [%Result{class: :disagreement, detail: detail}] = run(ctx, trust)
+    assert detail =~ "installed files are build pure_elixir run run-1"
+  end
+
+  test "a provenance naming a build compiled on an unknown side of the OTP compiler fix is a disagreement",
+       ctx do
+    newer = Map.put(@files, "ebin/Elixir.Jason.beam", "newer build")
+    across = Synthetic.build(@files, outer: @outer, run_id: "run-1", otp_compiler: nil)
+    builds = [across, Synthetic.build(newer, outer: @outer, run_id: "run-2")]
+
+    trust = arrange(ctx, builds, @files, chosen: across)
+    assert [%Result{class: :disagreement}] = run(ctx, trust)
+  end
+
   test "a build with another package checksum is never selected", ctx do
     builds = [
       Synthetic.build(@files, outer: String.duplicate("f", 64), run_id: "run-9"),
@@ -566,10 +613,10 @@ defmodule ChainTest.IntegrityTest do
     end
 
     # The builds the harness reads are the client's regular ones a project
-    # without ERL_COMPILER_OPTIONS=deterministic and without an env closure
-    # takes: no host-native, "host", foreign or relocated build, no sibling,
-    # no closure-only build.
-    test "eligible_builds/4 reads regular builds only, no sibling, no closure-only" do
+    # without ERL_COMPILER_OPTIONS=deterministic takes: no host-native,
+    # "host", foreign or relocated build, no sibling; a closure-only one is
+    # read, since the client takes one whose closure equals the project's.
+    test "eligible_builds/4 reads regular builds only, no sibling" do
       lock = %{"jason" => {:hex, :jason, "1.4.5", "inner", [:mix], [], "hexpm", @outer}}
 
       sel = %{
@@ -583,7 +630,6 @@ defmodule ChainTest.IntegrityTest do
       at = fn key, value -> put_in(plain, ["build", key], value) end
 
       others = [
-        Map.put(plain, "closure_only", true),
         Map.put(plain, "closure_only", "yes"),
         at.("erl_compiler_options", ["deterministic"]),
         at.("foreign_priv_target", "kino"),
@@ -599,11 +645,90 @@ defmodule ChainTest.IntegrityTest do
         assert Integrity.eligible_builds(doc, "jason", "1.4.5", sel) == [], inspect(other)
       end
 
-      bytes = Synthetic.manifest("1.4.5", others ++ [Map.put(plain, "closure_only", false)])
+      closure = plain |> Map.put("closure_only", true) |> put_in(["build", "run_id"], "run-0")
+
+      bytes =
+        Synthetic.manifest("1.4.5", others ++ [Map.put(plain, "closure_only", false), closure])
+
       assert {:ok, doc} = Integrity.normalize_manifest(bytes)
 
-      assert [%{"build" => %{"run_id" => "run-1"}}] =
+      assert [%{"build" => %{"run_id" => "run-1"}}, %{"build" => %{"run_id" => "run-0"}}] =
                Integrity.eligible_builds(doc, "jason", "1.4.5", sel)
+    end
+
+    # The OTP compiler fix of 2026-12-09: a build compiled on the other side
+    # of it, or on an unknown side, is no build the client selects.
+    test "eligible_builds/4 keeps only builds compiled on the running compiler's side" do
+      lock = %{"jason" => {:hex, :jason, "1.4.5", "inner", [:mix], [], "hexpm", @outer}}
+      before = %{compiler: "10.0.3", otp_full: "29.0.5"}
+      fixed = %{compiler: "10.0.9", otp_full: "29.2"}
+      sel = %{lock: lock, system: {"host", ""}, elixir: "1.20.3", otp: "29"}
+
+      builds =
+        for {run, oc} <- [{"pre", "29.1.2"}, {"post", "29.2"}, {"later", "29.2.1"}, {"none", nil}],
+            do:
+              Synthetic.build(@files,
+                outer: @outer,
+                run_id: run,
+                otp_compiler: oc,
+                elixir: "1.20.3",
+                otp: "29"
+              )
+
+      assert {:ok, doc} = Integrity.normalize_manifest(Synthetic.manifest("1.4.5", builds))
+
+      runs = fn running ->
+        doc
+        |> Integrity.eligible_builds("jason", "1.4.5", Map.put(sel, :running, running))
+        |> Enum.map(& &1["build"]["run_id"])
+      end
+
+      assert runs.(before) == ["pre"]
+      assert runs.(fixed) == ["post", "later"]
+      assert runs.(%{compiler: nil, otp_full: "29.0.5"}) == ["pre"]
+      assert runs.(%{compiler: nil, otp_full: nil}) == []
+      assert length(Integrity.candidate_builds(doc, "jason", "1.4.5", sel)) == 4
+    end
+
+    # The client prefers the project's own system release, then the highest
+    # below it, then the lowest above it.
+    test "eligible_builds/4 orders by the closest system release first" do
+      lock = %{"jason" => {:hex, :jason, "1.4.5", "inner", [:mix], [], "hexpm", @outer}}
+
+      sel = %{
+        lock: lock,
+        system: {"nerves_system_rpi4", "2.2.1"},
+        elixir: System.version(),
+        otp: System.otp_release()
+      }
+
+      builds =
+        for {run, sys} <- [
+              {"above", "2.2.5"},
+              {"near-above", "2.2.2"},
+              {"below", "2.1.2"},
+              {"near-below", "2.2.0"},
+              {"own", "2.2.1"}
+            ],
+            do:
+              @files
+              |> Synthetic.build(
+                outer: @outer,
+                run_id: run,
+                target: "nerves_system_rpi4",
+                system_version: sys
+              )
+              |> put_in(["build", "native"], false)
+
+      native = put_in(hd(builds), ["build", "native"], true)
+      builds = [put_in(native, ["build", "run_id"], "native") | builds]
+      assert {:ok, doc} = Integrity.normalize_manifest(Synthetic.manifest("1.4.5", builds))
+
+      # A native build for another release stands in only as ChainTest.Systems allows.
+      assert ["own", "near-below", "below", "near-above", "above"] =
+               doc
+               |> Integrity.eligible_builds("jason", "1.4.5", sel)
+               |> Enum.map(& &1["build"]["run_id"])
     end
   end
 end

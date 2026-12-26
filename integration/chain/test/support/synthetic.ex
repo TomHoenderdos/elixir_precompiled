@@ -79,7 +79,8 @@ defmodule ChainTest.Synthetic do
 
   @doc """
   One manifest build. `opts`: `:target` (default `"pure_elixir"`),
-  `:system_version`, `:elixir`, `:otp`, `:outer`, `:run_id`.
+  `:system_version`, `:elixir`, `:otp`, `:outer`, `:run_id`, `:otp_compiler`
+  (default this VM's full release, on its side of the OTP compiler fix).
   """
   @spec build(%{String.t() => binary()} | [{String.t(), binary()}], keyword()) :: map()
   def build(files, opts) do
@@ -97,9 +98,20 @@ defmodule ChainTest.Synthetic do
         "deps" => %{},
         "compile_env" => [],
         "run_id" => Keyword.get(opts, :run_id, "run-1"),
-        "system_version" => Keyword.get(opts, :system_version)
+        "system_version" => Keyword.get(opts, :system_version),
+        "otp_compiler" => Keyword.get_lazy(opts, :otp_compiler, &running_release/0)
       }
     }
+  end
+
+  # A release on this VM's side of every OTP compiler boundary: its own.
+  defp running_release() do
+    %{compiler: c, otp_full: otp} = ChainTest.OtpSide.running()
+
+    cond do
+      is_binary(otp) -> otp
+      is_binary(c) -> raise "no OTP_VERSION to stand for compiler #{c}"
+    end
   end
 
   @doc "A manifest document with `builds` for `version`."

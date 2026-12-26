@@ -25,19 +25,23 @@ defmodule ChainTest.Integrity do
        `:rerun` only when a fresh verified batch newer than step 1's names
        exactly the served bytes; otherwise the source served bytes no
        verified batch vouches for (`:disagreement`).
-    3. The report does not name the build a hit used, so the harness selects
-       it as the client does: the regular builds of the locked version
-       (see `eligible_builds/4`) for `pure_elixir` or this target's
-       system at the locked version, the
+    3. The harness selects the build itself, by the rules it can judge
+       from the manifest (see `eligible_builds/4`): the regular builds of
+       the locked version for `pure_elixir` or this target's system (another
+       release only as `ChainTest.Systems` allows it), the
        running Elixir minor at or above the build's patch, the same OTP
-       major, `dep_env` prod, the lock's package checksum, and the build's
-       dep lock agreeing with the project's; then the client's ranking
-       (closest Elixir patch, `pure_elixir` first, newest run). The
-       client's `compile_env` and `compile_inputs` rules are not repeated
-       (they need the fixture's config and env); if the installed files are
-       some other build of the
-       manifest, that is a `:disagreement` that names both builds, never a
-       silent pass.
+       major, compiled on the running compiler's side of the OTP compiler
+       fix, `dep_env` prod, the lock's package checksum, the build's dep
+       lock agreeing with the project's, and its `compile_inputs` as far as
+       `ChainTest.CompileInputs` judges them; then the client's order (the
+       closest system release, then closest Elixir patch, `pure_elixir`
+       first, newest run). The client's closure rule and the rest of its
+       `compile_inputs` rule are not repeated (they need the fixture's
+       dependency tree, config and env), so when the installed files are
+       not the harness's first pick, they must be exactly the build the
+       provenance file names (`files_sha256`), and that build one the
+       harness finds eligible; anything else is a `:disagreement` that
+       names both builds, never a silent pass.
     4. Every file the selected build lists must be in `<build_lib>/<dep>/`
        as a regular file with that sha256, and nothing else may be in its
        `ebin/` or `priv/`. A `priv` symlink is accepted only for a build
@@ -49,7 +53,7 @@ defmodule ChainTest.Integrity do
   strip what was installed.
   """
 
-  alias ChainTest.{HTTP, Lock, Result, Trust}
+  alias ChainTest.{CompileInputs, HTTP, Lock, OtpSide, Result, Systems, Trust}
 
   @timeout_ms 60_000
   @shown_problems 5
@@ -104,7 +108,7 @@ defmodule ChainTest.Integrity do
           Enum.map(deps, fn {n, _} -> result("integrity:#{n}", :not_exercised, why) end)
 
         true ->
-          case context(input, build_lib, String.trim_trailing(source, "/")) do
+          case context(input, build_lib, String.trim_trailing(source, "/"), trust) do
             {:ok, ctx} ->
               Enum.map(deps, fn {n, v} -> check(n, version(v, n, ctx), trust, ctx) end)
 
@@ -128,13 +132,18 @@ defmodule ChainTest.Integrity do
 
   @typedoc """
   What build selection needs: the lock, the target's system
-  (`{"host", ""}` selects `pure_elixir` builds only), Elixir and OTP.
+  (`{"host", ""}` selects `pure_elixir` builds only), Elixir and OTP, and
+  optionally what `ChainTest.OtpSide.running/0` reads (default this VM's)
+  and the batch's systems table (`ChainTest.Systems`; default none, so only
+  a build without native code stands in for another release).
   """
   @type selection :: %{
-          lock: ChainTest.Lock.t(),
-          system: {String.t(), String.t()},
-          elixir: String.t(),
-          otp: String.t()
+          required(:lock) => ChainTest.Lock.t(),
+          required(:system) => {String.t(), String.t()},
+          required(:elixir) => String.t(),
+          required(:otp) => String.t(),
+          optional(:running) => ChainTest.OtpSide.running(),
+          optional(:systems) => map() | nil
         }
 
   @doc "Manifest bytes as the document the client reads: `\"format\": 3` only."
@@ -148,15 +157,54 @@ defmodule ChainTest.Integrity do
 
   @doc """
   The builds of `version` in `doc` the client could select for `selection`,
-  best first by the client's ranking. The client's `compile_env` and
+  best first in the client's order. The client's closure and
   `compile_inputs` rules are not repeated (see the moduledoc).
   """
   @spec eligible_builds(map(), String.t(), String.t(), selection()) :: [map()]
   def eligible_builds(doc, name, version, selection) do
+    running = Map.get_lazy(selection, :running, &OtpSide.running/0)
+
+    doc
+    |> candidate_builds(name, version, selection)
+    |> Enum.filter(&eligible?(&1, selection.lock[name], selection, running))
+    |> Enum.sort(&before?(&1, &2, selection))
+  end
+
+  @doc """
+  Every build of `version` in `doc` the client might select for
+  `selection`, a superset of `eligible_builds/4` that leaves out the dep
+  lock and compiler rules, so a snapshot holding their files never misses
+  one the client picks by rules the harness reads differently.
+  """
+  @spec candidate_builds(map(), String.t(), String.t(), selection()) :: [map()]
+  def candidate_builds(doc, name, version, selection) do
     doc
     |> version_builds(version)
-    |> Enum.filter(&eligible?(&1, selection.lock[name], selection))
-    |> Enum.sort_by(&rank(&1, selection))
+    |> Enum.filter(&candidate?(&1, selection.lock[name], selection))
+  end
+
+  @doc """
+  The identity of a build's bytes as the client's provenance file records
+  it (`files_sha256`): sha256 over its files' path, sha256 and mode, one
+  line each, in order. nil for a malformed file list.
+  """
+  @spec files_hash(map()) :: String.t() | nil
+  def files_hash(entry) do
+    lines =
+      for f <- List.wrap(entry["ebin"]) ++ List.wrap(entry["priv"]) do
+        case f do
+          %{"path" => p, "sha256" => s, "mode" => m}
+          when is_binary(p) and is_binary(s) and is_integer(m) ->
+            IO.iodata_to_binary([p, 0, s, 0, Integer.to_string(m), ?\n])
+
+          _ ->
+            throw(:malformed)
+        end
+      end
+
+    sha256(Enum.sort(lines))
+  catch
+    :malformed -> nil
   end
 
   defp version_builds(doc, version) do
@@ -171,16 +219,14 @@ defmodule ChainTest.Integrity do
   # A version lists every build of every kind. The harness reads the
   # regular builds a project without ERL_COMPILER_OPTIONS=deterministic
   # takes: no host-native or "host" target, no foreign entries or target, no
-  # relocation record, no deterministic sibling and not closure-only.
-  # Anything else, including a marker of an odd type, is left out, as the
-  # client never takes it as a regular build. A build with `compile_inputs`
-  # is read too, though the harness does not judge them: when the client
-  # refused it there, a hit on another build is a `:disagreement`, never a
-  # silent pass.
+  # relocation record and no deterministic sibling. A closure-only build is
+  # read too: the client takes one when the fixture's dependency tree
+  # equals its closure. Anything else, including a marker of an odd type,
+  # is left out, as the client never takes it as a regular build.
   defp plain?(%{"build" => %{} = b} = entry) do
     entry["target"] not in ["host_native", "host"] and entry["foreign_priv"] in [nil, []] and
       not Map.has_key?(b, "foreign_priv_target") and not Map.has_key?(entry, "relocation") and
-      Map.get(entry, "closure_only", false) == false and b["erl_compiler_options"] == nil
+      Map.get(entry, "closure_only", false) in [true, false] and b["erl_compiler_options"] == nil
   end
 
   defp plain?(_entry), do: false
@@ -192,7 +238,7 @@ defmodule ChainTest.Integrity do
   defp lines(%{"lines" => lines}) when is_list(lines), do: Enum.filter(lines, &is_map/1)
   defp lines(_), do: []
 
-  defp context(input, build_lib, source) do
+  defp context(input, build_lib, source, trust) do
     lock_path = Map.get(input, :lock_path, Path.expand("../../../mix.lock", build_lib))
 
     case Lock.read(lock_path) do
@@ -209,6 +255,11 @@ defmodule ChainTest.Integrity do
              Map.get_lazy(input, :system, fn -> Lock.system(lock, target) || {"host", ""} end),
            elixir: Map.get(input, :elixir, System.version()),
            otp: Map.get(input, :otp, System.otp_release()),
+           running: Map.get_lazy(input, :running, &OtpSide.running/0),
+           systems:
+             Map.get_lazy(input, :systems, fn ->
+               Systems.fetch(source, trust, Map.get(input, :timeout_ms, @timeout_ms))
+             end),
            timeout_ms: Map.get(input, :timeout_ms, @timeout_ms),
            deps_path: Map.get(input, :deps_path, Path.join(Path.dirname(lock_path), "deps")),
            recheck: once(Map.get_lazy(input, :recheck, fn -> default_recheck(input, source) end))
@@ -280,7 +331,7 @@ defmodule ChainTest.Integrity do
     with {:ok, bytes} <- fetch(ctx, name, ref.dir),
          :ok <- manifest_hash(bytes, ref.sha, name, ref.batch, ctx),
          {:ok, manifest} <- normalize(bytes),
-         {:ok, entry, desc} <- select(manifest, name, version, ctx) do
+         {:ok, entry, desc} <- select(manifest, name, version, ref.files, ctx) do
       {:pass, entry, desc, ref.rerun}
     end
   end
@@ -316,8 +367,10 @@ defmodule ChainTest.Integrity do
            JSON.decode(bytes) do
       recorded_dir = p["manifest_path"]
 
+      files = if is_binary(p["files_sha256"]), do: p["files_sha256"]
+
       if recorded == sha and recorded_dir == dir do
-        {:ok, %{sha: sha, dir: dir, batch: trust, rerun: nil}}
+        {:ok, %{sha: sha, dir: dir, batch: trust, rerun: nil, files: files}}
       else
         # The provenance file is the client's word; only a fresh batch the
         # harness verified itself can make a different manifest a rerun.
@@ -329,6 +382,7 @@ defmodule ChainTest.Integrity do
              sha: recorded,
              dir: recorded_dir,
              batch: fresh,
+             files: files,
              rerun:
                "the client installed from manifest #{recorded}, which batch " <>
                  "#{fresh.sequence} names; step 1 verified batch #{trust.sequence}: " <>
@@ -393,13 +447,16 @@ defmodule ChainTest.Integrity do
 
   # selection
 
-  defp select(manifest, name, version, ctx) do
+  defp select(manifest, name, version, reported, ctx) do
     dir = Path.join(ctx.build_lib, name)
     builds = version_builds(manifest, version)
 
     case eligible_builds(manifest, name, version, ctx) do
-      [] -> none_eligible(builds, dir, name, version, ctx)
-      [selected | _] -> check_selected(selected, builds, dir, name, ctx)
+      [] ->
+        none_eligible(builds, dir, name, version, ctx)
+
+      [selected | _] = eligible ->
+        check_selected({selected, eligible, builds}, reported, dir, name, ctx)
     end
   end
 
@@ -415,12 +472,23 @@ defmodule ChainTest.Integrity do
        "#{system_name(ctx.system)}, Elixir #{ctx.elixir}, OTP #{ctx.otp}; #{installed}"}
   end
 
-  defp check_selected(selected, builds, dir, name, ctx) do
-    case problems(selected, dir, name, ctx) do
+  # The harness's first pick, else the eligible build the client's
+  # provenance names, when the installed files are exactly that build.
+  defp check_selected({selected, eligible, builds}, reported, dir, name, ctx) do
+    with problems when problems != [] <- problems(selected, dir, name, ctx),
+         %{} = chosen <- Enum.find(eligible -- [selected], &(files_hash(&1) == reported)),
+         [] <- problems(chosen, dir, name, ctx) do
+      {:ok, chosen,
+       "#{describe(chosen)}, the build the client's provenance names (the harness " <>
+         "ranks #{describe(selected)} first; it does not repeat the client's closure and " <>
+         "compile_inputs rules)"}
+    else
       [] ->
         {:ok, selected, describe(selected)}
 
-      problems ->
+      _ ->
+        problems = problems(selected, dir, name, ctx)
+
         case Enum.find(builds -- [selected], &(problems(&1, dir, name, ctx) == [])) do
           nil -> files_differ(selected, problems)
           other -> other_build(selected, other)
@@ -440,8 +508,8 @@ defmodule ChainTest.Integrity do
   defp other_build(selected, other) do
     {:disagreement,
      "the installed files are #{describe(other)}, but the harness selects " <>
-       "#{describe(selected)} (the harness does not repeat the client's " <>
-       "compile_env and compile_inputs rules)"}
+       "#{describe(selected)}, and they are not an eligible build the client's " <>
+       "provenance names"}
   end
 
   defp system_name({"host", _}), do: "pure_elixir"
@@ -452,20 +520,36 @@ defmodule ChainTest.Integrity do
     "build #{build["target"]} run #{run_id || "(no run id)"}"
   end
 
-  defp eligible?(build, {:hex, _, _, _, _, declared, _, outer}, ctx) do
-    b = if is_map(build["build"]), do: build["build"], else: %{}
+  # Any release of the system: the client takes another release's build
+  # when its own rules allow it, and prefers the closest (before?/3).
+  defp candidate?(build, {:hex, _, _, _, _, _, _, outer}, ctx) do
+    b = build["build"]
 
-    target_ok?(build["target"], b["system_version"], ctx.system) and
-      elixir_ok?(b["elixir"], ctx.elixir) and b["otp"] == ctx.otp and b["dep_env"] == "prod" and
-      b["package_checksum"] == outer and is_map(b["deps"]) and deps_ok?(b["deps"], ctx.lock) and
-      declared_ok?(declared, b["deps"], ctx.lock)
+    target_ok?(build["target"], ctx.system) and elixir_ok?(b["elixir"], ctx.elixir) and
+      b["otp"] == ctx.otp and b["dep_env"] == "prod" and b["package_checksum"] == outer
   end
 
-  defp eligible?(_build, _lock_entry, _ctx), do: false
+  defp candidate?(_build, _lock_entry, _ctx), do: false
 
-  defp target_ok?("pure_elixir", _, _), do: true
-  defp target_ok?(t, built, {t, project}), do: built == project
-  defp target_ok?(_, _, _), do: false
+  defp eligible?(build, {:hex, _, _, _, _, declared, _, _}, ctx, running) do
+    b = build["build"]
+
+    release_ok?(build, ctx) and is_map(b["deps"]) and deps_ok?(b["deps"], ctx.lock) and
+      declared_ok?(declared, b["deps"], ctx.lock) and
+      OtpSide.same_side?(b["otp_compiler"], running, ctx.otp) and
+      CompileInputs.selectable?(build, ctx.system)
+  end
+
+  defp release_ok?(%{"target" => "pure_elixir"}, _ctx), do: true
+
+  defp release_ok?(%{"target" => t, "build" => b} = build, %{system: {t, project}} = ctx) do
+    b["system_version"] == project or
+      Systems.cross_release?(build, t, project, Map.get(ctx, :systems))
+  end
+
+  defp target_ok?("pure_elixir", _), do: true
+  defp target_ok?(t, {t, _project}), do: true
+  defp target_ok?(_, _), do: false
 
   defp elixir_ok?(built, running) when is_binary(built) do
     with {:ok, b} <- Version.parse(built),
@@ -497,8 +581,47 @@ defmodule ChainTest.Integrity do
 
   defp declared_ok?(_, _, _), do: true
 
-  # The client's ranking: closest Elixir patch at or below the running one,
-  # pure_elixir before a system build, then the newest run id.
+  # The client's order: the project's own system release (or none, for
+  # pure_elixir), else the highest release below it, else the lowest above
+  # it, else one that does not parse; then the closest Elixir patch at or
+  # below the running one, pure_elixir before a system build, the newest
+  # run id.
+  defp before?(a, b, ctx) do
+    case compare_release(release_key(a, ctx), release_key(b, ctx)) do
+      :eq -> rank(a, ctx) <= rank(b, ctx)
+      order -> order == :lt
+    end
+  end
+
+  defp release_key(%{"target" => "pure_elixir"}, _ctx), do: {0, nil}
+
+  defp release_key(build, %{system: {_, project}}) do
+    built = build["build"]["system_version"]
+
+    with false <- built == project,
+         {:ok, b} <- parse(built),
+         {:ok, p} <- parse(project) do
+      if Version.compare(b, p) == :lt, do: {1, b}, else: {2, b}
+    else
+      true -> {0, nil}
+      _ -> {3, nil}
+    end
+  end
+
+  defp compare_release({g, a}, {g, b}) when g in [1, 2] do
+    case Version.compare(a, b) do
+      :eq -> :eq
+      order when g == 1 -> if order == :gt, do: :lt, else: :gt
+      order -> order
+    end
+  end
+
+  defp compare_release({g, _}, {g, _}), do: :eq
+  defp compare_release({a, _}, {b, _}), do: if(a < b, do: :lt, else: :gt)
+
+  defp parse(v) when is_binary(v), do: Version.parse(v)
+  defp parse(_), do: :error
+
   defp rank(build, ctx) do
     {:ok, built} = Version.parse(build["build"]["elixir"])
     {:ok, running} = Version.parse(ctx.elixir)
