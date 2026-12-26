@@ -40,7 +40,10 @@ defmodule ChainTest.Conformance.Case do
       names none for, no report line for any other (the install kept). A
       dep the last two make anything but a hit has no fixed `build/hit:`
       row class; its client line is judged instead. `:none`: no report
-      line at all (a client that never ran: N2).
+      line at all (a client that never ran: N2). `{:held, expect}`:
+      `expect` for a dep the snapshot holds a build of, else a miss, and
+      its `build/hit:` row a miss whatever the case names (a refusal of
+      files reaches only a dep the client selects a build of).
     * `harness` - harness results by `"<step>/<check>"` (as the reports
       print them; step `build`, `integrity` or `compiled`) and the class each
       must have. Every result not named must be `:pass` or `:miss`. A
@@ -58,8 +61,8 @@ defmodule ChainTest.Conformance.Case do
     * `client_config` - merged into the fixture's `config
       :precompiled` for this case's build only
       (`ChainTest.Build.client_config?/1`): `clock_offset_seconds`
-      (integer, or `{:age, seconds}`: the client's clock that long after
-      the snapshot batch's `issued`, `ChainTest.Conformance.Clock`),
+      (integer, or a clock relative to a signed instant, `{:age, s}`,
+      `{:root_age, s}` or `{:keys_left, s}`, `ChainTest.Conformance.Clock`),
       `root` (an absolute path, or `{:test_root, name}`, below), `source`
       (URL).
     * `proxy` - `:mirror`: the build's `HTTP_PROXY` is the case mirror
@@ -180,8 +183,9 @@ defmodule ChainTest.Conformance.Case do
   alias ChainTest.Mirror.Transform
 
   @type status :: :hit | :miss | :fail
-  @type expect ::
+  @type plain_expect ::
           :snapshot | :recheck | :older_manifest | :none | status() | {status(), String.t()}
+  @type expect :: plain_expect() | {:held, plain_expect()}
   @type post :: %{
           optional(:state_sequence) => integer() | :snapshot | :previous | :absent | :unchanged,
           optional(:other_states) => :unchanged,
@@ -469,7 +473,8 @@ defmodule ChainTest.Conformance.Case do
           "ChainTest.Conformance.Setup and args it accepts"
 
       Map.has_key?(c, :client_config) and not Clock.case_config?(c.client_config) ->
-        "client_config must map clock_offset_seconds to an integer or {:age, integer}, " <>
+        "client_config must map clock_offset_seconds to an integer, {:age, integer}, " <>
+          "{:root_age, integer} or {:keys_left, integer}, " <>
           "root to an absolute path and source to a non-empty string, got " <>
           inspect(c.client_config)
 
@@ -550,6 +555,7 @@ defmodule ChainTest.Conformance.Case do
 
   defp client?(_), do: false
 
+  defp expect?({:held, e}), do: e != :none and not match?({:held, _}, e) and expect?(e)
   defp expect?(:snapshot), do: true
   defp expect?(:recheck), do: true
   defp expect?(:older_manifest), do: true
@@ -762,6 +768,9 @@ defmodule ChainTest.Conformance.Case do
 
   defp resolve(:snapshot, snap, name), do: if(held?(snap, name), do: :hit, else: :miss)
 
+  defp resolve({:held, expect}, snap, name),
+    do: if(held?(snap, name), do: resolve(expect, snap, name), else: :miss)
+
   # R16, the second build over a warm `_build`: a dep the previous batch
   # names another manifest for is matched again and fails that manifest's
   # hash (the mirror serves only N's bytes); one it names no manifest for is
@@ -858,6 +867,8 @@ defmodule ChainTest.Conformance.Case do
       c.harness
       |> Enum.sort()
       |> Enum.flat_map(fn {key, class} ->
+        class = held_class(c, snap, key, class)
+
         case keyed[key] do
           nil -> ["harness #{key}: expected #{class}, there is no such result"]
           %Result{class: ^class} -> []
@@ -884,6 +895,18 @@ defmodule ChainTest.Conformance.Case do
   end
 
   defp key(%Result{step: step, check: check}), do: "#{step}/#{check}"
+
+  # `{:held, _}`: an expected hit the snapshot holds no build of is a miss.
+  defp held_class(c, snap, "build/hit:" <> name, class) do
+    named = Map.new(c.client.deps, fn {dep, want} -> {to_string(dep), want} end)
+
+    case Map.get(named, name, c.client.default) do
+      {:held, _} -> if held?(snap, name), do: class, else: :miss
+      _ -> class
+    end
+  end
+
+  defp held_class(_c, _snap, _key, class), do: class
 
   # The case's `after`, against what the runner observed.
   defp post_problems(c, input, snap) do

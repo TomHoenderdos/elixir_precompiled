@@ -70,12 +70,17 @@ defmodule ChainTest.Conformance.CaseTest do
       end
     end
 
-    test "the repository's clock cases are ages from the batch's issue; R13 is stale" do
+    test "the repository's clock cases are relative to signed instants; R13 is stale" do
       {:ok, cases} = Case.load(Path.join(ChainTest.CLI.root(), "conformance/cases.exs"))
       by_id = Map.new(cases, &{&1.id, &1})
 
-      for {id, age} <- [{"R7", 25 * 3600}, {"R8", 23 * 3600}, {"R13", 365 * 86_400}] do
-        assert by_id[id].client_config == %{clock_offset_seconds: {:age, age}}, id
+      for {id, clock} <- [
+            {"R7", {:age, 25 * 3600}},
+            {"R8", {:age, 23 * 3600}},
+            {"R12", {:root_age, 3600}},
+            {"R13", {:keys_left, 3600}}
+          ] do
+        assert by_id[id].client_config == %{clock_offset_seconds: clock}, id
       end
 
       assert by_id["R13"].client.default == {:fail, "batch stale"}
@@ -100,7 +105,8 @@ defmodule ChainTest.Conformance.CaseTest do
       refusals =
         Enum.filter(cases, fn c ->
           match?(%{client: %{default: {:fail, "batch" <> _}}}, c) or
-            match?(%{client: %{default: {:fail, "clock" <> _}}}, c)
+            match?(%{client: %{default: {:fail, "clock" <> _}}}, c) or
+            match?(%{client: %{default: {:fail, "signing key list unavailable" <> _}}}, c)
         end)
 
       assert length(refusals) >= 11
@@ -112,7 +118,10 @@ defmodule ChainTest.Conformance.CaseTest do
 
         {:fail, reason} = c.client.default
 
-        assert String.starts_with?(reason, "batch unavailable: ") or
+        assert String.starts_with?(reason, [
+                 "batch unavailable: ",
+                 "signing key list unavailable: "
+               ]) or
                  ChainTest.Build.refusal?(reason),
                "#{c.id}: #{reason} is no client refusal"
       end
@@ -200,6 +209,36 @@ defmodule ChainTest.Conformance.CaseTest do
         })
 
       assert %Result{step: :conformance, check: "T0", class: :pass} = verdict
+    end
+
+    test "{:held, expect} expects a miss, client line and hit row, where the snapshot holds no build" do
+      c = %{
+        @t0
+        | client: %{default: {:held, {:fail, "sha256 mismatch"}}, deps: %{}},
+          harness: %{"build/hit:jason" => :fail, "build/hit:ash" => :fail}
+      }
+
+      report =
+        Synthetic.report([
+          {"jason", "1.4.5", "fail", "sha256 mismatch for x"},
+          {"ash", "3.37.2", "miss", "not built for 3.37.2"}
+        ])
+
+      input = %{
+        rows: [row(:build, "hit:jason", :fail), row(:build, "hit:ash", :miss)],
+        report: report,
+        requests: served(["jason", "ash"]),
+        snapshot: snap(%{"jason" => 1, "ash" => 0}),
+        hits: [:jason, :ash]
+      }
+
+      assert %Result{class: :pass} = Case.judge(c, input)
+
+      # A held dep still has to fail.
+      held = %{input | snapshot: snap(%{"jason" => 1, "ash" => 1})}
+      assert %Result{class: :fail, detail: detail} = Case.judge(c, held)
+      assert detail =~ "client ash: expected fail"
+      assert detail =~ "harness build/hit:ash: expected fail, got miss"
     end
 
     test "a dep the snapshot holds a build of is judged even outside the expected hits" do

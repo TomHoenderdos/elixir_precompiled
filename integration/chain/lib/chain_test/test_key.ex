@@ -385,7 +385,7 @@ defmodule ChainTest.TestKey do
         signed = envelope(%{sign: sign}, payload, [:s1])
         lists = lists(keys, sign, anchor(payload, now), now)
 
-        copy_tree!(snap.dir, dir, ["manifests", "files"])
+        copy_tree!(snap.dir, dir, ["manifests", "files", "systems", "release-index"])
         File.write!(Path.join(dir, "root.json"), v1)
         File.write!(Path.join(dir, "batch.json"), signed)
         mkdir!(Path.join(dir, "batches"))

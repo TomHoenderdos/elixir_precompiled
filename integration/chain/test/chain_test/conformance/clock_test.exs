@@ -5,6 +5,8 @@
 defmodule ChainTest.Conformance.ClockTest do
   use ExUnit.Case, async: true
 
+  @moduletag :tmp_dir
+
   alias ChainTest.Conformance.Clock
 
   @issued ~U[2026-11-04 10:00:00Z]
@@ -24,6 +26,36 @@ defmodule ChainTest.Conformance.ClockTest do
              %{clock_offset_seconds: 21 * 3600}
   end
 
+  test ":root_age counts from the anchor, :keys_left back from it" do
+    now = DateTime.add(@issued, 2 * 3600, :second)
+
+    assert Clock.resolve(%{clock_offset_seconds: {:root_age, 3600}}, @issued, now) ==
+             %{clock_offset_seconds: -3600}
+
+    assert Clock.resolve(%{clock_offset_seconds: {:keys_left, 3600}}, now, @issued) ==
+             %{clock_offset_seconds: 3600}
+  end
+
+  test "anchor/2 reads the batch's issue, the shipped root's issue and the list's expiry",
+       %{tmp_dir: tmp} do
+    env = fn fields ->
+      payload = Base.url_encode64(JSON.encode!(fields), padding: false)
+      JSON.encode!(%{"payload" => payload, "signatures" => []})
+    end
+
+    File.write!(Path.join(tmp, "batch.json"), env.(%{"issued" => "2026-11-04T10:00:00Z"}))
+    File.mkdir_p!(Path.join(tmp, "keys"))
+    File.write!(Path.join(tmp, "keys/signing.json"), env.(%{"expires" => "2026-12-01T00:00:00Z"}))
+
+    assert Clock.anchor({:age, 1}, tmp) == {:ok, @issued}
+    assert Clock.anchor({:keys_left, 1}, tmp) == {:ok, ~U[2026-12-01 00:00:00Z]}
+    assert {:ok, %DateTime{}} = Clock.anchor({:root_age, 1}, tmp)
+
+    File.write!(Path.join(tmp, "batch.json"), "{}")
+    assert {:error, _} = Clock.anchor({:age, 1}, tmp)
+    assert {:error, _} = Clock.anchor({:age, 1}, Path.join(tmp, "none"))
+  end
+
   test "an integer offset, other keys and no config pass through" do
     config = %{clock_offset_seconds: -60, source: "http://127.0.0.1:1"}
     assert Clock.resolve(config, @issued, DateTime.utc_now()) == config
@@ -37,6 +69,8 @@ defmodule ChainTest.Conformance.ClockTest do
     assert Clock.case_config?(%{clock_offset_seconds: {:age, 3600}})
     assert Clock.case_config?(%{clock_offset_seconds: 5, root: "/r.json"})
     refute Clock.case_config?(%{clock_offset_seconds: {:age, "1"}})
+    assert Clock.case_config?(%{clock_offset_seconds: {:root_age, 1}})
+    assert Clock.case_config?(%{clock_offset_seconds: {:keys_left, 1}})
     refute Clock.case_config?(%{clock_offset_seconds: {:ago, 1}})
     refute Clock.case_config?(%{clock_offset_seconds: {:age, 1}, other: 1})
   end

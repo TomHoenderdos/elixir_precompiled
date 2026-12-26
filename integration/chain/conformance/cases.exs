@@ -42,7 +42,9 @@ end
 
 # The batch accepted, and every dep the snapshot holds a build of refused
 # at one step (`expect`, the client's own reason): nothing installed, no
-# changed byte left in the cache, the state at the batch's sequence.
+# changed byte left in the cache, the state at the batch's sequence. A
+# refusal of files is `{:held, reason}`: an expected hit the snapshot holds
+# no build of fetches no file and stays a miss.
 none_installed = fn expect ->
   %{
     client: %{default: expect, deps: %{}},
@@ -68,6 +70,13 @@ no_batch = %{
       "build/sequence" => :not_exercised
     }),
   after: %{state_sequence: :unchanged, installed: :none, cache: :untouched}
+}
+
+# Every request failing: under a tiered root the signing key list is the
+# first fetch, so the client names it (`signing key list unavailable:`).
+no_list = %{
+  no_batch
+  | client: %{default: {:fail, "signing key list unavailable: "}, deps: %{}}
 }
 
 # A batch accepted and installed from: the snapshot's builds, all of them.
@@ -207,22 +216,24 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
     client_config: %{clock_offset_seconds: {:age, 25 * 3600}}
   }),
   # "clock is before": the floor check's own reason, not the future-issue
-  # one ("clock: batch issued at ...").
+  # one ("clock: batch issued at ..."). A clock before the shipped root's
+  # issue is refused there first, without a batch, so the clock is just
+  # after it, and still before the library's build.
   Map.merge(refused.("clock is before", :not_exercised), %{
     id: "R12",
     description:
-      "The client's clock is 30 days before the library was built: refused, and everything compiles.",
+      "The client's clock is an hour after its root's issue, before the library was built: refused, and everything compiles.",
     transform: {ChainTest.Mirror.Identity, %{}},
-    client_config: %{clock_offset_seconds: -30 * 86_400}
+    client_config: %{clock_offset_seconds: {:root_age, 3600}}
   }),
-  # Freshness is checked before expiry, so a clock a year ahead reads as
-  # stale, not expired.
+  # Freshness is checked before expiry, so a clock weeks ahead reads as
+  # stale, not expired. The signing key list (30 days) bounds the jump.
   Map.merge(refused.("batch stale", :not_exercised), %{
     id: "R13",
     description:
-      "The client's clock is a year past the batch's issue: refused as stale, and everything compiles.",
+      "The client's clock is an hour before the signing key list expires, weeks past the batch's issue: refused as stale, and everything compiles.",
     transform: {ChainTest.Mirror.Identity, %{}},
-    client_config: %{clock_offset_seconds: {:age, 365 * 86_400}}
+    client_config: %{clock_offset_seconds: {:keys_left, 3600}}
   }),
   Map.merge(accepted_previous, %{
     id: "R19",
@@ -260,7 +271,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
     harness: %{},
     after: %{state_sequence: :snapshot, installed: :older_manifest, cache: :verified}
   },
-  Map.merge(none_installed.({:fail, "sha256 mismatch"}), %{
+  Map.merge(none_installed.({:held, {:fail, "sha256 mismatch"}}), %{
     id: "F1",
     description:
       "One byte of every file changed, its size kept: refused on the sha256, nothing installed or cached.",
@@ -268,31 +279,31 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
   }),
   # A declared length the body falls short of is a transport error to the
   # client, before any size check; F2-short reaches the size check.
-  Map.merge(none_installed.({:fail, "file not available:"}), %{
+  Map.merge(none_installed.({:held, {:fail, "file not available:"}}), %{
     id: "F2-truncated",
     description:
       "Every file cut one byte short of the length it declares: refused, nothing installed or cached.",
     transform: {ChainTest.Mirror.FileBytes, %{change: :truncate}}
   }),
-  Map.merge(none_installed.({:fail, "size mismatch"}), %{
+  Map.merge(none_installed.({:held, {:fail, "size mismatch"}}), %{
     id: "F2-short",
     description:
       "Every file one byte short, sent whole without a declared length: refused on the manifest's size, nothing installed or cached.",
     transform: {ChainTest.Mirror.FileBytes, %{change: :short}}
   }),
-  Map.merge(none_installed.({:fail, "file larger than declared size"}), %{
+  Map.merge(none_installed.({:held, {:fail, "file larger than declared size"}}), %{
     id: "F2-larger",
     description:
       "Every file one byte larger than the manifest's size: refused at the size cap, nothing installed or cached.",
     transform: {ChainTest.Mirror.FileBytes, %{change: :larger}}
   }),
-  Map.merge(none_installed.({:fail, "file larger than declared size"}), %{
+  Map.merge(none_installed.({:held, {:fail, "file larger than declared size"}}), %{
     id: "F2-endless",
     description:
       "Every file an endless stream without a length: refused at the size cap, nothing installed or cached.",
     transform: {ChainTest.Mirror.FileBytes, %{change: :endless}}
   }),
-  none_installed.({:fail, "file not available:"})
+  none_installed.({:held, {:fail, "file not available:"}})
   |> Map.merge(%{
     id: "N1",
     description:
@@ -364,7 +375,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
     harness: %{},
     after: %{state_sequence: :snapshot, installed: :snapshot, cache: :verified}
   },
-  Map.merge(none_installed.({:fail, "cache refused"}), %{
+  Map.merge(none_installed.({:held, {:fail, "cache refused"}}), %{
     id: "C2-entry",
     description:
       "Each cache entry is a symlink out of the cache, to the right bytes: refused, the links and their targets left alone.",
@@ -372,7 +383,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
     setup: {ChainTest.Conformance.Setup.Cache, %{plant: :link_entries}},
     after: %{state_sequence: :snapshot, installed: :none, cache: :untouched, outside: :untouched}
   }),
-  Map.merge(none_installed.({:fail, "cache refused"}), %{
+  Map.merge(none_installed.({:held, {:fail, "cache refused"}}), %{
     id: "C2-dir",
     description:
       "The cache dir itself is a symlink out of the home: refused, nothing written through it.",
@@ -422,7 +433,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
   # control, shows that route works for the real client (a loopback
   # source, which the client allows, reaches the mirror as a proxied
   # request it answers 400).
-  Map.merge(no_batch, %{
+  Map.merge(no_list, %{
     id: "N2-proxy",
     description:
       "The control: a loopback http source, fetched through the case mirror as HTTP proxy, which logs each request and answers 400.",
@@ -473,14 +484,14 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
     transform: {ChainTest.Mirror.Identity, %{tls: :ip, trust_ca: true}},
     after: %{state_sequence: :snapshot, installed: :snapshot, tls: :clean}
   }),
-  Map.merge(no_batch, %{
+  Map.merge(no_list, %{
     id: "N3-self-signed",
     description:
       "HTTPS with a self-signed certificate for 127.0.0.1: every handshake refused, nothing fetched, everything compiles.",
     transform: {ChainTest.Mirror.Identity, %{tls: :self_signed}},
     after: Map.put(no_batch.after, :tls, {:rejected, :bad_certificate})
   }),
-  Map.merge(no_batch, %{
+  Map.merge(no_list, %{
     id: "N3-wrong-host",
     description:
       "HTTPS with a certificate for another host, from a CA the client does not know: every handshake refused.",
@@ -489,7 +500,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
     # hostname check.
     after: Map.put(no_batch.after, :tls, {:rejected, :unknown_ca})
   }),
-  Map.merge(no_batch, %{
+  Map.merge(no_list, %{
     id: "N3-hostname",
     gate: "TLS-T0",
     description:
@@ -499,7 +510,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
     # :unknown_ca here would mean the CA never reached the build.
     after: Map.put(no_batch.after, :tls, {:rejected, :bad_certificate})
   }),
-  none_installed.({:fail, "file not available:"})
+  none_installed.({:held, {:fail, "file not available:"}})
   |> Map.merge(%{
     id: "N6",
     gate: "TLS-T0",

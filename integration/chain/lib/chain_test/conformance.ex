@@ -739,13 +739,13 @@ defmodule ChainTest.Conformance do
     config ++ env ++ dirs ++ named
   end
 
-  # A clock age resolved against the snapshot batch's issue, now, so the
-  # case means the same however old the snapshot is.
+  # A relative clock resolved against its signed instant, now, so the case
+  # means the same however old the snapshot is.
   defp client_config(config, snap) do
     if Clock.relative?(config) do
-      case Snapshot.issued(snap) do
-        {:ok, issued} -> Clock.resolve(config, issued, DateTime.utc_now())
-        {:error, why} -> raise ArgumentError, "cannot resolve the case's clock age: #{why}"
+      case Clock.anchor(config.clock_offset_seconds, snap.dir) do
+        {:ok, at} -> Clock.resolve(config, at, DateTime.utc_now())
+        {:error, why} -> raise ArgumentError, "cannot resolve the case's clock: #{why}"
       end
     else
       config

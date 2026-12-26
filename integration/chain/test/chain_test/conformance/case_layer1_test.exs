@@ -377,12 +377,12 @@ defmodule ChainTest.Conformance.CaseLayer1Test do
 
     test "each refusal pins the client's own reason", %{by: by} do
       for id <- ~w(C2-entry C2-dir),
-          do: assert(by[id].client.default == {:fail, "cache refused"}, id)
+          do: assert(by[id].client.default == {:held, {:fail, "cache refused"}}, id)
 
       # A declared length cut short is a transport error to the client; a
       # short body that arrives whole fails the manifest's size.
-      assert by["F2-truncated"].client.default == {:fail, "file not available:"}
-      assert by["F2-short"].client.default == {:fail, "size mismatch"}
+      assert by["F2-truncated"].client.default == {:held, {:fail, "file not available:"}}
+      assert by["F2-short"].client.default == {:held, {:fail, "size mismatch"}}
       assert by["F2-short"].transform == {ChainTest.Mirror.FileBytes, %{change: :short}}
 
       # An undelivered batch says why after the colon; N1-batch says it was
@@ -390,8 +390,12 @@ defmodule ChainTest.Conformance.CaseLayer1Test do
       assert by["N1-batch"].client.default ==
                {:fail, "batch unavailable: redirect to another host refused"}
 
-      for id <- ~w(N4 N5-batch N2-proxy N3-self-signed N3-wrong-host N3-hostname),
+      for id <- ~w(N4 N5-batch),
           do: assert({:fail, "batch unavailable: " <> _} = by[id].client.default, id)
+
+      # Every request failing stops at the first fetch, the signing key list.
+      for id <- ~w(N2-proxy N3-self-signed N3-wrong-host N3-hostname),
+          do: assert(by[id].client.default == {:fail, "signing key list unavailable: "}, id)
     end
 
     test "R5 and R19 are gated on the rollback refusal; T6 adopts no root", %{by: by} do
