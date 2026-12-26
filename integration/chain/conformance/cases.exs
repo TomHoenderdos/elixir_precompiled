@@ -550,6 +550,10 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
     l2_accepted = fn post -> l2.(Map.put(accepted, :after, post)) end
     fresh = %{state_sequence: :snapshot, installed: :snapshot}
 
+    # A refusal over ScopedFloor's planted 10^12 floor: the client leaves it,
+    # and the sequence check reads it as a batch newer than the snapshot's.
+    planted = &put_in(&1, [:harness, "build/sequence"], :rerun)
+
     # A forged manifest for jason signed into the test batch: jason is
     # refused (`expect`), nothing of it installed, every other dep a hit.
     forged = fn id, kind, expect, description ->
@@ -744,7 +748,8 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
         gate: "R17",
         description:
           "The client adopted v2, which replaced the intermediate key; the mirror serves v1 and a signing key list only v1's intermediate key signed: refused, root version 2 kept.",
-        transform: {ChainTest.Mirror.TestBatch, %{signers: [:s1]}},
+        # The test snapshot already serves v1 and list 1: the setup is the change.
+        transform: {ChainTest.Mirror.Identity, %{}},
         setup: {ChainTest.Conformance.Setup.AdoptedRoot, %{}}
       })
       |> Map.update!(:after, &Map.put(&1, :root_version, 2)),
@@ -766,14 +771,14 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
         client_config: %{root: {:test_root, :root_threshold_2}}
       })
       |> Map.update!(:after, &Map.put(&1, :root_version, :absent)),
-      Map.merge(l2_refused.("batch sequence"), %{
+      Map.merge(planted.(l2_refused.("batch sequence")), %{
         id: "T13-floor",
         description:
           "The client's floor sits far above the snapshot's sequence, set by signing key s1; the mirror serves list 1 (s1 active) and a batch s1 signed: refused as older.",
         transform: {ChainTest.Mirror.TestBatch, %{signers: [:s1]}},
         setup: {ChainTest.Conformance.Setup.ScopedFloor, %{}}
       }),
-      Map.merge(l2_refused.("batch sequence"), %{
+      Map.merge(planted.(l2_refused.("batch sequence")), %{
         id: "T13-added",
         gate: "T13-floor",
         description:
@@ -790,7 +795,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
         transform: {ChainTest.Mirror.TestKeyList, %{list: :l3, signers: [:s2]}},
         setup: {ChainTest.Conformance.Setup.ScopedFloor, %{}}
       }),
-      Map.merge(l2_refused.("batch issued at"), %{
+      Map.merge(planted.(l2_refused.("batch issued at")), %{
         id: "T26",
         gate: "T13",
         description:
@@ -857,7 +862,8 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
         id: "R24",
         description:
           "List rollback: the home stored list version 2; the mirror serves version 1: refused with a warning, the stored list used, the batch accepted.",
-        transform: {ChainTest.Mirror.TestKeyList, %{list: :l1}},
+        # The test snapshot already serves list 1: the stored list is the change.
+        transform: {ChainTest.Mirror.Identity, %{}},
         setup: {ChainTest.Conformance.Setup.StoredList, %{list: :l2}}
       }),
       l2_accepted.(
@@ -1063,7 +1069,7 @@ accepted_previous = %{accepted | harness: %{"build/sequence" => :rerun}}
         description: "Rotation seen by a fresh home: list 3 and a batch s2 signed: accepted.",
         transform: {ChainTest.Mirror.TestKeyList, %{list: :l3, signers: [:s2]}}
       }),
-      Map.merge(l2_refused.("batch sequence"), %{
+      Map.merge(planted.(l2_refused.("batch sequence")), %{
         id: "R28-floor",
         gate: "R28-warm",
         description:

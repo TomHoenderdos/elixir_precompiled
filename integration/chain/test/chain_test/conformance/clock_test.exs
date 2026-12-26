@@ -5,9 +5,9 @@
 defmodule ChainTest.Conformance.ClockTest do
   use ExUnit.Case, async: true
 
-  @moduletag :tmp_dir
-
   alias ChainTest.Conformance.Clock
+
+  @moduletag :tmp_dir
 
   @issued ~U[2026-11-04 10:00:00Z]
 

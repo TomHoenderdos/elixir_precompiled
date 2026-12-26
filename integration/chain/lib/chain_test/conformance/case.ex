@@ -629,7 +629,7 @@ defmodule ChainTest.Conformance.Case do
         c,
         %{rows: rows, report: report, requests: requests, snapshot: snap, hits: hits} = input
       ) do
-    unused = unused_mirror(report, requests, snap)
+    unused = unused_mirror(c, report, requests, snap)
     identity? = match?({@identity, _}, c.transform)
 
     broken =
@@ -704,7 +704,7 @@ defmodule ChainTest.Conformance.Case do
   # every manifest it reports a hit from through the case's mirror. A hit's
   # manifest must have been answered 200, unless the case's own transform
   # changed that response.
-  defp unused_mirror(report, requests, snap) do
+  defp unused_mirror(c, report, requests, snap) do
     asked = MapSet.new(for %{method: "GET", path: path} <- requests, do: path)
 
     served =
@@ -715,9 +715,10 @@ defmodule ChainTest.Conformance.Case do
       )
 
     batch =
-      if MapSet.member?(asked, "batch.json"),
-        do: [],
-        else: ["mirror: the client never asked the case's mirror for batch.json"]
+      case first_fetch(c) do
+        nil -> []
+        path -> if MapSet.member?(asked, path), do: [], else: [never_asked(path)]
+      end
 
     manifests =
       for {name, %{"status" => "hit"}} <- Enum.sort(lines(report)),
@@ -730,6 +731,26 @@ defmodule ChainTest.Conformance.Case do
 
     batch ++ manifests
   end
+
+  defp never_asked(path), do: "mirror: the client never asked the case's mirror for #{path}"
+
+  # The client verifies its root, then the signing key list, then the batch,
+  # and stops at the first refusal: a case refused at the list needs only
+  # the list asked for, one refused at its own root nothing.
+  defp first_fetch(%{client: %{default: {:fail, why}}}) when is_binary(why) do
+    cond do
+      String.starts_with?(why, ["signing key list", "clock: signing key list"]) ->
+        "keys/signing.json"
+
+      String.starts_with?(why, ["root ", "clock: root"]) ->
+        nil
+
+      true ->
+        "batch.json"
+    end
+  end
+
+  defp first_fetch(_c), do: "batch.json"
 
   defp manifest_path(snap, name) do
     case Map.get(snap.deps, name) do

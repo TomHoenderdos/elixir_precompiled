@@ -241,6 +241,36 @@ defmodule ChainTest.Conformance.CaseTest do
       assert detail =~ "harness build/hit:ash: expected fail, got miss"
     end
 
+    test "a refusal at the signing key list needs the list asked for, not the batch" do
+      c = %{
+        @t0
+        | client: %{default: {:fail, "signing key list signature invalid"}, deps: %{}},
+          harness: %{"build/hit:jason" => :refused}
+      }
+
+      input = %{
+        rows: [row(:build, "hit:jason", :refused)],
+        report:
+          Synthetic.report([{"jason", "1.4.5", "fail", "signing key list signature invalid"}]),
+        requests: [get("keys/signing.json")],
+        snapshot: snap(%{"jason" => 1}),
+        hits: [:jason]
+      }
+
+      assert %Result{class: :pass} = Case.judge(c, input)
+
+      assert %Result{class: :not_exercised, detail: detail} =
+               Case.judge(c, %{input | requests: [get("batch.json")]})
+
+      assert detail =~ "never asked the case's mirror for keys/signing.json"
+
+      # Refused at its own root: no fetch is required.
+      why = "root document at /r.json expired at x"
+      root = put_in(c.client.default, {:fail, why})
+      report = Synthetic.report([{"jason", "1.4.5", "fail", why}])
+      assert %Result{class: :pass} = Case.judge(root, %{input | requests: [], report: report})
+    end
+
     test "a dep the snapshot holds a build of is judged even outside the expected hits" do
       report =
         Synthetic.report([{"jason", "1.4.5", "hit", ""}, {"decimal", "2.3.0", "miss", "x"}])
