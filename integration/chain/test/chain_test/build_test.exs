@@ -24,7 +24,8 @@ defmodule ChainTest.BuildTest do
 
   # A fake `mix firmware`: copies `report` into the build's report.json,
   # writes a .fw unless `fw: false`, records its environment, writes the
-  # client's batch state with `sequence`, and exits with `exit`.
+  # client's batch floor with `sequence` (the `state` file of a client before
+  # it with `legacy_state: true`), and exits with `exit`.
   defp fake_mix(ctx, lines, opts) do
     report = Path.join(ctx.tmp, "report.json")
     File.write!(report, JSON.encode!(Synthetic.report(lines)))
@@ -41,8 +42,13 @@ defmodule ChainTest.BuildTest do
           ":"
 
         seq ->
+          {file, body} =
+            if Keyword.get(opts, :legacy_state, false),
+              do: {"state", "#{seq}"},
+              else: {"batch_floor", ~s('{"keys":["k1"],"sequence":#{seq}}')}
+
           "mkdir -p \"$PRECOMPILED_HOME/0123456789abcdef\" && " <>
-            "printf #{seq} > \"$PRECOMPILED_HOME/0123456789abcdef/state\""
+            "printf %s #{body} > \"$PRECOMPILED_HOME/0123456789abcdef/#{file}\""
       end
 
     """
@@ -506,6 +512,14 @@ defmodule ChainTest.BuildTest do
       assert detail =~ "7"
       assert detail =~ "8"
       assert info.sequence == 8
+    end)
+  end
+
+  test "the state file of a client before the batch floor file is read too", ctx do
+    FakeBin.with_stubs(%{"mix" => fake_mix(ctx, @hits, sequence: 7, legacy_state: true)}, fn _ ->
+      {results, info} = run(ctx)
+      assert %Result{class: :pass} = find(results, "sequence")
+      assert info.sequence == 7
     end)
   end
 

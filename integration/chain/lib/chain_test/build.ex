@@ -399,25 +399,34 @@ defmodule ChainTest.Build do
   end
 
   # The client keeps one state dir per source and root; the fresh home has
-  # one, but the newest wins should a run leave two.
+  # one, but the newest wins should a run leave two. Its floor is the
+  # `batch_floor` file, or the `state` file of a client before it.
   defp client_sequence(home) do
-    home
-    |> Path.join("*/state")
-    |> Path.wildcard()
+    ["*/batch_floor", "*/state"]
+    |> Enum.flat_map(&Path.wildcard(Path.join(home, &1), match_dot: true))
     |> Enum.flat_map(fn path ->
       case File.stat(path, time: :posix) do
-        {:ok, %{mtime: mtime}} -> [{mtime, path}]
+        {:ok, %{mtime: mtime}} -> [{mtime, floor_rank(path), path}]
         _ -> []
       end
     end)
-    |> Enum.max_by(fn {mtime, _} -> mtime end, fn -> nil end)
+    |> Enum.max_by(fn {mtime, rank, _} -> {mtime, rank} end, fn -> nil end)
     |> case do
-      nil ->
-        nil
+      nil -> nil
+      {_, _, path} -> floor_sequence(File.read!(path))
+    end
+  end
 
-      {_, path} ->
-        case Integer.parse(String.trim(File.read!(path))) do
-          {n, ""} -> n
+  defp floor_rank(path), do: if(Path.basename(path) == "batch_floor", do: 1, else: 0)
+
+  defp floor_sequence(body) do
+    case Integer.parse(String.trim(body)) do
+      {n, ""} ->
+        n
+
+      _ ->
+        case JSON.decode(body) do
+          {:ok, %{"sequence" => n}} when is_integer(n) -> n
           _ -> nil
         end
     end
