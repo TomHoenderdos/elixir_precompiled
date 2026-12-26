@@ -212,6 +212,57 @@ defmodule ChainTest.SnapshotTest do
     assert why =~ "rejects the snapshot's batch"
   end
 
+  # The client reads the systems table and release index documents the
+  # batch names; one the source does not serve is left out, as it is there.
+  test "take/1 stores the by-sha documents the batch names and load/1 checks them", ctx do
+    systems = ~s({"format":1,"systems":{}})
+    shard = ~s({"format":1,"shard":"00","read":{}})
+    missing = String.duplicate("e", 64)
+
+    for {dir, bytes} <- [{"systems", systems}, {"release-index", shard}] do
+      File.mkdir_p!(Path.join([ctx.served, dir, "by-sha"]))
+      File.write!(Path.join([ctx.served, dir, "by-sha", Synthetic.sha(bytes) <> ".json"]), bytes)
+    end
+
+    ctx.batch.(
+      manifests: %{"jason" => Synthetic.sha(ctx.manifest)},
+      extra: %{
+        "systems" => Synthetic.sha(systems),
+        "release_index" => %{
+          "format" => 1,
+          "shards" => %{"00" => Synthetic.sha(shard)},
+          "modules" => %{"Elixir.Decimal" => missing}
+        }
+      }
+    )
+
+    assert {:ok, _} = Snapshot.take(ctx.input)
+    dir = ctx.input.dir
+
+    assert File.read!(Path.join([dir, "systems/by-sha", Synthetic.sha(systems) <> ".json"])) ==
+             systems
+
+    assert File.read!(Path.join([dir, "release-index/by-sha", Synthetic.sha(shard) <> ".json"])) ==
+             shard
+
+    refute File.exists?(Path.join([dir, "release-index/by-sha", missing <> ".json"]))
+    assert {:ok, _} = Snapshot.load(dir, %{trust_opts: ctx.input.trust_opts})
+
+    File.write!(Path.join([dir, "systems/by-sha", Synthetic.sha(systems) <> ".json"]), "{}")
+    assert {:error, why} = Snapshot.load(dir, %{trust_opts: ctx.input.trust_opts})
+    assert why =~ "do not hash to their name"
+  end
+
+  test "a by-sha document whose bytes do not hash to its name is refused", ctx do
+    sha = String.duplicate("d", 64)
+    File.mkdir_p!(Path.join([ctx.served, "systems", "by-sha"]))
+    File.write!(Path.join([ctx.served, "systems", "by-sha", sha <> ".json"]), "{}")
+    ctx.batch.(manifests: %{"jason" => Synthetic.sha(ctx.manifest)}, extra: %{"systems" => sha})
+
+    assert {:error, why} = Snapshot.take(ctx.input)
+    assert why =~ "systems/by-sha/#{sha}.json"
+  end
+
   test "load/1 re-verifies a taken snapshot", %{input: input} do
     {:ok, taken} = Snapshot.take(input)
     assert {:ok, loaded} = Snapshot.load(input.dir, %{trust_opts: input.trust_opts})

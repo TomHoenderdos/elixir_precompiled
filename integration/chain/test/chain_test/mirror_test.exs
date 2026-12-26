@@ -17,7 +17,9 @@ defmodule ChainTest.MirrorTest do
     "batches/7.json" => ~s({"batch":7}),
     "manifests/jason.json" => ~s({"v":1}),
     "manifests/jason.json" => ~s({"v":2}),
-    ("files/" <> @sha) => "file bytes"
+    ("files/" <> @sha) => "file bytes",
+    ("systems/by-sha/" <> @sha <> ".json") => ~s({"format":1}),
+    ("release-index/by-sha/" <> @sha <> ".json") => ~s({"format":1})
   }
 
   setup %{tmp_dir: tmp} do

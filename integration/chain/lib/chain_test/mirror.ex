@@ -9,6 +9,7 @@ defmodule ChainTest.Mirror do
 
       /root.json  /roots/<n>.json  /keys/signing.json  /batch.json
       /batches/<n>.json  /manifests/<name>.json  /files/<sha256>
+      /systems/by-sha/<sha256>.json  /release-index/by-sha/<sha256>.json
 
   Any other path or a query string is a 404, a method other than GET a 405,
   a malformed request a 400; none of them reads a file. A routed path the
@@ -125,7 +126,9 @@ defmodule ChainTest.Mirror do
     ~r|\Abatch\.json\z|,
     ~r|\Abatches/[0-9]{1,12}\.json\z|,
     ~r|\Amanifests/[a-z][a-z0-9_]{0,63}\.json\z|,
-    ~r|\Afiles/[0-9a-f]{64}\z|
+    ~r|\Afiles/[0-9a-f]{64}\z|,
+    ~r|\Asystems/by-sha/[0-9a-f]{64}\.json\z|,
+    ~r|\Arelease-index/by-sha/[0-9a-f]{64}\.json\z|
   ]
 
   @reasons %{

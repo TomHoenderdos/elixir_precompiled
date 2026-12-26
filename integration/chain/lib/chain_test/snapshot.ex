@@ -11,12 +11,17 @@ defmodule ChainTest.Snapshot do
       root.json, batch.json     as served
       keys/signing.json         the signing key list, as served, when the
                                 source serves one (a tiered root needs it)
+      systems/by-sha/<sha>.json, release-index/by-sha/<sha>.json
+                                the systems table and release index
+                                documents the batch names, when served: the
+                                client reads them to widen matching
       batches/<sequence>.json   the batch's bytes again
       batches/<n>.json          the older batches below, when the portal has them
       <dir>/<name>.json         the manifest the batch names for each Hex dep
                                 of the fixture lock (dir: manifests)
-      files/<sha256>            every file of every build the client could
+      files/<sha256>            every file of every build the client might
                                 select for the target and this Elixir/OTP
+                                (`ChainTest.Integrity.candidate_builds/4`)
       snapshot.json             what was taken, written last
 
   The batch is verified with `ChainTest.Trust.check/1` against the snapshot
@@ -56,10 +61,12 @@ defmodule ChainTest.Snapshot do
   its stored bytes starts from it.
   """
 
-  alias ChainTest.{HTTP, Integrity, Lock, Mirror, Trust}
+  alias ChainTest.{HTTP, Integrity, Lock, Mirror, OtpSide, Systems, Trust}
 
   @timeout_ms 60_000
   @max_manifest_bytes 64 * 1024 * 1024
+  # The client reads a systems table or release index document up to 4 MiB.
+  @max_document_bytes 4 * 1024 * 1024
   @concurrency 8
   @max_age_s 24 * 3600
   @max_future_s 300
@@ -423,6 +430,7 @@ defmodule ChainTest.Snapshot do
          {:ok, info} <- verify(dir, trust_opts(opts)),
          :ok <- same_sequence(meta, info),
          :ok <- same_batch(dir, info),
+         :ok <- stored_documents(dir, info),
          {:ok, stored} <- stored_files(dir),
          {:ok, deps} <- stored_deps(dir, meta, info, stored),
          {:ok, older} <- stored_older(dir, meta, info, trust_opts(opts), Map.keys(deps)) do
@@ -525,6 +533,7 @@ defmodule ChainTest.Snapshot do
          :ok <- download_list(source, staging, timeout),
          {:ok, info} <- verify(staging, trust_opts),
          :ok <- write(staging, "batches/#{info.sequence}.json", batch),
+         :ok <- documents(source, staging, info, timeout),
          {:ok, deps} <- collect(source, staging, lock, target, info, timeout),
          {:ok, older} <-
            take_older(source, staging, info, trust_opts, timeout, Map.keys(deps)) do
@@ -665,7 +674,9 @@ defmodule ChainTest.Snapshot do
       lock: lock,
       system: Lock.system(lock, target) || {"host", ""},
       elixir: System.version(),
-      otp: System.otp_release()
+      otp: System.otp_release(),
+      running: OtpSide.running(),
+      systems: stored_systems(dir, info)
     }
 
     lock
@@ -678,6 +689,19 @@ defmodule ChainTest.Snapshot do
         {:error, _} = error -> {:halt, error}
       end
     end)
+  end
+
+  defp stored_systems(dir, info) do
+    case for d <- Map.get(info, :documents, []), String.starts_with?(d, "systems/"), do: d do
+      [rel] ->
+        case File.read(Path.join(dir, rel)) do
+          {:ok, bytes} -> Systems.decode(bytes, Path.basename(rel, ".json"))
+          {:error, _} -> nil
+        end
+
+      _ ->
+        nil
+    end
   end
 
   defp dep(source, dir, name, selection, info, timeout) do
@@ -695,7 +719,8 @@ defmodule ChainTest.Snapshot do
              :ok <- manifest_sha(bytes, sha, rel),
              {:ok, doc} <- manifest_doc(bytes, rel),
              builds = Integrity.eligible_builds(doc, name, vsn, selection),
-             {:ok, shas} <- files(source, dir, builds, timeout) do
+             candidates = Integrity.candidate_builds(doc, name, vsn, selection),
+             {:ok, shas} <- files(source, dir, candidates, timeout) do
           {:ok,
            %{
              version: vsn,
@@ -726,6 +751,36 @@ defmodule ChainTest.Snapshot do
          "#{rel} hashes to #{got}, the verified batch names #{sha}: production moved " <>
            "during the snapshot; take it again"}
   end
+
+  # A document the source does not serve is left out, as the client then
+  # matches without it; one that does not hash to its name fails the take.
+  defp documents(source, dir, info, timeout) do
+    info
+    |> Map.get(:documents, [])
+    |> Task.async_stream(&document(source, dir, &1, timeout),
+      max_concurrency: @concurrency,
+      ordered: false,
+      timeout: :infinity
+    )
+    |> Enum.find_value(:ok, fn
+      {:ok, :ok} -> nil
+      {:ok, {:error, _} = error} -> error
+    end)
+  end
+
+  defp document(source, dir, rel, timeout) do
+    case HTTP.get("#{source}/#{rel}", timeout, max_bytes: @max_document_bytes) do
+      {:ok, bytes} ->
+        if document_sha(rel) == sha256(bytes),
+          do: write(dir, rel, bytes),
+          else: {:error, "#{rel}: the bytes do not hash to their name"}
+
+      {:error, _} ->
+        :ok
+    end
+  end
+
+  defp document_sha(rel), do: rel |> Path.basename(".json")
 
   # At most @concurrency downloads at once; the first error halts the
   # stream (which shuts the other downloads down) and fails the take.
@@ -1086,6 +1141,7 @@ defmodule ChainTest.Snapshot do
       "sequence" => snap.sequence,
       "elixir" => System.version(),
       "otp" => System.otp_release(),
+      "otp_compiler" => OtpSide.running().compiler,
       "deps" =>
         Map.new(snap.deps, fn {name, d} ->
           {name,
@@ -1134,16 +1190,21 @@ defmodule ChainTest.Snapshot do
     end
   end
 
-  defp same_toolchain(%{"elixir" => elixir, "otp" => otp}) do
-    if {elixir, otp} == {System.version(), System.otp_release()},
+  # The compiler decides which side of the OTP compiler fix a build must be on.
+  defp same_toolchain(%{"elixir" => elixir, "otp" => otp, "otp_compiler" => compiler}) do
+    here = {System.version(), System.otp_release(), OtpSide.running().compiler}
+
+    if {elixir, otp, compiler} == here,
       do: :ok,
       else:
         {:error,
-         "the snapshot was taken under Elixir #{elixir} / OTP #{otp}, this is " <>
-           "#{System.version()} / #{System.otp_release()}; take a new one"}
+         "the snapshot was taken under Elixir #{elixir} / OTP #{otp} / compiler " <>
+           "#{compiler}, this is #{elem(here, 0)} / #{elem(here, 1)} / compiler " <>
+           "#{elem(here, 2)}; take a new one"}
   end
 
-  defp same_toolchain(_), do: {:error, "snapshot.json names no Elixir/OTP"}
+  defp same_toolchain(_),
+    do: {:error, "snapshot.json names no Elixir, OTP and compiler; take a new one"}
 
   defp same_sequence(%{"sequence" => seq}, %{sequence: seq}), do: :ok
 
@@ -1231,6 +1292,28 @@ defmodule ChainTest.Snapshot do
       true ->
         :ok
     end
+  end
+
+  # Every stored document is one the batch names and hashes to its name.
+  defp stored_documents(dir, info) do
+    named = MapSet.new(Map.get(info, :documents, []))
+
+    ["systems/by-sha/*", "release-index/by-sha/*"]
+    |> Enum.flat_map(&Path.wildcard(Path.join(dir, &1)))
+    |> Enum.find_value(:ok, fn path ->
+      rel = Path.relative_to(path, dir)
+
+      cond do
+        not MapSet.member?(named, rel) ->
+          {:error, "#{rel} is not a document the batch names"}
+
+        sha256(File.read!(path)) != document_sha(rel) ->
+          {:error, "#{rel}: the bytes do not hash to their name"}
+
+        true ->
+          nil
+      end
+    end)
   end
 
   # The names of the stored files, each checked to hash to its name.

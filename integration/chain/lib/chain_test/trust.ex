@@ -100,7 +100,8 @@ defmodule ChainTest.Trust do
           optional(:issued) => DateTime.t(),
           optional(:expires) => DateTime.t(),
           required(:root_version) => integer(),
-          required(:manifests) => %{String.t() => String.t()}
+          required(:manifests) => %{String.t() => String.t()},
+          optional(:documents) => [String.t()]
         }
 
   @type config :: %{
@@ -694,7 +695,8 @@ defmodule ChainTest.Trust do
           issued: b.issued,
           expires: b.expires,
           root_version: root["version"],
-          manifests: b.manifests
+          manifests: b.manifests,
+          documents: b.documents
         }
 
         {[fmt, expiry(b, now), freshness(b, now), lifetime(b)], info}
@@ -724,10 +726,34 @@ defmodule ChainTest.Trust do
          sequence: m["sequence"],
          issued: issued,
          expires: expires,
-         manifests: m["manifests"]
+         manifests: m["manifests"],
+         documents: documents(m)
        }}
     end
   end
+
+  # The by-sha documents the batch names, which the client reads besides
+  # the manifests: the systems table and the release index's shards and
+  # definer sets. One of another shape is left out, as the client ignores it.
+  defp documents(m) do
+    systems = if sha?(m["systems"]), do: ["systems/by-sha/#{m["systems"]}.json"], else: []
+
+    index =
+      case m["release_index"] do
+        %{"shards" => shards, "modules" => modules} when is_map(shards) and is_map(modules) ->
+          for sha <- Map.values(shards) ++ Map.values(modules),
+              sha?(sha),
+              uniq: true,
+              do: "release-index/by-sha/#{sha}.json"
+
+        _ ->
+          []
+      end
+
+    systems ++ Enum.sort(index)
+  end
+
+  defp sha?(v), do: is_binary(v) and v =~ ~r/\A[0-9a-f]{64}\z/
 
   defp field(true, _), do: :ok
   defp field(false, why), do: {:error, why}

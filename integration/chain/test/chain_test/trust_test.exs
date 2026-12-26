@@ -50,6 +50,32 @@ defmodule ChainTest.TrustTest do
     assert %{sequence: 7, root_version: 1, manifests: ^manifests} = info
   end
 
+  test "the info names the by-sha documents the batch names, one of another shape left out",
+       ctx do
+    a = String.duplicate("a", 64)
+    c = String.duplicate("c", 64)
+
+    index = %{
+      "format" => 1,
+      "shards" => %{"00" => c, "01" => "nope"},
+      "modules" => %{"Elixir.Decimal" => a}
+    }
+
+    batch = Signed.batch(ctx.key, extra: %{"systems" => a, "release_index" => index})
+    {_results, info} = run(ctx, Signed.root(ctx.key), batch)
+
+    assert info.documents == [
+             "systems/by-sha/#{a}.json",
+             "release-index/by-sha/#{a}.json",
+             "release-index/by-sha/#{c}.json"
+           ]
+
+    {_results, info} =
+      run(ctx, Signed.root(ctx.key), Signed.batch(ctx.key, extra: %{"systems" => 1}))
+
+    assert info.documents == []
+  end
+
   # A portal before the single manifest format signed `manifests_v2` beside
   # a `manifests` of the retired shape; the client refuses such a batch.
   test "a batch that still carries manifests_v2 fails batch_format", ctx do
